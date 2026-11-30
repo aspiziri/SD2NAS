@@ -191,6 +191,35 @@ func TestPromoteTargetAPI(t *testing.T) {
 	}
 }
 
+// F14: a request naming an existing archive folder in the wrong case merges
+// into that folder rather than creating a case twin.
+func TestPromoteTargetWrongCaseAPI(t *testing.T) {
+	f := newFullServer(t)
+	a := ingested(t, f)
+	putArchive(t, f, "2025-05-30 - Ice Skating/old.jpg", "already there")
+	rec := send(t, f.s, http.MethodPost, "/api/staging/promote", fmt.Sprintf(`{"ids":[%d],"target":"2025-05-30 - ice skating"}`, a.ID))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("promote: status %d, body %s", rec.Code, rec.Body)
+	}
+	var enq struct {
+		Job staging.PromoteJob `json:"job"`
+	}
+	decodeInto(t, rec, &enq)
+	if got := enq.Job.Folders[0].Target; got != "Archive/2025-05-30 - Ice Skating" {
+		t.Fatalf("target %q", got)
+	}
+	if q := waitPromoted(t, f); q.Last.State != staging.PromoteDone || !q.Last.Folders[0].Merged {
+		t.Fatalf("last = %+v", q.Last)
+	}
+	entries, err := os.ReadDir(filepath.Join(f.photos, "Archive"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "2025-05-30 - Ice Skating" {
+		t.Errorf("Archive/ holds %v, want only the existing folder", entries)
+	}
+}
+
 func TestPromoteQueueAPI(t *testing.T) {
 	f := newFullServer(t)
 	a := ingested(t, f)

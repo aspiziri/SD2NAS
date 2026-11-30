@@ -897,3 +897,69 @@ func TestPromoteIntoBadTarget(t *testing.T) {
 	waitIdle(t, e.svc)
 	e.mustExist(t, "Archive/{name}/a.JPG")
 }
+
+// F14: a target that differs only in case from a folder on disk merges into
+// that folder, even when the client didn't know about it (an unindexed
+// folder, or the folder list failed to load).
+func TestPromoteIntoMatchesCaseOnDisk(t *testing.T) {
+	e := newOpsEnv(t)
+	f := e.folder(t, "2025-05-30 - Trip", "2025-05-30")
+	sha := e.stage(t, f, "Capture/b.JPG", "staged", opsNow)
+	e.write(t, "Archive/2025/2025-05-30 - Ice Skating/Capture/a.JPG", "already there") // not in the catalog
+	e.write(t, "Archive/2025/2025-05-30 - ice skating.txt", "a file, not a folder")
+	job, err := e.svc.PromoteInto(t.Context(), []int64{f.ID}, "2025/2025-05-30 - ICE SKATING")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const real = "Archive/2025/2025-05-30 - Ice Skating"
+	if job.Folders[0].Target != real {
+		t.Errorf("target = %q, want %q", job.Folders[0].Target, real)
+	}
+	if j := waitIdle(t, e.svc); j.State != PromoteDone || !j.Folders[0].Merged {
+		t.Fatalf("job = %+v", j)
+	}
+	e.archivedAt(t, sha, real+"/Capture/b.JPG")
+	e.mustExist(t, real+"/Capture/a.JPG")
+	entries, err := os.ReadDir(filepath.Join(e.photos, "Archive", "2025"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirs []string
+	for _, d := range entries {
+		if d.IsDir() {
+			dirs = append(dirs, d.Name())
+		}
+	}
+	if !slices.Equal(dirs, []string{"2025-05-30 - Ice Skating"}) {
+		t.Errorf("folders in Archive/2025 = %v, want only the existing one (no case twin)", dirs)
+	}
+	e.archiveKeyFree(t, real)
+}
+
+func TestExistingCase(t *testing.T) {
+	e := newOpsEnv(t)
+	for _, d := range []string{"Archive/2025/05/Trip", "Archive/2025/05/trip", "Archive/Twins/AB", "Archive/Twins/ab"} {
+		if err := os.MkdirAll(filepath.Join(e.photos, filepath.FromSlash(d)), 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.write(t, "Archive/Loose", "a file")
+	for in, want := range map[string]string{
+		"2025/05/Trip": "2025/05/Trip", // exact match wins over its case twin
+		"2025/05/trip": "2025/05/trip",
+		"2025/05/TRIP": "2025/05/Trip", // several twins: the first in name order
+		"twins/aB":     "Twins/AB",
+		"2025/06/New":  "2025/06/New", // the rest of a new path is kept as typed
+		"NEW/x":        "NEW/x",
+		"loose":        "loose", // a file is not a folder to merge into
+	} {
+		got, err := e.svc.existingCase(in)
+		if err != nil || got != want {
+			t.Errorf("existingCase(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	empty := newOpsEnv(t) // no Archive/ yet
+	if got, err := empty.svc.existingCase("A/b"); err != nil || got != "A/b" {
+		t.Errorf("no archive: %q, %v", got, err)
+	}
+}

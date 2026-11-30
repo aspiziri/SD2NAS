@@ -186,9 +186,13 @@ func (s *Service) Promote(ctx context.Context, ids []int64, pattern string) (Pro
 // PromoteInto is Promote into one archive folder the user named (a slash
 // path below Archive/, taken literally: braces are not tokens). Several
 // folders become that one folder, as merging them first would make it.
+// A folder already in the archive under another case is that folder (F14).
 func (s *Service) PromoteInto(ctx context.Context, ids []int64, target string) (PromoteJob, error) {
 	t, err := CleanTarget(target)
 	if err != nil {
+		return PromoteJob{}, err
+	}
+	if t, err = s.existingCase(t); err != nil {
 		return PromoteJob{}, err
 	}
 	return s.promote(ctx, ids, "", func(rows []catalog.StagingFolder) ([]string, error) {
@@ -198,6 +202,46 @@ func (s *Service) PromoteInto(ctx context.Context, ids []int64, target string) (
 		}
 		return out, nil
 	})
+}
+
+// existingCase spells each element of target (a slash path below
+// Archive/) as the folder already on disk whose name differs only in case,
+// so a promote merges into it instead of creating a case twin, which the
+// owner's SMB clients would see as the same folder (F14). An element with
+// an exact match, or none, is kept; so is every element below the first
+// that doesn't exist yet. With several case twins on disk the first one
+// in name order wins.
+func (s *Service) existingCase(target string) (string, error) {
+	els := strings.Split(target, "/")
+	dir := s.abs(ArchiveDir)
+	for i, el := range els {
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		found := ""
+		for _, e := range entries {
+			if !e.IsDir() || !strings.EqualFold(e.Name(), el) {
+				continue
+			}
+			if e.Name() == el {
+				found = el
+				break
+			}
+			if found == "" {
+				found = e.Name()
+			}
+		}
+		if found == "" {
+			break
+		}
+		els[i] = found
+		dir = filepath.Join(dir, found)
+	}
+	return strings.Join(els, "/"), nil
 }
 
 // promote is Promote and PromoteInto; targetsOf gives each row's target.
