@@ -53,6 +53,31 @@ export function pickerOptions(folders, typed, forced) {
   return m.length === 1 && !forced && findFolder(folders, typed) ? [] : m;
 }
 
+// chooserRows is what the phone's full-screen folder chooser lists:
+// `create`, the typed name to offer as a new folder (null when nothing is
+// typed or a folder already has that name), and `rows`, the matching
+// folders newest first, since on a phone the folder you want is usually a
+// recent one and the list starts at the top. Only folders whose own name
+// starts with a date have an age, so those come first, by that date (one
+// day's in reverse name order), and the others follow in the list's own
+// (name) order. folders null means they couldn't be listed: no rows, and
+// `checked` false, since nothing says whether `create` exists.
+export function chooserRows(folders, typed) {
+  const name = typed.trim();
+  const m = folders ? matchFolders(folders, typed) : [];
+  const dated = m.filter(dateOf).reverse().sort((a, b) => dateOf(b).localeCompare(dateOf(a))); // sort is stable
+  return {
+    create: name && !(folders && findFolder(folders, name)) ? name : null,
+    rows: [...dated, ...m.filter((f) => !dateOf(f))],
+    checked: !!folders,
+  };
+}
+
+// dateOf is the YYYY-MM-DD a folder's own name (its last path element)
+// starts with, or '': "2025/2025-05-30 - Trip" and "2019-07-04_Picnic" are
+// dated, "2025/Scans" isn't.
+const dateOf = (f) => /^\d{4}-\d{2}-\d{2}/.exec(f.name.slice(f.name.lastIndexOf('/') + 1))?.[0] ?? '';
+
 // folderDepth is how many levels below Archive/ a typed folder is: the
 // depth to list folders at. "2025/2025-05-30 - Trip" is 2.
 export function folderDepth(typed) {

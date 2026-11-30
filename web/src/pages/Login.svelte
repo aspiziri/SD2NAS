@@ -41,4 +41,5 @@
   .hint { color: var(--muted); font-size: 12px; margin: 6px 0 16px; }
   .field-error { margin: -8px 0 12px; }
   .btn { justify-content: center; }
+  @media (pointer: coarse) { input { font-size: 16px; } } /* as app.css: iOS Safari zooms into smaller fields */
 </style>
