@@ -116,6 +116,31 @@ func TestArchiveStatsAPI(t *testing.T) {
 	}
 }
 
+func TestArchiveFoldersAPI(t *testing.T) {
+	f := newFullServer(t)
+	if got := strings.TrimSpace(send(t, f.s, http.MethodGet, "/api/archive/folders", "").Body.String()); got != `{"folders":[]}` {
+		t.Errorf("empty archive: %s", got)
+	}
+	putArchive(t, f, "2025-05-31 - B/a.jpg", "aaa")
+	putArchive(t, f, "2025-05-31 - B/Capture/b.jpg", "bbbb")
+	putArchive(t, f, "2025-05-30 - A/c.jpg", "ccccc")
+	putArchive(t, f, "2025/05/2025-05-01/d.jpg", "dddddd")
+	scanned(t, f)
+
+	for url, want := range map[string]string{
+		"/api/archive/folders":         `{"folders":[{"name":"2025","files":1},{"name":"2025-05-30 - A","files":1},{"name":"2025-05-31 - B","files":2}]}`,
+		"/api/archive/folders?depth=3": `{"folders":[{"name":"2025/05/2025-05-01","files":1}]}`,
+	} {
+		rec := send(t, f.s, http.MethodGet, url, "")
+		if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != want {
+			t.Errorf("%s: status %d, body %s; want %s", url, rec.Code, got, want)
+		}
+	}
+	for _, q := range []string{"0", "9", "x", "-1"} {
+		wantCode(t, send(t, f.s, http.MethodGet, "/api/archive/folders?depth="+q, ""), http.StatusBadRequest, "")
+	}
+}
+
 func TestArchiveRescanBusyAndPause(t *testing.T) {
 	f := newFullServer(t)
 	for i := range 3 {

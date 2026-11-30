@@ -326,12 +326,23 @@ func (h *stagingHandlers) promote(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		IDs     []int64 `json:"ids"`
 		Pattern string  `json:"pattern"`
+		Target  *string `json:"target"` // one archive folder for every folder, taken literally
 	}
 	if err := decodeBody(w, r, &body, smallBody); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	job, err := h.svc.Promote(opContext(r), body.IDs, body.Pattern)
+	var job staging.PromoteJob
+	var err error
+	switch {
+	case body.Target != nil && body.Pattern != "":
+		writeError(w, http.StatusBadRequest, "Give a pattern or a target, not both.")
+		return
+	case body.Target != nil:
+		job, err = h.svc.PromoteInto(opContext(r), body.IDs, *body.Target)
+	default:
+		job, err = h.svc.Promote(opContext(r), body.IDs, body.Pattern)
+	}
 	if err != nil {
 		writeOpError(w, h.log, "folder", "promote staging folders", err)
 		return

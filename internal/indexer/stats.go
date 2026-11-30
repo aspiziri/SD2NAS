@@ -105,6 +105,12 @@ func (s *Service) Changes(ctx context.Context) (ChangeList, error) {
 	return l, nil
 }
 
+// Folders lists the archive folders depth levels below Archive/ with their
+// indexed files (catalog.ArchiveFolders). It works after Close.
+func (s *Service) Folders(ctx context.Context, depth int) ([]catalog.ArchiveFolder, error) {
+	return s.db.ArchiveFolders(ctx, depth)
+}
+
 // Accept clears the changes with id <= upTo and returns how many. It is
 // ErrClosed after Close.
 func (s *Service) Accept(ctx context.Context, upTo int64) (int, error) {
