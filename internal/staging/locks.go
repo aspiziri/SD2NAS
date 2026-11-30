@@ -111,38 +111,58 @@ func (l *Locks) TryLockSet(h Holder, set LockSet) (func(), error) {
 // TryLockGroups takes every key of every group at once, or none, and
 // returns one release per group, so a promote job can give each folder
 // back as soon as it is done with it. A key that appears in several groups
-// belongs to the first.
+// (folders promoted into one target) is freed only once every one of those
+// groups has been released. Each release is safe to call more than once.
 func (l *Locks) TryLockGroups(h Holder, groups []LockSet) ([]func(), error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	seen := map[lockKey]bool{}
+	users := map[lockKey]int{} // how many groups hold each key
 	perGroup := make([][]lockKey, len(groups))
 	for i, g := range groups {
 		keys, shown := g.keys()
 		for _, k := range keys {
-			if seen[k] {
-				continue
+			if users[k] == 0 {
+				if st, ok := l.held[k]; ok {
+					return nil, &BusyError{ID: k.id, Name: shown[k], Holder: st.holder}
+				}
 			}
-			seen[k] = true
-			if st, ok := l.held[k]; ok {
-				return nil, &BusyError{ID: k.id, Name: shown[k], Holder: st.holder}
-			}
+			users[k]++
 			perGroup[i] = append(perGroup[i], k)
 		}
 	}
+	shared := map[lockKey]*sharedRelease{}
+	for k, n := range users {
+		shared[k] = &sharedRelease{left: n, release: l.take(k, h)}
+	}
 	out := make([]func(), len(groups))
 	for i, keys := range perGroup {
-		rs := make([]func(), len(keys))
-		for j, k := range keys {
-			rs[j] = l.take(k, h)
-		}
+		var once sync.Once
 		out[i] = func() {
-			for _, r := range rs {
-				r()
-			}
+			once.Do(func() {
+				for _, k := range keys {
+					shared[k].done()
+				}
+			})
 		}
 	}
 	return out, nil
+}
+
+// sharedRelease frees a key once the last of the groups holding it is done.
+type sharedRelease struct {
+	mu      sync.Mutex
+	left    int
+	release func()
+}
+
+func (r *sharedRelease) done() {
+	r.mu.Lock()
+	r.left--
+	last := r.left == 0
+	r.mu.Unlock()
+	if last {
+		r.release()
+	}
 }
 
 // take records h as k's holder (l.mu held) and returns its release, which
