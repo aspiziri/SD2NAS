@@ -157,6 +157,69 @@ func TestPromoteAPIErrors(t *testing.T) {
 	}
 }
 
+func TestPromoteTargetAPI(t *testing.T) {
+	f := newFullServer(t)
+	a := ingested(t, f)
+	url := "/api/staging/promote"
+	for _, body := range []string{
+		fmt.Sprintf(`{"ids":[%d],"pattern":"{name}","target":"X"}`, a.ID),
+		fmt.Sprintf(`{"ids":[%d],"target":""}`, a.ID),
+		fmt.Sprintf(`{"ids":[%d],"target":"a//b"}`, a.ID),
+	} {
+		e := wantCode(t, send(t, f.s, http.MethodPost, url, body), http.StatusBadRequest, "")
+		if strings.Contains(e.Error, "staging:") {
+			t.Errorf("%s: Go prefix in %q", body, e.Error)
+		}
+	}
+
+	rec := send(t, f.s, http.MethodPost, url, fmt.Sprintf(`{"ids":[%d],"target":"2025/{name} - Trip"}`, a.ID))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("promote: status %d, body %s", rec.Code, rec.Body)
+	}
+	var enq struct {
+		Job staging.PromoteJob `json:"job"`
+	}
+	decodeInto(t, rec, &enq)
+	if enq.Job.Pattern != "" || len(enq.Job.Folders) != 1 || enq.Job.Folders[0].Target != "Archive/2025/{name} - Trip" {
+		t.Fatalf("job %+v", enq.Job)
+	}
+	if q := waitPromoted(t, f); q.Last.State != staging.PromoteDone {
+		t.Fatalf("last = %+v", q.Last)
+	}
+	if _, err := os.Stat(filepath.Join(f.photos, "Archive", "2025", "{name} - Trip")); err != nil {
+		t.Errorf("not promoted to the literal target: %v", err)
+	}
+}
+
+// F14: a request naming an existing archive folder in the wrong case merges
+// into that folder rather than creating a case twin.
+func TestPromoteTargetWrongCaseAPI(t *testing.T) {
+	f := newFullServer(t)
+	a := ingested(t, f)
+	putArchive(t, f, "2025-05-30 - Ice Skating/old.jpg", "already there")
+	rec := send(t, f.s, http.MethodPost, "/api/staging/promote", fmt.Sprintf(`{"ids":[%d],"target":"2025-05-30 - ice skating"}`, a.ID))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("promote: status %d, body %s", rec.Code, rec.Body)
+	}
+	var enq struct {
+		Job staging.PromoteJob `json:"job"`
+	}
+	decodeInto(t, rec, &enq)
+	if got := enq.Job.Folders[0].Target; got != "Archive/2025-05-30 - Ice Skating" {
+		t.Fatalf("target %q", got)
+	}
+	if q := waitPromoted(t, f); q.Last.State != staging.PromoteDone || !q.Last.Folders[0].Merged {
+		t.Fatalf("last = %+v", q.Last)
+	}
+	entries, err := os.ReadDir(filepath.Join(f.photos, "Archive"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "2025-05-30 - Ice Skating" {
+		t.Errorf("Archive/ holds %v, want only the existing folder", entries)
+	}
+}
+
 func TestPromoteQueueAPI(t *testing.T) {
 	f := newFullServer(t)
 	a := ingested(t, f)

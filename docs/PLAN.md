@@ -460,7 +460,7 @@ POST   /api/staging/move                 {fileShas[], toId | newTitle | newName}
 POST   /api/staging/cull                 {fileShas[]}
 POST   /api/staging/shift                {fileShas[], seconds}  shift capture times, one folder (M7)
 DELETE /api/staging/{id}                 discard folder
-POST   /api/staging/promote              {ids[], pattern} → 202, queues a job
+POST   /api/staging/promote              {ids[], pattern | target} → 202, queues a job (target: one archive folder for all, taken literally)
 GET    /api/staging/promote              the running job, the queue and the last finished job
 DELETE /api/staging/promote/{jobId}     cancel a queued promote
 POST   /api/staging/rescan               reconcile Staging/ with the disk
@@ -473,6 +473,7 @@ POST   /api/archive/rescan               {full}  a rescan, or a re-index when fu
 POST   /api/archive/pause
 POST   /api/archive/resume
 GET    /api/archive/changed
+GET    /api/archive/folders              ?depth=N  archive folders N levels down with their file counts (the promote picker)
 POST   /api/archive/changed/accept
 POST   /api/archive/missing/ignore   {sha256}  a missing file deleted on purpose: culled, keeping its path
 POST   /api/archive/missing/unignore {sha256}  missing again

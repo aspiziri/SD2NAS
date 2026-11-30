@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -28,6 +29,7 @@ func (s *Server) MountArchive(idx *indexer.Service) {
 	s.mux.HandleFunc("POST /api/archive/pause", h.pause)
 	s.mux.HandleFunc("POST /api/archive/resume", h.resume)
 	s.mux.HandleFunc("GET /api/archive/changed", h.changed)
+	s.mux.HandleFunc("GET /api/archive/folders", h.folders)
 	s.mux.HandleFunc("POST /api/archive/changed/accept", h.accept)
 	s.mux.HandleFunc("POST /api/archive/missing/ignore", h.ignore)
 	s.mux.HandleFunc("POST /api/archive/missing/unignore", h.unignore)
@@ -112,6 +114,26 @@ func (h *archiveHandlers) changed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, cl)
+}
+
+// folders lists the archive folders for the promote dialog's picker:
+// ?depth=N (default 1) levels below Archive/, sorted by name.
+func (h *archiveHandlers) folders(w http.ResponseWriter, r *http.Request) {
+	depth := 1
+	if q := r.URL.Query().Get("depth"); q != "" {
+		n, err := strconv.Atoi(q)
+		if err != nil || n < 1 || n > catalog.MaxFolderDepth {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("depth must be a whole number from 1 to %d.", catalog.MaxFolderDepth))
+			return
+		}
+		depth = n
+	}
+	ff, err := h.idx.Folders(r.Context(), depth)
+	if err != nil {
+		h.fail(w, "list archive folders", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"folders": ff})
 }
 
 func (h *archiveHandlers) accept(w http.ResponseWriter, r *http.Request) {

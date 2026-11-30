@@ -40,6 +40,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .pill.warn { background: rgba(232,176,74,.15); color: var(--warn); }
 .pill.bad { background: rgba(229,99,107,.15); color: var(--bad); }
 .pill.live { background: var(--warn); color: #1b1b1b; }
+.pill.acc { background: rgba(79,156,249,.15); color: var(--accent); } /* the promote dialog's "Existing folder": a merge into what's there */
 details { background: var(--panel2); border-radius: 8px; padding: 10px 12px; margin-top: 10px; }
 summary { cursor: pointer; min-height: 44px; box-sizing: border-box; padding: 10px 0; margin: -10px 0; }
 details[open] > summary { margin-bottom: 0; }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -720,6 +721,48 @@ func TestRecentArchiveFolders(t *testing.T) {
 	}
 	if one, _ := d.RecentArchiveFolders(ctx, 1); len(one) != 1 || one[0].Folder != want[0].Folder {
 		t.Errorf("limit 1 = %+v", one)
+	}
+}
+
+func TestArchiveFolders(t *testing.T) {
+	d := openTest(t)
+	ctx := t.Context()
+	archivedAt(t, d, 1, "Archive/2025-05-30 - Zürich/a.JPG", 0)
+	archivedAt(t, d, 2, "Archive/2025-05-30 - Zürich/Capture/b.JPG", 0)
+	archivedAt(t, d, 3, "Archive/2025-05-29 - Trip/c.JPG", 0)
+	archivedAt(t, d, 4, "Archive/loose.JPG", 0) // not in a folder
+	archivedAt(t, d, 5, "Archive2/x/e.JPG", 0)  // not the archive
+	archivedAt(t, d, 6, "Archive/2025/05/2025-05-01/f.JPG", 0)
+	gone := archivedAt(t, d, 7, "Archive/Gone/g.JPG", 0)
+	if err := d.MarkMissing(ctx, gone, t1); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PutArchiveCopy(ctx, ArchiveCopy{RelPath: "Archive/Copies/a.JPG", SHA256: hexN(1), Size: 1, Mtime: 1, CheckedAt: t1}); err != nil {
+		t.Fatal(err)
+	}
+	staged := Asset{SHA256: hexN(8), Size: 8, Kind: media.KindImage, State: StateStaged, RelPath: "Staging/2025-05-28/h.JPG", UpdatedAt: t0}
+	if err := d.InsertAsset(ctx, staged, hexN(108)); err != nil {
+		t.Fatal(err)
+	}
+
+	for depth, want := range map[int][]ArchiveFolder{
+		1: {{"2025", 1}, {"2025-05-29 - Trip", 1}, {"2025-05-30 - Zürich", 2}, {"Copies", 1}},
+		2: {{"2025-05-30 - Zürich/Capture", 1}, {"2025/05", 1}},
+		3: {{"2025/05/2025-05-01", 1}},
+		4: {},
+	} {
+		got, err := d.ArchiveFolders(ctx, depth)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("depth %d = %+v, want %+v", depth, got, want)
+		}
+	}
+	for _, depth := range []int{0, MaxFolderDepth + 1} {
+		if _, err := d.ArchiveFolders(ctx, depth); err == nil {
+			t.Errorf("depth %d: want error", depth)
+		}
 	}
 }
 

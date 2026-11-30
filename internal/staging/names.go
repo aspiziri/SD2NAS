@@ -84,6 +84,26 @@ func CleanName(name string) (string, error) {
 	return n, nil
 }
 
+// CleanTarget trims an archive folder the user typed, a slash path below
+// Archive/ such as "2025-05-30 - Trip" or "2025/2025-05-30 - Trip", drops
+// a dangling " -" as CleanName does, and checks every element is a usable
+// folder name. Braces are kept as they are: this is a name, not a pattern.
+func CleanTarget(target string) (string, error) {
+	t := strings.TrimSpace(target)
+	if strings.HasSuffix(t, " -") {
+		t = strings.TrimSpace(strings.TrimSuffix(t, "-"))
+	}
+	if t == "" {
+		return "", fmt.Errorf("%w: the archive folder needs a name", ErrBadTitle)
+	}
+	for _, el := range strings.Split(t, "/") {
+		if err := checkName(el); err != nil {
+			return "", fmt.Errorf("%w: in %q a folder name %v", ErrBadTitle, t, err)
+		}
+	}
+	return t, nil
+}
+
 // FolderName joins a date and a title the archive's way (§8):
 // "2007-11-10 - SMU Homecoming", or just the date, or just the title.
 func FolderName(date, title string) string {

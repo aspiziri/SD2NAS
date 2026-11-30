@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -623,6 +625,64 @@ func (d *DB) RecentArchiveFolders(ctx context.Context, limit int) ([]RecentFolde
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("recent archive folders: %w", err)
 	}
+	return out, nil
+}
+
+// ArchiveFolder is an archive folder and the indexed files below it.
+type ArchiveFolder struct {
+	Name  string `json:"name"` // its path below Archive/, depth elements long
+	Files int    `json:"files"`
+}
+
+// MaxFolderDepth caps ArchiveFolders' depth: a promote pattern such as
+// {year}/{month}/{name} is three.
+const MaxFolderDepth = 8
+
+// ArchiveFolders returns the archive folders depth levels below Archive/
+// (1: Archive/<name>) that hold indexed files, archived assets or other
+// copies, sorted by name. Loose files above that depth don't count.
+func (d *DB) ArchiveFolders(ctx context.Context, depth int) ([]ArchiveFolder, error) {
+	if depth < 1 || depth > MaxFolderDepth {
+		return nil, fmt.Errorf("archive folders: depth must be 1 to %d, got %d", MaxFolderDepth, depth)
+	}
+	rows, err := d.db.QueryContext(ctx, `SELECT rel_path FROM assets
+		WHERE state = 'archived' AND rel_path >= 'Archive/' AND rel_path < 'Archive0'
+		UNION ALL
+		SELECT rel_path FROM archive_copies WHERE rel_path >= 'Archive/' AND rel_path < 'Archive0'`)
+	if err != nil {
+		return nil, fmt.Errorf("archive folders: %w", err)
+	}
+	counts := map[string]int{}
+	for rows.Next() {
+		var rel string
+		if err := rows.Scan(&rel); err != nil {
+			return nil, errors.Join(fmt.Errorf("archive folders: %w", err), rows.Close())
+		}
+		rest := rel[len(ArchiveRoot):]
+		end := 0
+		for range depth {
+			i := strings.IndexByte(rest[end:], '/')
+			if i < 0 {
+				end = -1
+				break
+			}
+			end += i + 1
+		}
+		if end > 1 {
+			counts[rest[:end-1]]++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errors.Join(fmt.Errorf("archive folders: %w", err), rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("archive folders: %w", err)
+	}
+	out := make([]ArchiveFolder, 0, len(counts))
+	for name, n := range counts {
+		out = append(out, ArchiveFolder{Name: name, Files: n})
+	}
+	slices.SortFunc(out, func(a, b ArchiveFolder) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
 

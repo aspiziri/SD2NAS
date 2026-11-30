@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,7 +50,7 @@ type PromoteFolder struct {
 type PromoteJob struct {
 	ID         int64           `json:"id"`
 	State      string          `json:"state"`
-	Pattern    string          `json:"pattern"`
+	Pattern    string          `json:"pattern"` // "" for a promote into one named folder (PromoteInto)
 	QueuedAt   time.Time       `json:"queued_at"`
 	StartedAt  time.Time       `json:"started_at,omitzero"`
 	FinishedAt time.Time       `json:"finished_at,omitzero"`
@@ -140,18 +141,115 @@ func promoteTargets(pattern string, rows []catalog.StagingFolder) ([]string, err
 	return out, nil
 }
 
+// keeperFirst is the order to move rows in: as given, except that when
+// they all go to one target the folder Merge would keep (mergeTarget: the
+// one already named like the target, else the earliest) goes first. That
+// folder is renamed into place, and the others' files that clash with its
+// get -1, so the target ends up as merge-then-promote would make it.
+func keeperFirst(rows []catalog.StagingFolder, targets []string) []int {
+	order := make([]int, len(rows))
+	for i := range order {
+		order[i] = i
+	}
+	for _, t := range targets[1:] {
+		if !strings.EqualFold(t, targets[0]) {
+			return order
+		}
+	}
+	keep := mergeTarget(rows, path.Base(targets[0]))
+	k := slices.IndexFunc(rows, func(r catalog.StagingFolder) bool { return r.ID == keep.ID })
+	return append([]int{k}, slices.Delete(order, k, k+1)...)
+}
+
+func permute[T any](s []T, order []int) []T {
+	out := make([]T, len(order))
+	for i, j := range order {
+		out[i] = s[j]
+	}
+	return out
+}
+
 // Promote queues a job moving folders ids into Archive/<pattern> (§8,
 // Decision 9). The folders and their target names are locked now (holder
 // promote), so busy folders or a bad pattern fail the request before
 // anything is queued; jobs run one after another.
 func (s *Service) Promote(ctx context.Context, ids []int64, pattern string) (PromoteJob, error) {
-	ids = uniqueIDs(ids)
-	if len(ids) == 0 {
-		return PromoteJob{}, fmt.Errorf("%w: no folders given", ErrBadRequest)
-	}
 	pattern = strings.TrimSpace(pattern)
 	if pattern == "" {
 		pattern = DefaultPattern
+	}
+	return s.promote(ctx, ids, pattern, func(rows []catalog.StagingFolder) ([]string, error) {
+		return promoteTargets(pattern, rows)
+	})
+}
+
+// PromoteInto is Promote into one archive folder the user named (a slash
+// path below Archive/, taken literally: braces are not tokens). Several
+// folders become that one folder, as merging them first would make it.
+// A folder already in the archive under another case is that folder (F14).
+func (s *Service) PromoteInto(ctx context.Context, ids []int64, target string) (PromoteJob, error) {
+	t, err := CleanTarget(target)
+	if err != nil {
+		return PromoteJob{}, err
+	}
+	if t, err = s.existingCase(t); err != nil {
+		return PromoteJob{}, err
+	}
+	return s.promote(ctx, ids, "", func(rows []catalog.StagingFolder) ([]string, error) {
+		out := make([]string, len(rows))
+		for i := range rows {
+			out[i] = ArchiveDir + "/" + t
+		}
+		return out, nil
+	})
+}
+
+// existingCase spells each element of target (a slash path below
+// Archive/) as the folder already on disk whose name differs only in case,
+// so a promote merges into it instead of creating a case twin, which the
+// owner's SMB clients would see as the same folder (F14). An element with
+// an exact match, or none, is kept; so is every element below the first
+// that doesn't exist yet. With several case twins on disk the first one
+// in name order wins.
+func (s *Service) existingCase(target string) (string, error) {
+	els := strings.Split(target, "/")
+	dir := s.abs(ArchiveDir)
+	for i, el := range els {
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		found := ""
+		for _, e := range entries {
+			if !e.IsDir() || !strings.EqualFold(e.Name(), el) {
+				continue
+			}
+			if e.Name() == el {
+				found = el
+				break
+			}
+			if found == "" {
+				found = e.Name()
+			}
+		}
+		if found == "" {
+			break
+		}
+		els[i] = found
+		dir = filepath.Join(dir, found)
+	}
+	return strings.Join(els, "/"), nil
+}
+
+// promote is Promote and PromoteInto; targetsOf gives each row's target.
+// pattern is what the job reports ("" for PromoteInto).
+func (s *Service) promote(ctx context.Context, ids []int64, pattern string, targetsOf func([]catalog.StagingFolder) ([]string, error)) (PromoteJob, error) {
+	ids = uniqueIDs(ids)
+	if len(ids) == 0 {
+		return PromoteJob{}, fmt.Errorf("%w: no folders given", ErrBadRequest)
 	}
 	if s.isClosed() {
 		return PromoteJob{}, ErrClosed
@@ -160,7 +258,7 @@ func (s *Service) Promote(ctx context.Context, ids []int64, pattern string) (Pro
 	if err != nil {
 		return PromoteJob{}, err
 	}
-	targets, err := promoteTargets(pattern, rows)
+	targets, err := targetsOf(rows)
 	if err != nil {
 		return PromoteJob{}, err
 	}
@@ -186,9 +284,12 @@ func (s *Service) Promote(ctx context.Context, ids []int64, pattern string) (Pro
 	if err != nil {
 		return PromoteJob{}, err
 	}
-	if t2, err := promoteTargets(pattern, again); err != nil || !slices.Equal(t2, targets) {
+	if t2, err := targetsOf(again); err != nil || !slices.Equal(t2, targets) {
 		return PromoteJob{}, errors.Join(ErrChanged, err)
 	}
+	// rows, again and releases share the order of ids; reorder them together.
+	order := keeperFirst(again, targets)
+	again, targets, releases = permute(again, order), permute(targets, order), permute(releases, order)
 	job := &PromoteJob{State: PromoteQueued, Pattern: pattern, QueuedAt: s.now(), Folders: make([]PromoteFolder, len(again))}
 	for i, row := range again {
 		assets, err := s.db.AssetsUnder(ctx, prefixOf(row.Name), catalog.StateStaged)

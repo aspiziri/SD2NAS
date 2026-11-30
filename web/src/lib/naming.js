@@ -8,6 +8,7 @@ const encoder = new TextEncoder();
 
 export const MAX_NAME_BYTES = 200;
 export const DEFAULT_PATTERN = '{name}';
+export const MAX_FOLDER_DEPTH = 8; // catalog.MaxFolderDepth: GET /api/archive/folders' deepest level
 
 // Names are text: the date is never checked as a calendar date.
 export function splitName(name) {
@@ -55,6 +56,29 @@ export function checkFolderName(raw) {
   if (name === '') return { name, error: '' }; // nothing typed yet: no complaint, but nothing to send
   const p = nameProblem(name);
   return { name, error: p ? `The folder name ${p}.` : '' };
+}
+
+// An archive folder as typed in the promote picker, a slash path below
+// Archive/, cleaned and checked as CleanTarget in names.go does. Braces are
+// kept: it is a name, not a pattern.
+export function checkTarget(raw) {
+  let name = raw.trim();
+  if (name.endsWith(' -')) name = name.slice(0, -1).trim();
+  if (name === '') return { name, error: '' };
+  const els = name.split('/');
+  for (const el of els) {
+    const p = nameProblem(el);
+    if (p) return { name, error: els.length > 1 ? `In “${name}” a folder name ${p}.` : `The folder name ${p}.` };
+  }
+  return { name, error: '' };
+}
+
+// mergeName is the name Merge suggests for folders: the earliest date and
+// the first title, taking the folders in date order.
+export function mergeName(folders) {
+  const sorted = [...folders].sort((a, b) => (folderDate(a) || '9999').localeCompare(folderDate(b) || '9999') || a.id - b.id);
+  const title = sorted.map((f) => (splitName(f.name).date ? splitName(f.name).title : f.name)).find(Boolean) ?? '';
+  return folderName(earliestDate(folders), title);
 }
 
 export function promoteTarget(folder, pattern) {

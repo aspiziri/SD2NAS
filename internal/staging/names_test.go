@@ -40,6 +40,23 @@ func TestCleanName(t *testing.T) {
 	}
 }
 
+func TestCleanTarget(t *testing.T) {
+	for in, want := range map[string]string{
+		" 2025-06-02 - Trip ": "2025-06-02 - Trip", "2025-06-02 - ": "2025-06-02", "2025/2025-06-02 - Trip": "2025/2025-06-02 - Trip",
+		"{name}": "{name}", // literal: braces are not tokens here
+	} {
+		got, err := CleanTarget(in)
+		if err != nil || got != want {
+			t.Errorf("CleanTarget(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "  ", "/Trip", "Trip/", "2025//Trip", "../Trip", "2025/.hidden", "a:b", strings.Repeat("é", 101)} {
+		if _, err := CleanTarget(in); !errors.Is(err, ErrBadTitle) {
+			t.Errorf("CleanTarget(%q) err = %v, want ErrBadTitle", in, err)
+		}
+	}
+}
+
 func TestFolderName(t *testing.T) {
 	for _, c := range [][3]string{{"2025-05-30", "Trip", "2025-05-30 - Trip"}, {"2025-05-30", "", "2025-05-30"}, {"", "Trip", "Trip"}} {
 		if got := FolderName(c[0], c[1]); got != c[2] {

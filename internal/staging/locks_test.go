@@ -155,16 +155,22 @@ func TestTryLockGroups(t *testing.T) {
 	if len(rs) != 2 {
 		t.Fatalf("%d releases, want 2", len(rs))
 	}
-	rs[0]() // frees 1 and Archive/A, not 2
+	rs[0]() // frees 1, not 2, and not Archive/A: folder 2 still writes into it
+	rs[0]() // a second call must not count as the other group's release
 	mustTry(t, l, HolderIngest, 1)()
 	_, err = l.TryLock(HolderIngest, 2)
 	wantBusy(t, err, 2, "", HolderPromote)
+	_, err = l.TryLockSet(HolderOperation, LockSet{Names: []string{"archive/a"}})
+	wantBusy(t, err, 0, "archive/a", HolderPromote)
+	if !l.NameHeld("Archive/A/Capture/x.ARW") {
+		t.Error("NameHeld after the first folder's release = false: the indexer would walk into a target still being merged into")
+	}
+	rs[1]() // the last group sharing Archive/A frees it
 	rn, err := l.TryLockSet(HolderOperation, LockSet{Names: []string{"archive/a"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	rn()
-	rs[1]()
 
 	held := mustTry(t, l, HolderOperation, 2)
 	_, err = l.TryLockGroups(HolderPromote, groups)
