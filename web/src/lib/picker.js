@@ -65,8 +65,9 @@ export function folderDepth(typed) {
 // none), and `handled` says the key was the list's (so preventDefault: Esc
 // must not also close the dialog, and Enter must not also submit). open
 // means the list may show; forced that ↓ or the chevron asked for it, so
-// it shows even with no options.
-export function pickerKey(st, key, count) {
+// it shows even with no options. exact says what's typed names an archive
+// folder (findFolder).
+export function pickerKey(st, key, count, exact = false) {
   const shown = st.open && (count > 0 || st.forced);
   const out = { state: st, pick: -1, handled: false };
   switch (key) {
@@ -84,6 +85,11 @@ export function pickerKey(st, key, count) {
       if (shown && st.active >= 0 && st.active < count) {
         out.handled = true;
         out.pick = st.active;
+        out.state = { open: false, forced: false, active: -1 };
+      } else if (shown && count && !exact) {
+        // Part of a name with folders showing: the first Enter only closes
+        // the list, so "bir" ⏎ doesn't promote into a new Archive/bir/.
+        out.handled = true;
         out.state = { open: false, forced: false, active: -1 };
       }
       return out; // otherwise Enter submits, as in the other dialogs

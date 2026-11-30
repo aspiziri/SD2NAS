@@ -4,7 +4,7 @@
   // one fills the field; typing a name that isn't there is fine too. The list
   // is a top-layer popover placed under (or above) the field, so the dialog's
   // scrolling box doesn't clip it.
-  import { pickerOptions, pickerKey, matchSplit } from '../lib/picker.js';
+  import { pickerOptions, pickerKey, matchSplit, findFolder } from '../lib/picker.js';
   import { formatCount } from '../lib/format.js';
 
   // folders: [{name, files}] or null while loading. onenter: Enter with no
@@ -26,7 +26,7 @@
     input?.setSelectionRange(f.name.length, f.name.length);
   }
   function onkeydown(e) {
-    const r = pickerKey(st, e.key, options.length);
+    const r = pickerKey(st, e.key, options.length, !!folders && !!findFolder(folders, value));
     st = r.state;
     if (r.handled) {
       e.preventDefault(); // Esc: keeps the dialog open; Enter: doesn't submit
@@ -95,7 +95,7 @@
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <li id="{id}-o{i}" class="opt" class:active={i === st.active} role="option" aria-selected={i === st.active}
         onpointerdown={(e) => e.preventDefault()} onclick={() => pick(f)} onpointermove={() => { if (st.active !== i) st = { ...st, active: i }; }}>
-        <span class="nm"><span class="rest">{before}</span><span class="typed">{hit}</span><span class="rest">{after}</span></span>
+        <span class="nm">{before}<mark>{hit}</mark>{after}</span>
         <span class="ct">{f.files === 1 ? '1 file' : `${formatCount(f.files)} files`}</span>
       </li>
     {/each}
@@ -118,10 +118,8 @@
   .list[hidden] { display: none; }
   .opt { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; border-radius: 6px; cursor: pointer; }
   .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .typed { color: var(--muted); } /* the typed part steps back… */
-  .rest { color: var(--text); font-weight: 500; } /* …the part that differs leads */
+  mark { background: none; color: #fff; font-weight: 600; } /* the part that matches what's typed stands out */
   .ct { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; flex: none; }
   .opt.active { background: rgba(79, 156, 249, .15); }
-  .opt.active .rest { color: #fff; }
   .opt.empty { cursor: default; color: var(--muted); font-size: 13px; padding: 10px; line-height: 1.4; min-height: 0; }
 </style>

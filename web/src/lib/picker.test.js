@@ -85,9 +85,19 @@ test('pickerKey: ↑ goes back to the text above row 1, and is not ours while th
 test('pickerKey: Enter picks the highlighted row, else it is left to submit', () => {
   const r = pickerKey({ open: true, forced: false, active: 1 }, 'Enter', 3);
   assert.deepEqual(r, { state: { open: false, forced: false, active: -1 }, pick: 1, handled: true });
-  assert.equal(pickerKey({ open: true, forced: false, active: -1 }, 'Enter', 3).handled, false);
+  assert.equal(pickerKey({ open: true, forced: false, active: -1 }, 'Enter', 3, true).handled, false); // a folder's whole name
   assert.equal(pickerKey({ open: false, forced: false, active: 1 }, 'Enter', 3).handled, false); // list shut
   assert.equal(pickerKey({ open: true, forced: true, active: -1 }, 'Enter', 0).handled, false);
+});
+
+test('pickerKey: Enter on part of a name with folders showing only closes the list; the next Enter submits', () => {
+  const open = { open: true, forced: false, active: -1 };
+  const first = pickerKey(open, 'Enter', 2);
+  assert.deepEqual(first, { state: { open: false, forced: false, active: -1 }, pick: -1, handled: true });
+  assert.equal(pickerKey(first.state, 'Enter', 2).handled, false); // list shut: submits
+  // A folder's whole name (or a case-only match) submits at once, even with
+  // longer names that hold it showing ("Trip" with "Trip 2").
+  assert.equal(pickerKey(open, 'Enter', 2, true).handled, false);
 });
 
 test('pickerKey: Esc closes an open list only; Tab closes it without picking', () => {
