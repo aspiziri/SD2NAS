@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -731,4 +732,168 @@ func TestPromoteProgressThrottled(t *testing.T) {
 	}
 	e.lockFree(t, f.ID)
 	e.archiveKeyFree(t, "Archive/2025-05-30 - Trip")
+}
+
+// oneFolderFixture stages three folders whose files clash by name. The
+// earliest-dated one, which Merge keeps, has neither the lowest id nor the
+// first name, so a promote that moved them in id order would hand the -1
+// suffixes to different files than Merge does.
+func oneFolderFixture(t *testing.T, e *opsEnv) []int64 {
+	t.Helper()
+	a := e.folder(t, "2025-05-31 - Beach", "2025-05-31")
+	b := e.folder(t, "2025-05-30", "2025-05-30")
+	c := e.folder(t, "2025-06-01", "2025-06-01")
+	e.stage(t, a, "Capture/a.ARW", "raw A", opsNow)
+	e.stage(t, a, "a.JPG", "jpg A", opsNow)
+	e.stage(t, a, "Videos/v.MP4", "video A", opsNow)
+	e.write(t, "Staging/2025-05-31 - Beach/notes.txt", "untracked A")
+	e.stage(t, b, "Capture/a.ARW", "raw B", opsNow)
+	e.stage(t, b, "a.JPG", "jpg B", opsNow)
+	e.stage(t, c, "Capture/a.ARW", "raw C", opsNow)
+	e.stage(t, c, "Videos/v.MP4", "video C", opsNow)
+	return []int64{a.ID, b.ID, c.ID}
+}
+
+// archiveState is every file below the photos root with its content, and
+// every asset's state and path.
+func (e *opsEnv) archiveState(t *testing.T) (files map[string]string, assets map[string]string) {
+	t.Helper()
+	files = map[string]string{}
+	for _, rel := range e.files(t) {
+		files[rel] = readFile(t, filepath.Join(e.photos, filepath.FromSlash(rel)))
+	}
+	assets = map[string]string{}
+	for _, content := range []string{"raw A", "jpg A", "video A", "raw B", "jpg B", "raw C", "video C"} {
+		a := e.asset(t, shaOf(content))
+		assets[content] = string(a.State) + " " + a.RelPath
+	}
+	return files, assets
+}
+
+// MYPR-459: promoting several folders as one archive folder must give the
+// same folder as merging them in staging and then promoting the result.
+func TestPromoteIntoMatchesMergeThenPromote(t *testing.T) {
+	const name = "2025-05-30 - Beach"
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%v", existing), func(t *testing.T) {
+			prepare := func(e *opsEnv) []int64 {
+				ids := oneFolderFixture(t, e)
+				if existing { // the clashes are between the sources, not with what is there
+					e.write(t, "Archive/"+name+"/Selects/x.ARW", "selected")
+				}
+				return ids
+			}
+
+			viaMerge := newOpsEnv(t)
+			ids := prepare(viaMerge)
+			merged, err := viaMerge.svc.MergeAs(t.Context(), ids, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := viaMerge.svc.Promote(t.Context(), []int64{merged.ID}, "{name}"); err != nil {
+				t.Fatal(err)
+			}
+			if j := waitIdle(t, viaMerge.svc); j.State != PromoteDone {
+				t.Fatalf("merge-then-promote job = %+v", j)
+			}
+
+			direct := newOpsEnv(t)
+			ids = prepare(direct)
+			job, err := direct.svc.PromoteInto(t.Context(), ids, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if job.Pattern != "" || len(job.Folders) != 3 || job.FilesTotal != 7 {
+				t.Fatalf("job = %+v", job)
+			}
+			if job.Folders[0].Name != "2025-05-30" {
+				t.Errorf("first folder = %q, want the one Merge keeps (2025-05-30)", job.Folders[0].Name)
+			}
+			for _, f := range job.Folders {
+				if f.Target != "Archive/"+name {
+					t.Errorf("%s target = %q", f.Name, f.Target)
+				}
+			}
+			if j := waitIdle(t, direct.svc); j.State != PromoteDone || j.FilesDone != 7 {
+				t.Fatalf("one-folder promote job = %+v", j)
+			}
+
+			wantFiles, wantAssets := viaMerge.archiveState(t)
+			gotFiles, gotAssets := direct.archiveState(t)
+			if !maps.Equal(gotFiles, wantFiles) {
+				t.Errorf("files differ\none folder:  %v\nmerge first: %v", gotFiles, wantFiles)
+			}
+			if !maps.Equal(gotAssets, wantAssets) {
+				t.Errorf("assets differ\none folder:  %v\nmerge first: %v", gotAssets, wantAssets)
+			}
+			// Spot-check the shape, so two equally wrong results can't pass.
+			base := "Archive/" + name + "/"
+			for rel, want := range map[string]string{
+				base + "Capture/a.ARW": "raw B", base + "Capture/a-1.ARW": "raw A", base + "Capture/a-2.ARW": "raw C",
+				base + "a.JPG": "jpg B", base + "a-1.JPG": "jpg A", base + "Videos/v.MP4": "video A", base + "Videos/v-1.MP4": "video C",
+				base + "notes.txt": "untracked A",
+			} {
+				if gotFiles[rel] != want {
+					t.Errorf("%s = %q, want %q", rel, gotFiles[rel], want)
+				}
+			}
+			for _, id := range ids {
+				direct.noRow(t, id)
+				direct.lockFree(t, id)
+			}
+			direct.archiveKeyFree(t, "Archive/"+name)
+		})
+	}
+}
+
+// The target is shared by every folder of a one-folder promote: its name
+// stays locked (so the archive indexer keeps out) until the last is done.
+func TestPromoteIntoHoldsTargetUntilLastFolder(t *testing.T) {
+	e := newOpsEnv(t)
+	ids := oneFolderFixture(t, e)
+	const target = "Archive/2025-05-30 - Beach"
+	entered, release := blockRename(e.svc, filepath.Join("2025-06-01", "Capture", "a.ARW"), nil)
+	t.Cleanup(release)
+	if _, err := e.svc.PromoteInto(t.Context(), ids, "2025-05-30 - Beach"); err != nil {
+		t.Fatal(err)
+	}
+	waitEntered(t, entered) // the last folder is merging in; the first two are done
+	if q := e.svc.Promotes(); q.Running == nil || q.Running.Folders[0].State != PromoteDone || q.Running.Folders[1].State != PromoteDone {
+		t.Fatalf("running = %+v", q.Running)
+	}
+	if !e.locks.NameHeld(target + "/Capture/a-1.ARW") {
+		t.Error("the target's name was freed while a folder was still merging into it")
+	}
+	if r, err := e.locks.TryLockSet(HolderRescan, LockSet{Names: []string{target}}); !errors.Is(err, ErrBusy) {
+		t.Errorf("TryLockSet(target) err = %v, want ErrBusy", err)
+		if r != nil {
+			r()
+		}
+	}
+	release()
+	if j := waitIdle(t, e.svc); j.State != PromoteDone {
+		t.Fatalf("job = %+v", j)
+	}
+	e.archiveKeyFree(t, target)
+}
+
+func TestPromoteIntoBadTarget(t *testing.T) {
+	e := newOpsEnv(t)
+	f := e.folder(t, "2025-05-30 - Trip", "2025-05-30")
+	e.stage(t, f, "a.JPG", "jpg", opsNow)
+	for _, target := range []string{"", "a:b", "2025//Trip", "../Trip"} {
+		if _, err := e.svc.PromoteInto(t.Context(), []int64{f.ID}, target); !errors.Is(err, ErrBadTitle) {
+			t.Errorf("PromoteInto(%q) err = %v, want ErrBadTitle", target, err)
+		}
+	}
+	if q := e.svc.Promotes(); q.Running != nil || len(q.Queued) != 0 || q.Last != nil {
+		t.Errorf("queue = %+v", q)
+	}
+	e.lockFree(t, f.ID)
+	// Braces are part of the name, not tokens.
+	if _, err := e.svc.PromoteInto(t.Context(), []int64{f.ID}, "{name}"); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, e.svc)
+	e.mustExist(t, "Archive/{name}/a.JPG")
 }
