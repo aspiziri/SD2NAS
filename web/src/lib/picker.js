@@ -60,6 +60,24 @@ export function folderDepth(typed) {
   return Math.min(Math.max(n, 1), MAX_FOLDER_DEPTH);
 }
 
+// listPlace places the list (a fixed popover) against the field: below
+// it, or above when there's less room below than the list needs (a phone
+// with the keyboard up). field is the input's bounding rect, view the
+// visible area {top, bottom} in the same coordinates (the visual
+// viewport), natural the list's full height. Both ways it returns a top,
+// never a bottom: a fixed box's bottom is measured from a viewport height
+// that iOS Safari doesn't give as window.innerHeight with the keyboard up,
+// which left a list placed above the field floating off screen.
+export const LIST_MAX = 228;
+export function listPlace(field, view, natural) {
+  const below = view.bottom - field.bottom - 8;
+  const above = field.top - view.top - 8;
+  const up = below < LIST_MAX && above > below;
+  const maxHeight = Math.min(LIST_MAX, Math.max(up ? above : below, 88));
+  const height = Math.min(natural, maxHeight);
+  return { up, top: up ? field.top - 4 - height : field.bottom + 4, maxHeight };
+}
+
 // pickerKey is the combobox's keyboard: the next {open, forced, active}
 // for key, given count options; `pick` is the index chosen with Enter (-1:
 // none), and `handled` says the key was the list's (so preventDefault: Esc

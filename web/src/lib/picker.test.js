@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchFolders, matchSplit, findFolder, archiveMatch, pickerOptions, folderDepth, pickerKey } from './picker.js';
+import { matchFolders, matchSplit, findFolder, archiveMatch, pickerOptions, folderDepth, pickerKey, listPlace, LIST_MAX } from './picker.js';
 
 const ARCHIVE = [
   { name: '2026-11-10 - Pumpkin patch', files: 57 },
@@ -57,6 +57,28 @@ test('folderDepth counts the levels below Archive/', () => {
   assert.equal(folderDepth('2026/2026-11-13 - Lake'), 2);
   assert.equal(folderDepth(''), 1);
   assert.equal(folderDepth('a/b/c/d/e/f/g/h/i/j'), 8);
+});
+
+const field = (top) => ({ top, bottom: top + 44 });
+
+test('listPlace: below the field when there is room, its top 4px under it', () => {
+  assert.deepEqual(listPlace(field(300), { top: 0, bottom: 844 }, 140), { up: false, top: 348, maxHeight: LIST_MAX });
+  assert.deepEqual(listPlace(field(60), { top: 0, bottom: 300 }, 400), { up: false, top: 108, maxHeight: 188 }); // less room above: below, only what's left there
+});
+
+test('listPlace: above the field with the keyboard up, its bottom 4px over the field', () => {
+  // The owner's iPhone: the visible area is the 433px above the keyboard,
+  // panned 200px down, and the field sits near its bottom.
+  const view = { top: 200, bottom: 633 };
+  for (const natural of [54, 142, 400]) { // 1 row, 3 rows, more than fit
+    const p = listPlace(field(574), view, natural);
+    assert.equal(p.up, true);
+    assert.equal(p.top + Math.min(natural, p.maxHeight), 574 - 4, `natural ${natural}`); // attached to the field
+    assert.ok(p.top >= view.top, `natural ${natural}: off the top`);
+  }
+  assert.equal(listPlace(field(574), view, 400).maxHeight, LIST_MAX);
+  assert.equal(listPlace(field(380), { top: 200, bottom: 500 }, 400).maxHeight, 172); // only what's left above
+  assert.equal(listPlace(field(260), { top: 200, bottom: 320 }, 400).maxHeight, 88); // a cramped view still shows a little
 });
 
 test('pickerKey: ↓ opens the list on row 1, then moves down and stops at the last row', () => {

@@ -4,7 +4,7 @@
   // one fills the field; typing a name that isn't there is fine too. The list
   // is a top-layer popover placed under (or above) the field, so the dialog's
   // scrolling box doesn't clip it.
-  import { pickerOptions, pickerKey, matchSplit, findFolder } from '../lib/picker.js';
+  import { pickerOptions, pickerKey, matchSplit, findFolder, listPlace } from '../lib/picker.js';
   import { formatCount } from '../lib/format.js';
 
   // folders: [{name, files}] or null while loading. onenter: Enter with no
@@ -13,7 +13,6 @@
 
   let st = $state({ open: false, forced: false, active: -1 });
   let list = $state(null);
-  let place = $state('');
 
   const options = $derived(folders ? pickerOptions(folders, value, st.forced) : []);
   const visible = $derived(st.open && folders !== null && (options.length > 0 || st.forced));
@@ -40,25 +39,20 @@
     input?.focus();
   }
 
-  // Place the list from the field's box: below it, or above when there's
-  // less room below than the list needs (a phone with the keyboard up).
-  const LIST_MAX = 228;
+  // Place the list from the field's box (listPlace). It is measured, so it
+  // must be showing first.
   function position() {
     if (!input || !list) return;
     const r = input.getBoundingClientRect();
     const vv = window.visualViewport;
-    const bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
-    const below = bottom - r.bottom - 8;
-    const above = r.top - (vv ? vv.offsetTop : 0) - 8;
-    const up = below < LIST_MAX && above > below;
-    const room = Math.max(up ? above : below, 88);
-    place = `left:${r.left}px;width:${r.width}px;max-height:min(${LIST_MAX}px, ${room}px);` +
-      (up ? `top:auto;bottom:${window.innerHeight - r.top + 4}px` : `bottom:auto;top:${r.bottom + 4}px`);
+    const view = vv ? { top: vv.offsetTop, bottom: vv.offsetTop + vv.height } : { top: 0, bottom: window.innerHeight };
+    const p = listPlace(r, view, list.scrollHeight + list.offsetHeight - list.clientHeight); // rows, padding and border
+    Object.assign(list.style, { left: `${r.left}px`, width: `${r.width}px`, top: `${p.top}px`, maxHeight: `${p.maxHeight}px` });
   }
   $effect(() => {
     if (!visible || !list) return;
-    position();
     if (list.showPopover && !list.matches(':popover-open')) list.showPopover();
+    position();
     const vv = window.visualViewport;
     window.addEventListener('resize', position);
     window.addEventListener('scroll', position, true); // the dialog's box scrolls too
@@ -71,6 +65,11 @@
       vv?.removeEventListener('scroll', position);
       if (list?.hidePopover && list.matches(':popover-open')) list.hidePopover();
     };
+  });
+  // A list above the field moves as typing changes its height.
+  $effect(() => {
+    void options; // runs again whenever the rows change
+    if (visible) position();
   });
   // Keep the highlighted row in view.
   $effect(() => {
@@ -86,7 +85,7 @@
   <button class="toggle" type="button" tabindex="-1" aria-label="Show archive folders" onpointerdown={(e) => e.preventDefault()} onclick={toggle}>
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
   </button>
-  <ul id={listId} class="list" role="listbox" popover="manual" bind:this={list} hidden={!visible} style={place}>
+  <ul id={listId} class="list" role="listbox" popover="manual" bind:this={list} hidden={!visible}>
     {#if visible && !options.length}
       <li class="opt empty">{folders.length ? `No archive folders contain “${value.trim()}”. Promoting creates it.` : 'The archive has no folders yet. Promoting creates the first one.'}</li>
     {/if}
