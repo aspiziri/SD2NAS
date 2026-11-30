@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchFolders, matchSplit, findFolder, archiveMatch, pickerOptions, folderDepth, pickerKey, listPlace, LIST_MAX } from './picker.js';
+import { matchFolders, matchSplit, findFolder, archiveMatch, pickerOptions, chooserRows, folderDepth, pickerKey, listPlace, LIST_MAX } from './picker.js';
 
 const ARCHIVE = [
   { name: '2026-11-10 - Pumpkin patch', files: 57 },
@@ -50,6 +50,13 @@ test('pickerOptions hides a list that only repeats what is typed', () => {
   assert.equal(pickerOptions(ARCHIVE, '2026-11-1', false).length, 4);
   assert.equal(pickerOptions(ARCHIVE, 'birthday', false).length, 1); // part of a name: offered
   assert.deepEqual(pickerOptions(ARCHIVE, '2026-11-12 - birthday', false), []); // the whole name, in another case
+});
+
+test('chooserRows lists matches newest first and offers what is typed as a new folder unless one has that name', () => {
+  assert.deepEqual(chooserRows(ARCHIVE, '2026-11-1'), { create: '2026-11-1', rows: ARCHIVE.slice(0, 4).reverse() });
+  assert.deepEqual(chooserRows(ARCHIVE, ' 2026-11-12 - birthday '), { create: null, rows: [ARCHIVE[2]] });
+  assert.deepEqual(chooserRows(ARCHIVE, 'zzz'), { create: 'zzz', rows: [] });
+  assert.deepEqual(chooserRows(ARCHIVE, '  '), { create: null, rows: [...ARCHIVE].reverse() });
 });
 
 test('folderDepth counts the levels below Archive/', () => {

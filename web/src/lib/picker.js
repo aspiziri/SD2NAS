@@ -53,6 +53,16 @@ export function pickerOptions(folders, typed, forced) {
   return m.length === 1 && !forced && findFolder(folders, typed) ? [] : m;
 }
 
+// chooserRows is what the phone's full-screen folder chooser lists:
+// `create`, the typed name to offer as a new folder (null when nothing is
+// typed or a folder already has that name), and `rows`, the matching
+// folders newest first, since on a phone the folder you want is usually a
+// recent one and the list starts at the top.
+export function chooserRows(folders, typed) {
+  const name = typed.trim();
+  return { create: name && !findFolder(folders, name) ? name : null, rows: matchFolders(folders, typed).reverse() };
+}
+
 // folderDepth is how many levels below Archive/ a typed folder is: the
 // depth to list folders at. "2025/2025-05-30 - Trip" is 2.
 export function folderDepth(typed) {

@@ -67,6 +67,11 @@ details ul { margin: 8px 0 0; padding-left: 18px; color: var(--muted); }
 .btn.bad { background: var(--bad); border-color: var(--bad); color: #fff; }
 .btn.link { background: none; border: 0; color: var(--accent); padding: 0 6px; }
 input[type=text], input[type=time], select, textarea { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px; font: inherit; width: 100%; min-height: 44px; }
+/* iOS Safari zooms the page into any field under 16px when it's focused,
+   and stays zoomed: the dialog ends up cut off at the right. */
+@media (pointer: coarse) {
+  input[type=text], input[type=time], select, textarea { font-size: 16px; }
+}
 input[type=checkbox], input[type=radio] { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; }
 label.f { display: block; margin: 12px 0 4px; color: var(--muted); font-size: 12px; }
 .preview { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; margin-top: 8px; max-height: 160px; overflow: auto; }
