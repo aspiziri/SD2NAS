@@ -620,8 +620,10 @@
       {:else if targetHit}
         <span class="pill acc">Existing folder</span>
         <span>{targetHit.name === target.name ? `${plural(targetHit.files, 'file', 'files')} already there. Promoting merges into it.` : `Same as “${targetHit.name}”, ${plural(targetHit.files, 'file', 'files')}.`}</span>
-      {:else if pickerFolders || archiveError}
+      {:else if pickerFolders}
         <span class="pill">New folder</span><span class="mono">Archive/{target.name}/</span>
+      {:else if archiveError}
+        <span class="pill">Folder</span><span><span class="mono">Archive/{target.name}/</span>{' '}(couldn't check whether it exists)</span>
       {:else}
         <span>Checking the archive…</span>
       {/if}

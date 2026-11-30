@@ -99,7 +99,7 @@
   let sheet = $state(null);
   let choosing = $state(false);
   let prior = '';
-  const chooser = $derived(folders || error ? chooserRows(folders ?? [], value) : { create: null, rows: [] }); // unlisted: what's typed can still be created
+  const chooser = $derived(folders || error ? chooserRows(folders, value) : { create: null, rows: [], checked: false }); // unlisted: what's typed can still be used
   const exactName = $derived(folders ? findFolder(folders, value)?.name : undefined);
 
   function choose() {
@@ -162,7 +162,7 @@
     {#if chooser.create}
       <button type="button" class="row new" onclick={() => close(chooser.create)}>
         <span class="plus" aria-hidden="true">+</span>
-        <span class="nm">New folder <b>“{chooser.create}”</b></span>
+        <span class="nm">{chooser.checked ? 'New folder' : 'Use'} <b>“{chooser.create}”</b></span>
       </button>
     {/if}
     {#if folders === null && error}
