@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { splitName, folderName, folderDate, earliestDate, nameProblem, checkFolderName, promoteTarget, MAX_NAME_BYTES } from './naming.js';
+import { splitName, folderName, folderDate, earliestDate, nameProblem, checkFolderName, checkTarget, mergeName, promoteTarget, MAX_NAME_BYTES } from './naming.js';
 
 test('splitName reads the archive convention as text', () => {
   assert.deepEqual(splitName('2025-05-30 - Trip'), { date: '2025-05-30', title: 'Trip' });
@@ -60,4 +60,23 @@ test('promoteTarget expands the tokens like the server', () => {
 test('promoteTarget rejects a malformed date like ExpandPattern', () => {
   assert.match(promoteTarget({ name: 'Holiday', dates: ['2025-6'] }, '{year}').error, /needs a YYYY-MM-DD date/);
   assert.deepEqual(promoteTarget({ name: 'Holiday', dates: ['2025-6'] }, '{name}'), { path: 'Holiday', error: '' });
+});
+
+test('checkTarget mirrors CleanTarget: a literal path below Archive/', () => {
+  assert.deepEqual(checkTarget(' 2026-11-13 - Lake '), { name: '2026-11-13 - Lake', error: '' });
+  assert.deepEqual(checkTarget('2026-11-13 - '), { name: '2026-11-13', error: '' });
+  assert.deepEqual(checkTarget('2026/2026-11-13 - Lake'), { name: '2026/2026-11-13 - Lake', error: '' });
+  assert.deepEqual(checkTarget('{name}'), { name: '{name}', error: '' }); // not a token here
+  assert.deepEqual(checkTarget('   '), { name: '', error: '' });
+  assert.equal(checkTarget('a:b').error, 'The folder name contains ":", which can\'t be used in a folder name.');
+  assert.equal(checkTarget('2026//Lake').error, 'In “2026//Lake” a folder name is empty.');
+  assert.match(checkTarget('../Lake').error, /is not a folder name/);
+});
+
+test('mergeName is what the Merge dialog suggests', () => {
+  const f = (id, name, dates = []) => ({ id, name, dates });
+  assert.equal(mergeName([f(1, '2026-11-25'), f(2, '2026-11-24'), f(3, "2026-11-26 - Grandma's"), f(4, '2026-11-27')]), "2026-11-24 - Grandma's");
+  assert.equal(mergeName([f(1, '2026-11-25 - B'), f(2, '2026-11-24 - A')]), '2026-11-24 - A');
+  assert.equal(mergeName([f(1, '2026-11-25'), f(2, '2026-11-24')]), '2026-11-24');
+  assert.equal(mergeName([f(1, 'Holiday', ['2026-11-20'])]), '2026-11-20 - Holiday');
 });

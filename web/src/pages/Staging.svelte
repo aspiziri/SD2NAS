@@ -7,7 +7,8 @@
   import { sortFolders, groupByMonth, folderLine, needsReload } from '../lib/views.js';
   import { loadPref, savePref, PATTERN_KEY, STAGING_VIEW_KEY } from '../lib/prefs.js';
   import { clickAction, toggleKey, selectRange, prune, isTextEntry } from '../lib/selection.js';
-  import { splitName, folderName, folderDate, earliestDate, checkFolderName, promoteTarget, DEFAULT_PATTERN } from '../lib/naming.js';
+  import { splitName, folderName, folderDate, earliestDate, checkFolderName, checkTarget, mergeName, promoteTarget, DEFAULT_PATTERN } from '../lib/naming.js';
+  import { findFolder, folderDepth } from '../lib/picker.js';
   import { describeError, rescanSummary, plural, promoteStates, promoteToast } from '../lib/messages.js';
   import { longPressSelect } from '../lib/press.js';
   import { toast } from '../lib/toast.svelte.js';
@@ -16,10 +17,12 @@
   import SelectionBar from '../components/SelectionBar.svelte';
   import PromoteProgress from '../components/PromoteProgress.svelte';
   import ViewSwitch from '../components/ViewSwitch.svelte';
+  import FolderPicker from '../components/FolderPicker.svelte';
 
   const VIEWS = [{ value: 'cards', label: 'Cards' }, { value: 'list', label: 'List' }, { value: 'timeline', label: 'Timeline' }];
   const SORTS = [{ value: 'name', label: 'Name' }, { value: 'age', label: 'Oldest' }, { value: 'size', label: 'Largest' }, { value: 'files', label: 'Most files' }];
   const RECENT_MS = 10 * 60_000; // how long a finished promote stays on screen
+  const PROMOTE_MODES = [{ value: 'separate', label: 'Separate folders' }, { value: 'one', label: 'One folder' }];
 
   let data = $state(null);
   let error = $state('');
@@ -43,6 +46,12 @@
   let renameInput = $state(null);
   let mergeInput = $state(null);
   let pattern = $state(DEFAULT_PATTERN);
+  let promoteMode = $state('separate'); // several folders: 'separate' (the pattern) or 'one' (the picker)
+  let targetRaw = $state(''); // the picker's archive folder, as typed
+  let targetInput = $state(null);
+  let archive = $state({}); // depth → GET /api/archive/folders' list, loaded once per promote dialog
+  let archiveError = $state('');
+  let archiveLoading = new Set();
   let dismissedJob = $state(0); // the last finished job the user dismissed
   let cancelling = $state(0); // the queued job being cancelled
   let rescanAsked = false;
@@ -190,14 +199,24 @@
       nameRaw = editable(earliestDate(chosen), mergeSorted.map(titleOf).find(Boolean) ?? '');
     } else if (kind === 'promote') {
       pattern = loadPref(PATTERN_KEY, null, DEFAULT_PATTERN);
+      promoteMode = 'separate';
+      // The saved pattern still decides where the picker starts: the
+      // folder's own target, or for several folders the one Merge would make.
+      const one = chosen.length === 1 ? chosen[0] : { name: mergeName(chosen), dates: chosen.flatMap((f) => f.dates ?? []).sort() };
+      const t = promoteTarget(one, pattern);
+      targetRaw = t.error ? one.name : t.path;
+      archive = {};
+      archiveError = '';
+      archiveLoading = new Set();
     }
     dialog = kind;
-    if (kind === 'rename' || kind === 'merge') {
+    if (kind === 'rename' || kind === 'merge' || (kind === 'promote' && chosen.length === 1)) {
       tick().then(() => {
-        const el = kind === 'rename' ? renameInput : mergeInput;
+        const el = kind === 'rename' ? renameInput : kind === 'merge' ? mergeInput : targetInput;
+        const text = kind === 'promote' ? targetRaw : nameRaw;
         if (dialog !== kind || !el) return;
         el.focus();
-        el.setSelectionRange(nameRaw.length, nameRaw.length);
+        el.setSelectionRange(text.length, text.length);
       });
     }
   }
@@ -270,17 +289,52 @@
     });
   }
 
-  // Promote
+  // Promote: one folder, or several as one, goes where the picker says;
+  // several as separate folders go through the pattern.
   const targets = $derived(chosen.map((f) => ({ f, ...promoteTarget(f, pattern) })));
   const patternError = $derived(targets.find((t) => t.error)?.error ?? '');
   const undated = $derived(chosen.filter((f) => !splitName(f.name).title || !splitName(f.name).date));
   const promoteBytes = $derived(chosen.reduce((s, f) => s + f.bytes, 0));
+  const picking = $derived(chosen.length === 1 || promoteMode === 'one');
+  const target = $derived(checkTarget(targetRaw));
+  const pickerFolders = $derived(archive[folderDepth(targetRaw)] ?? null);
+  const targetHit = $derived(pickerFolders && target.name && !target.error ? findFolder(pickerFolders, target.name) : null);
+  // Separate folders: which targets already exist. Case must match here:
+  // these names go to the server as they are, and its check is exact (F14).
+  const existing = $derived(targets.map((t) => !t.error && !!archive[folderDepth(t.path)]?.some((a) => a.name === t.path)));
+  const existingCount = $derived(existing.filter(Boolean).length);
+  const promoteLabel = $derived(queue?.running || queue?.queued.length ? 'Add to the queue'
+    : picking && targetHit ? 'Promote into existing' : picking && chosen.length > 1 ? 'Promote as one folder' : 'Promote');
+  const canPromote = $derived(picking ? !!target.name && !target.error : !patternError);
+
+  // The picker's list, and the separate-folders pills, need the archive's
+  // folders at each depth shown; each depth loads once per dialog.
+  async function loadArchive(depth) {
+    if (archive[depth] || archiveLoading.has(depth)) return;
+    archiveLoading.add(depth);
+    try {
+      const res = await api(`/api/archive/folders?depth=${depth}`);
+      archive = { ...archive, [depth]: res.folders };
+    } catch (err) {
+      archiveError = describeError(err); // not retried on every keystroke: the next dialog tries again
+      return;
+    }
+    archiveLoading.delete(depth);
+  }
+  $effect(() => {
+    if (dialog !== 'promote') return;
+    const depths = picking ? [folderDepth(targetRaw)] : targets.filter((t) => !t.error).map((t) => folderDepth(t.path));
+    untrack(() => new Set(depths).forEach(loadArchive));
+  });
+
   function doPromote() {
     const p = pattern.trim() || DEFAULT_PATTERN;
+    // A case-only match is the existing folder (SMB): send its real name.
+    const body = picking ? { ids: chosen.map((f) => f.id), target: targetHit?.name ?? target.name } : { ids: chosen.map((f) => f.id), pattern: p };
     run(async () => {
       const before = live.promote; // the queue as it was, to tell whether anything is ahead
-      const res = await api('/api/staging/promote', { method: 'POST', body: { ids: chosen.map((f) => f.id), pattern: p } });
-      savePref(PATTERN_KEY, p); // a failure only means the next promote starts from the default
+      const res = await api('/api/staging/promote', { method: 'POST', body });
+      if (!picking) savePref(PATTERN_KEY, p); // a failure only means the next promote starts from the default
       clear();
       toast(promoteToast(res.job, before));
       // Show the queue now; promote.progress events take over.
@@ -546,20 +600,63 @@
 </Dialog>
 
 <Dialog open={dialog === 'promote'} title="Promote {plural(chosen.length, 'folder', 'folders')} to the archive" onclose={closeDialog} {busy}>
-  <label class="f" for="promote-pattern">Destination pattern</label>
-  <input id="promote-pattern" type="text" bind:value={pattern} spellcheck="false" autocapitalize="off" />
-  <p class="muted small" style="margin:4px 0 0">Tokens: <span class="mono">{'{year}'}</span> <span class="mono">{'{month}'}</span> <span class="mono">{'{name}'}</span></p>
-  <div class="preview mono">
-    {#each targets as t (t.f.id)}<div>{t.error ? `${t.f.name}: ${t.error}` : `Archive/${t.path}/`}</div>{/each}
-  </div>
-  {#if undated.length}
-    <div class="note warn">{plural(undated.length, 'folder has', 'folders have')} only a date or only a title for a name. Rename first if you want “date - title” in the archive.</div>
+  {#if chosen.length > 1}
+    <ul class="muted list small">
+      {#each mergeSorted as f (f.id)}<li>{f.name} <span>({plural(f.files, 'file', 'files')})</span></li>{/each}
+    </ul>
+    <div class="modes"><ViewSwitch label="Where they go" options={PROMOTE_MODES} value={promoteMode} onchange={(v) => (promoteMode = v)} /></div>
   {/if}
-  <div class="note">{plural(mergeFiles, 'file', 'files')} ({formatBytes(promoteBytes)}) move into the archive. Within the photos share that is an instant rename; a folder that already exists in the archive is merged file by file.</div>
+  {#if picking}
+    <label class="f" for="promote-target">Archive folder</label>
+    <FolderPicker id="promote-target" bind:value={targetRaw} bind:input={targetInput} folders={pickerFolders}
+      onenter={() => !busy && canPromote && doPromote()} />
+    <div class="status" aria-live="polite">
+      {#if !target.name}
+        <span class="field-error">Type a folder name.</span>
+      {:else if target.error}
+        <span class="field-error">{target.error}</span>
+      {:else if targetHit}
+        <span class="pill acc">Existing folder</span>
+        <span>{targetHit.name === target.name ? `${plural(targetHit.files, 'file', 'files')} already there. Promoting merges into it.` : `Same as “${targetHit.name}”, ${plural(targetHit.files, 'file', 'files')}.`}</span>
+      {:else if pickerFolders || archiveError}
+        <span class="pill">New folder</span><span class="mono">Archive/{target.name}/</span>
+      {:else}
+        <span>Checking the archive…</span>
+      {/if}
+    </div>
+    {#if archiveError}<div class="note warn">Couldn't list the archive's folders, so this can't say whether the folder exists: {archiveError}</div>{/if}
+    {#if chosen.length === 1}
+      <div class="note">{targetHit
+        ? `${plural(mergeFiles, 'file', 'files')} (${formatBytes(promoteBytes)}) merge into “${targetHit.name}” file by file. Files already there are skipped; a different file with the same name gets a -1 suffix.`
+        : `${plural(mergeFiles, 'file', 'files')} (${formatBytes(promoteBytes)}) move into the archive. Within the photos share that is an instant rename.`}</div>
+    {:else}
+      <div class="note">{targetHit
+        ? `${chosen.length} folders (${plural(mergeFiles, 'file', 'files')}, ${formatBytes(promoteBytes)}) merge into “${targetHit.name}” in the archive, file by file. Files already there are skipped; a different file with the same name gets a -1 suffix.`
+        : `${chosen.length} folders (${plural(mergeFiles, 'file', 'files')}, ${formatBytes(promoteBytes)}) become one archive folder, sorted into Capture/ and Videos/ exactly as Merge would. Same-name files get a -1 suffix.`}</div>
+    {/if}
+  {:else}
+    <label class="f" for="promote-pattern">Destination pattern</label>
+    <input id="promote-pattern" type="text" bind:value={pattern} spellcheck="false" autocapitalize="off" />
+    <p class="muted small" style="margin:4px 0 0">Tokens: <span class="mono">{'{year}'}</span> <span class="mono">{'{month}'}</span> <span class="mono">{'{name}'}</span></p>
+    <div class="preview mono">
+      {#each targets as t, i (t.f.id)}
+        <div class="prow">
+          <span>{t.error ? `${t.f.name}: ${t.error}` : `Archive/${t.path}/`}</span>
+          {#if !t.error && archive[folderDepth(t.path)]}<span class="pill" class:acc={!!existing[i]}>{existing[i] ? 'Existing' : 'New'}</span>{/if}
+        </div>
+      {/each}
+    </div>
+    {#if undated.length}
+      <div class="note warn">{plural(undated.length, 'folder has', 'folders have')} only a date or only a title for a name. Rename first if you want “date - title” in the archive.</div>
+    {/if}
+    <div class="note">{plural(mergeFiles, 'file', 'files')} ({formatBytes(promoteBytes)}) move into the archive{chosen.length > 1 ? ` as ${chosen.length} folders` : ''}.{existingCount
+      ? ` ${existingCount === 1 ? '1 folder already exists there and is' : `${existingCount} folders already exist there and are`} merged file by file.`
+      : ' Within the photos share that is an instant rename.'}</div>
+  {/if}
   {#if dialogError}<div class="note bad" role="alert">{dialogError}</div>{/if}
   {#snippet actions()}
     <button class="btn" onclick={closeDialog} disabled={busy}>Cancel</button>
-    <button class="btn primary" onclick={doPromote} disabled={busy || !!patternError}>{busy ? 'Queueing…' : queue?.running || queue?.queued.length ? 'Add to the queue' : 'Promote'}</button>
+    <button class="btn primary" onclick={doPromote} disabled={busy || !canPromote}>{busy ? 'Queueing…' : promoteLabel}</button>
   {/snippet}
 </Dialog>
 
@@ -604,6 +701,12 @@
   .entry .strip { max-width: 380px; margin: 4px 0 4px 38px; }
   .entry > .row { margin-left: 38px; }
   .list { margin: 0; padding-left: 18px; }
+  .modes { margin-top: 10px; }
+  .status { display: flex; align-items: baseline; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--muted); min-height: 18px; }
+  .status .pill { flex: none; }
+  .status .field-error { margin: 0; }
+  .prow { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 22px; }
+  .prow .pill { font-family: system-ui, sans-serif; }
   .problems { margin: 6px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
   @media (max-width: 760px) {
     .folders { grid-template-columns: minmax(0, 1fr); }

@@ -1,0 +1,74 @@
+// Pure helpers for the promote dialog's archive folder picker (a WAI-ARIA
+// combobox): no DOM and no Svelte, tested with node --test. `folders` is
+// GET /api/archive/folders' list, [{name, files}] sorted by name, so oldest
+// first for date-named folders.
+import { MAX_FOLDER_DEPTH } from './naming.js';
+
+const fold = (s) => s.trim().toLowerCase();
+
+// matchFolders is every folder whose name starts with what's typed, ignoring
+// case: the share is SMB, where case-only differences are the same folder.
+export function matchFolders(folders, typed) {
+  const q = fold(typed);
+  return folders.filter((f) => f.name.toLowerCase().startsWith(q));
+}
+
+// findFolder is the folder named what's typed, ignoring case, or null.
+export function findFolder(folders, typed) {
+  const q = fold(typed);
+  if (!q) return null;
+  return folders.find((f) => f.name.toLowerCase() === q) ?? null;
+}
+
+// pickerOptions is what the list offers. A list whose only entry is what's
+// already typed has nothing to offer, unless the user asked for the list.
+export function pickerOptions(folders, typed, forced) {
+  const m = matchFolders(folders, typed);
+  return m.length === 1 && !forced && findFolder(folders, typed) ? [] : m;
+}
+
+// folderDepth is how many levels below Archive/ a typed folder is: the
+// depth to list folders at. "2025/2025-05-30 - Trip" is 2.
+export function folderDepth(typed) {
+  const n = typed.trim().split('/').length;
+  return Math.min(Math.max(n, 1), MAX_FOLDER_DEPTH);
+}
+
+// pickerKey is the combobox's keyboard: the next {open, forced, active}
+// for key, given count options; `pick` is the index chosen with Enter (-1:
+// none), and `handled` says the key was the list's (so preventDefault: Esc
+// must not also close the dialog, and Enter must not also submit). open
+// means the list may show; forced that ↓ or the chevron asked for it, so
+// it shows even with no options.
+export function pickerKey(st, key, count) {
+  const shown = st.open && (count > 0 || st.forced);
+  const out = { state: st, pick: -1, handled: false };
+  switch (key) {
+    case 'ArrowDown':
+      out.handled = true;
+      if (!shown) out.state = { open: true, forced: true, active: count ? 0 : -1 };
+      else if (count) out.state = { ...st, active: Math.min(st.active + 1, count - 1) }; // stops at the last row
+      return out;
+    case 'ArrowUp':
+      if (!shown) return out;
+      out.handled = true;
+      out.state = { ...st, active: Math.max(st.active - 1, -1) }; // above the first row: back to the text
+      return out;
+    case 'Enter':
+      if (shown && st.active >= 0 && st.active < count) {
+        out.handled = true;
+        out.pick = st.active;
+        out.state = { open: false, forced: false, active: -1 };
+      }
+      return out; // otherwise Enter submits, as in the other dialogs
+    case 'Escape':
+      if (!shown) return out; // the dialog's own Escape closes it
+      out.handled = true;
+      out.state = { open: false, forced: false, active: -1 };
+      return out;
+    case 'Tab':
+      out.state = { open: false, forced: false, active: -1 };
+      return out;
+  }
+  return out;
+}
