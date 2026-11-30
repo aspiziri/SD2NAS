@@ -20,6 +20,16 @@ export function findFolder(folders, typed) {
   return folders.find((f) => f.name.toLowerCase() === q) ?? null;
 }
 
+// archiveMatch says how a name the server will use as typed (a pattern's
+// target) meets the archive: 'existing' (same name), 'case' (only a folder
+// whose name differs in case, `folder`, which the server's exact check
+// misses, so it would make a case twin), or 'new'.
+export function archiveMatch(folders, name) {
+  if (folders.some((f) => f.name === name)) return { kind: 'existing', folder: null };
+  const twin = findFolder(folders, name);
+  return twin ? { kind: 'case', folder: twin } : { kind: 'new', folder: null };
+}
+
 // pickerOptions is what the list offers. A list whose only entry is what's
 // already typed has nothing to offer, unless the user asked for the list.
 export function pickerOptions(folders, typed, forced) {

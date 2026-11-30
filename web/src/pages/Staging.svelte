@@ -8,7 +8,7 @@
   import { loadPref, savePref, PATTERN_KEY, STAGING_VIEW_KEY } from '../lib/prefs.js';
   import { clickAction, toggleKey, selectRange, prune, isTextEntry } from '../lib/selection.js';
   import { splitName, folderName, folderDate, earliestDate, checkFolderName, checkTarget, mergeName, promoteTarget, DEFAULT_PATTERN } from '../lib/naming.js';
-  import { findFolder, folderDepth } from '../lib/picker.js';
+  import { findFolder, archiveMatch, folderDepth } from '../lib/picker.js';
   import { describeError, rescanSummary, plural, promoteStates, promoteToast } from '../lib/messages.js';
   import { longPressSelect } from '../lib/press.js';
   import { toast } from '../lib/toast.svelte.js';
@@ -299,10 +299,12 @@
   const target = $derived(checkTarget(targetRaw));
   const pickerFolders = $derived(archive[folderDepth(targetRaw)] ?? null);
   const targetHit = $derived(pickerFolders && target.name && !target.error ? findFolder(pickerFolders, target.name) : null);
-  // Separate folders: which targets already exist. Case must match here:
-  // these names go to the server as they are, and its check is exact (F14).
-  const existing = $derived(targets.map((t) => !t.error && !!archive[folderDepth(t.path)]?.some((a) => a.name === t.path)));
-  const existingCount = $derived(existing.filter(Boolean).length);
+  // Separate folders: how each target meets the archive (null while not
+  // known). These names go to the server as they are and its check is
+  // exact, so a case-only match would become a case twin (F14): say so.
+  const existing = $derived(targets.map((t) => (!t.error && archive[folderDepth(t.path)] ? archiveMatch(archive[folderDepth(t.path)], t.path) : null)));
+  const existingCount = $derived(existing.filter((m) => m?.kind === 'existing').length);
+  const caseClashes = $derived(targets.flatMap((t, i) => (existing[i]?.kind === 'case' ? [{ t, folder: existing[i].folder }] : [])));
   const promoteLabel = $derived(queue?.running || queue?.queued.length ? 'Add to the queue'
     : picking && targetHit ? 'Promote into existing' : picking && chosen.length > 1 ? 'Promote as one folder' : 'Promote');
   const canPromote = $derived(picking ? !!target.name && !target.error : !patternError);
@@ -642,10 +644,17 @@
       {#each targets as t, i (t.f.id)}
         <div class="prow">
           <span>{t.error ? `${t.f.name}: ${t.error}` : `Archive/${t.path}/`}</span>
-          {#if !t.error && archive[folderDepth(t.path)]}<span class="pill" class:acc={!!existing[i]}>{existing[i] ? 'Existing' : 'New'}</span>{/if}
+          {#if existing[i]?.kind === 'case'}
+            <span class="pill warn" title="The archive has “{existing[i].folder.name}”: promoting makes a second folder whose name differs only in case">Case differs from “{existing[i].folder.name}”</span>
+          {:else if existing[i]}
+            <span class="pill" class:acc={existing[i].kind === 'existing'}>{existing[i].kind === 'existing' ? 'Existing' : 'New'}</span>
+          {/if}
         </div>
       {/each}
     </div>
+    {#if caseClashes.length}
+      <div class="note warn">{caseClashes.map((c) => `“${c.t.path}”`).join(', ')} {caseClashes.length === 1 ? 'differs' : 'differ'} only in case from {caseClashes.map((c) => `“${c.folder.name}”`).join(', ')} in the archive, so promoting makes a second folder that Windows and macOS show under the same name. Rename to match first, or promote {caseClashes.length === 1 ? 'that folder' : 'those folders'} on {caseClashes.length === 1 ? 'its' : 'their'} own to pick the existing folder.</div>
+    {/if}
     {#if undated.length}
       <div class="note warn">{plural(undated.length, 'folder has', 'folders have')} only a date or only a title for a name. Rename first if you want “date - title” in the archive.</div>
     {/if}

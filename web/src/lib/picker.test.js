@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchFolders, findFolder, pickerOptions, folderDepth, pickerKey } from './picker.js';
+import { matchFolders, findFolder, archiveMatch, pickerOptions, folderDepth, pickerKey } from './picker.js';
 
 const ARCHIVE = [
   { name: '2026-11-10 - Pumpkin patch', files: 57 },
@@ -75,4 +75,12 @@ test('pickerKey: Esc closes an open list only; Tab closes it without picking', (
   assert.equal(pickerKey({ open: true, forced: false, active: -1 }, 'Escape', 0).handled, false); // nothing showing: the dialog closes
   const tab = pickerKey({ open: true, forced: false, active: 1 }, 'Tab', 3);
   assert.deepEqual(tab, { state: { open: false, forced: false, active: -1 }, pick: -1, handled: false });
+});
+
+test('archiveMatch tells an exact name from a case-only clash', () => {
+  assert.deepEqual(archiveMatch(ARCHIVE, '2026-11-12 - Ice skating'), { kind: 'existing', folder: null });
+  assert.deepEqual(archiveMatch(ARCHIVE, '2026-11-12 - ice skating'), { kind: 'case', folder: ARCHIVE[2] });
+  assert.deepEqual(archiveMatch(ARCHIVE, '2026-11-13 - Lake'), { kind: 'new', folder: null });
+  const twins = [{ name: 'Trip', files: 1 }, { name: 'trip', files: 2 }];
+  assert.equal(archiveMatch(twins, 'trip').kind, 'existing'); // an exact twin wins
 });
