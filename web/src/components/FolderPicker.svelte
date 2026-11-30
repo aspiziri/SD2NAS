@@ -1,10 +1,10 @@
 <script>
   // A combobox over the archive's folders (WAI-ARIA combobox pattern): a text
-  // field whose list offers every folder starting with what's typed. Picking
+  // field whose list offers every folder whose name holds what's typed. Picking
   // one fills the field; typing a name that isn't there is fine too. The list
   // is a top-layer popover placed under (or above) the field, so the dialog's
   // scrolling box doesn't clip it.
-  import { pickerOptions, pickerKey } from '../lib/picker.js';
+  import { pickerOptions, pickerKey, matchSplit } from '../lib/picker.js';
   import { formatCount } from '../lib/format.js';
 
   // folders: [{name, files}] or null while loading. onenter: Enter with no
@@ -17,7 +17,6 @@
 
   const options = $derived(folders ? pickerOptions(folders, value, st.forced) : []);
   const visible = $derived(st.open && folders !== null && (options.length > 0 || st.forced));
-  const typed = $derived(value.trim().length);
   const listId = $derived(`${id}-list`);
 
   function pick(f) {
@@ -89,13 +88,14 @@
   </button>
   <ul id={listId} class="list" role="listbox" popover="manual" bind:this={list} hidden={!visible} style={place}>
     {#if visible && !options.length}
-      <li class="opt empty">{folders.length ? `No archive folders start with “${value.trim()}”. Promoting creates it.` : 'The archive has no folders yet. Promoting creates the first one.'}</li>
+      <li class="opt empty">{folders.length ? `No archive folders contain “${value.trim()}”. Promoting creates it.` : 'The archive has no folders yet. Promoting creates the first one.'}</li>
     {/if}
     {#each visible ? options : [] as f, i (f.name)}
+      {@const [before, hit, after] = matchSplit(f.name, value)}
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <li id="{id}-o{i}" class="opt" class:active={i === st.active} role="option" aria-selected={i === st.active}
         onpointerdown={(e) => e.preventDefault()} onclick={() => pick(f)} onpointermove={() => { if (st.active !== i) st = { ...st, active: i }; }}>
-        <span class="nm"><span class="typed">{f.name.slice(0, typed)}</span><span class="rest">{f.name.slice(typed)}</span></span>
+        <span class="nm"><span class="rest">{before}</span><span class="typed">{hit}</span><span class="rest">{after}</span></span>
         <span class="ct">{f.files === 1 ? '1 file' : `${formatCount(f.files)} files`}</span>
       </li>
     {/each}
@@ -118,7 +118,7 @@
   .list[hidden] { display: none; }
   .opt { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; border-radius: 6px; cursor: pointer; }
   .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .typed { color: var(--muted); } /* the shared prefix steps back… */
+  .typed { color: var(--muted); } /* the typed part steps back… */
   .rest { color: var(--text); font-weight: 500; } /* …the part that differs leads */
   .ct { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; flex: none; }
   .opt.active { background: rgba(79, 156, 249, .15); }

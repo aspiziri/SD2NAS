@@ -6,11 +6,27 @@ import { MAX_FOLDER_DEPTH } from './naming.js';
 
 const fold = (s) => s.trim().toLowerCase();
 
-// matchFolders is every folder whose name starts with what's typed, ignoring
-// case: the share is SMB, where case-only differences are the same folder.
+// matchFolders is every folder whose name holds what's typed anywhere
+// ("bir" finds "2026-11-12 - Birthday"), ignoring case: the share is SMB,
+// where case-only differences are the same folder.
 export function matchFolders(folders, typed) {
   const q = fold(typed);
-  return folders.filter((f) => f.name.toLowerCase().startsWith(q));
+  return folders.filter((f) => f.name.toLowerCase().includes(q));
+}
+
+// matchSplit cuts name around the first place it holds what's typed,
+// ignoring case: [before, match, after], so the list can set the typed part
+// apart. Nothing typed, or no match, is ['', '', name].
+export function matchSplit(name, typed) {
+  const q = fold(typed);
+  if (q) {
+    for (let i = 0; i + q.length <= name.length; i++) {
+      // Compared on name's own characters, so the cuts land in name even
+      // where lowercasing would change a string's length.
+      if (name.slice(i, i + q.length).toLowerCase() === q) return [name.slice(0, i), name.slice(i, i + q.length), name.slice(i + q.length)];
+    }
+  }
+  return ['', '', name];
 }
 
 // findFolder is the folder named what's typed, ignoring case, or null.

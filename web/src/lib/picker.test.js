@@ -1,20 +1,39 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchFolders, findFolder, archiveMatch, pickerOptions, folderDepth, pickerKey } from './picker.js';
+import { matchFolders, matchSplit, findFolder, archiveMatch, pickerOptions, folderDepth, pickerKey } from './picker.js';
 
 const ARCHIVE = [
   { name: '2026-11-10 - Pumpkin patch', files: 57 },
   { name: '2026-11-11 - Veterans Day parade', files: 133 },
+  { name: '2026-11-12 - Birthday', files: 88 },
   { name: '2026-11-12 - Ice skating', files: 214 },
   { name: '2026-11-22 - Thanksgiving', files: 509 },
 ];
 const names = (l) => l.map((f) => f.name);
 
-test('matchFolders filters by prefix, ignoring case, in the given (oldest first) order', () => {
-  assert.deepEqual(names(matchFolders(ARCHIVE, '2026-11-1')), ['2026-11-10 - Pumpkin patch', '2026-11-11 - Veterans Day parade', '2026-11-12 - Ice skating']);
+test('matchFolders keeps a partly typed date, ignoring case, in the given (oldest first) order', () => {
+  assert.deepEqual(names(matchFolders(ARCHIVE, '2026-11-1')), ['2026-11-10 - Pumpkin patch', '2026-11-11 - Veterans Day parade', '2026-11-12 - Birthday', '2026-11-12 - Ice skating']);
   assert.deepEqual(names(matchFolders(ARCHIVE, '2026-11-12 - ICE')), ['2026-11-12 - Ice skating']);
   assert.deepEqual(matchFolders(ARCHIVE, '2026-11-13 - l'), []);
   assert.equal(matchFolders(ARCHIVE, '  ').length, ARCHIVE.length);
+});
+
+test('matchFolders finds what is typed anywhere in the name, ignoring case', () => {
+  assert.deepEqual(names(matchFolders(ARCHIVE, 'bir')), ['2026-11-12 - Birthday']);
+  assert.deepEqual(names(matchFolders(ARCHIVE, ' BIRTH ')), ['2026-11-12 - Birthday']);
+  assert.deepEqual(names(matchFolders(ARCHIVE, 'day')), ['2026-11-11 - Veterans Day parade', '2026-11-12 - Birthday']);
+  assert.deepEqual(names(matchFolders(ARCHIVE, '12 - ')), ['2026-11-12 - Birthday', '2026-11-12 - Ice skating']);
+  assert.deepEqual(matchFolders(ARCHIVE, 'birthdays'), []);
+});
+
+test('matchSplit sets apart the first place the name holds what is typed', () => {
+  assert.deepEqual(matchSplit('2026-11-12 - Birthday', 'bir'), ['2026-11-12 - ', 'Bir', 'thday']);
+  assert.deepEqual(matchSplit('2026-11-12 - Birthday', '2026-11-1'), ['', '2026-11-1', '2 - Birthday']);
+  assert.deepEqual(matchSplit('2026-11-12 - Birthday', ' DAY '), ['2026-11-12 - Birth', 'day', '']);
+  assert.deepEqual(matchSplit('Day 1 - day 2', 'day'), ['', 'Day', ' 1 - day 2']); // the first one
+  assert.deepEqual(matchSplit('2026-11-12 - Birthday', ''), ['', '', '2026-11-12 - Birthday']);
+  assert.deepEqual(matchSplit('2026-11-12 - Birthday', 'lake'), ['', '', '2026-11-12 - Birthday']);
+  assert.deepEqual(matchSplit('İzmir trip', 'trip'), ['İzmir ', 'trip', '']); // İ lowercases to two characters
 });
 
 test('findFolder is an exact match ignoring case and outer spaces', () => {
@@ -28,7 +47,9 @@ test('pickerOptions hides a list that only repeats what is typed', () => {
   assert.deepEqual(pickerOptions(ARCHIVE, '2026-11-22 - Thanksgiving', false), []);
   assert.equal(pickerOptions(ARCHIVE, '2026-11-22 - Thanksgiving', true).length, 1); // asked for: show it
   assert.equal(pickerOptions(ARCHIVE, '2026-11-2', false).length, 1); // a prefix still offers the folder
-  assert.equal(pickerOptions(ARCHIVE, '2026-11-1', false).length, 3);
+  assert.equal(pickerOptions(ARCHIVE, '2026-11-1', false).length, 4);
+  assert.equal(pickerOptions(ARCHIVE, 'birthday', false).length, 1); // part of a name: offered
+  assert.deepEqual(pickerOptions(ARCHIVE, '2026-11-12 - birthday', false), []); // the whole name, in another case
 });
 
 test('folderDepth counts the levels below Archive/', () => {
@@ -79,8 +100,9 @@ test('pickerKey: Esc closes an open list only; Tab closes it without picking', (
 
 test('archiveMatch tells an exact name from a case-only clash', () => {
   assert.deepEqual(archiveMatch(ARCHIVE, '2026-11-12 - Ice skating'), { kind: 'existing', folder: null });
-  assert.deepEqual(archiveMatch(ARCHIVE, '2026-11-12 - ice skating'), { kind: 'case', folder: ARCHIVE[2] });
+  assert.deepEqual(archiveMatch(ARCHIVE, '2026-11-12 - ice skating'), { kind: 'case', folder: ARCHIVE[3] });
   assert.deepEqual(archiveMatch(ARCHIVE, '2026-11-13 - Lake'), { kind: 'new', folder: null });
+  assert.deepEqual(archiveMatch(ARCHIVE, 'Birthday'), { kind: 'new', folder: null }); // part of a name is not that folder
   const twins = [{ name: 'Trip', files: 1 }, { name: 'trip', files: 2 }];
   assert.equal(archiveMatch(twins, 'trip').kind, 'existing'); // an exact twin wins
 });
