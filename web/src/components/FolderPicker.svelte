@@ -1,10 +1,10 @@
 <script>
   // A combobox over the archive's folders (WAI-ARIA combobox pattern): a text
-  // field whose list offers every folder starting with what's typed. Picking
+  // field whose list offers every folder whose name holds what's typed. Picking
   // one fills the field; typing a name that isn't there is fine too. The list
   // is a top-layer popover placed under (or above) the field, so the dialog's
   // scrolling box doesn't clip it.
-  import { pickerOptions, pickerKey } from '../lib/picker.js';
+  import { pickerOptions, pickerKey, matchSplit, findFolder, listPlace } from '../lib/picker.js';
   import { formatCount } from '../lib/format.js';
 
   // folders: [{name, files}] or null while loading. onenter: Enter with no
@@ -13,11 +13,9 @@
 
   let st = $state({ open: false, forced: false, active: -1 });
   let list = $state(null);
-  let place = $state('');
 
   const options = $derived(folders ? pickerOptions(folders, value, st.forced) : []);
   const visible = $derived(st.open && folders !== null && (options.length > 0 || st.forced));
-  const typed = $derived(value.trim().length);
   const listId = $derived(`${id}-list`);
 
   function pick(f) {
@@ -27,7 +25,7 @@
     input?.setSelectionRange(f.name.length, f.name.length);
   }
   function onkeydown(e) {
-    const r = pickerKey(st, e.key, options.length);
+    const r = pickerKey(st, e.key, options.length, !!folders && !!findFolder(folders, value));
     st = r.state;
     if (r.handled) {
       e.preventDefault(); // Esc: keeps the dialog open; Enter: doesn't submit
@@ -41,25 +39,20 @@
     input?.focus();
   }
 
-  // Place the list from the field's box: below it, or above when there's
-  // less room below than the list needs (a phone with the keyboard up).
-  const LIST_MAX = 228;
+  // Place the list from the field's box (listPlace). It is measured, so it
+  // must be showing first.
   function position() {
     if (!input || !list) return;
     const r = input.getBoundingClientRect();
     const vv = window.visualViewport;
-    const bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
-    const below = bottom - r.bottom - 8;
-    const above = r.top - (vv ? vv.offsetTop : 0) - 8;
-    const up = below < LIST_MAX && above > below;
-    const room = Math.max(up ? above : below, 88);
-    place = `left:${r.left}px;width:${r.width}px;max-height:min(${LIST_MAX}px, ${room}px);` +
-      (up ? `top:auto;bottom:${window.innerHeight - r.top + 4}px` : `bottom:auto;top:${r.bottom + 4}px`);
+    const view = vv ? { top: vv.offsetTop, bottom: vv.offsetTop + vv.height } : { top: 0, bottom: window.innerHeight };
+    const p = listPlace(r, view, list.scrollHeight + list.offsetHeight - list.clientHeight); // rows, padding and border
+    Object.assign(list.style, { left: `${r.left}px`, width: `${r.width}px`, top: `${p.top}px`, maxHeight: `${p.maxHeight}px` });
   }
   $effect(() => {
     if (!visible || !list) return;
-    position();
     if (list.showPopover && !list.matches(':popover-open')) list.showPopover();
+    position();
     const vv = window.visualViewport;
     window.addEventListener('resize', position);
     window.addEventListener('scroll', position, true); // the dialog's box scrolls too
@@ -72,6 +65,11 @@
       vv?.removeEventListener('scroll', position);
       if (list?.hidePopover && list.matches(':popover-open')) list.hidePopover();
     };
+  });
+  // A list above the field moves as typing changes its height.
+  $effect(() => {
+    void options; // runs again whenever the rows change
+    if (visible) position();
   });
   // Keep the highlighted row in view.
   $effect(() => {
@@ -87,15 +85,16 @@
   <button class="toggle" type="button" tabindex="-1" aria-label="Show archive folders" onpointerdown={(e) => e.preventDefault()} onclick={toggle}>
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
   </button>
-  <ul id={listId} class="list" role="listbox" popover="manual" bind:this={list} hidden={!visible} style={place}>
+  <ul id={listId} class="list" role="listbox" popover="manual" bind:this={list} hidden={!visible}>
     {#if visible && !options.length}
-      <li class="opt empty">{folders.length ? `No archive folders start with “${value.trim()}”. Promoting creates it.` : 'The archive has no folders yet. Promoting creates the first one.'}</li>
+      <li class="opt empty">{folders.length ? `No archive folders contain “${value.trim()}”. Promoting creates it.` : 'The archive has no folders yet. Promoting creates the first one.'}</li>
     {/if}
     {#each visible ? options : [] as f, i (f.name)}
+      {@const [before, hit, after] = matchSplit(f.name, value)}
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <li id="{id}-o{i}" class="opt" class:active={i === st.active} role="option" aria-selected={i === st.active}
         onpointerdown={(e) => e.preventDefault()} onclick={() => pick(f)} onpointermove={() => { if (st.active !== i) st = { ...st, active: i }; }}>
-        <span class="nm"><span class="typed">{f.name.slice(0, typed)}</span><span class="rest">{f.name.slice(typed)}</span></span>
+        <span class="nm">{before}<mark>{hit}</mark>{after}</span>
         <span class="ct">{f.files === 1 ? '1 file' : `${formatCount(f.files)} files`}</span>
       </li>
     {/each}
@@ -118,10 +117,8 @@
   .list[hidden] { display: none; }
   .opt { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; border-radius: 6px; cursor: pointer; }
   .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .typed { color: var(--muted); } /* the shared prefix steps back… */
-  .rest { color: var(--text); font-weight: 500; } /* …the part that differs leads */
+  mark { background: none; color: #fff; font-weight: 600; } /* the part that matches what's typed stands out */
   .ct { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; flex: none; }
   .opt.active { background: rgba(79, 156, 249, .15); }
-  .opt.active .rest { color: #fff; }
   .opt.empty { cursor: default; color: var(--muted); font-size: 13px; padding: 10px; line-height: 1.4; min-height: 0; }
 </style>
