@@ -54,6 +54,22 @@ test('pickerOptions hides a list that only repeats what is typed', () => {
 
 test('chooserRows lists matches newest first and offers what is typed as a new folder unless one has that name', () => {
   assert.deepEqual(chooserRows(ARCHIVE, '2026-11-1'), { create: '2026-11-1', rows: ARCHIVE.slice(0, 4).reverse() });
+
+test('chooserRows puts date-named folders first, newest first, then the undated ones in name order', () => {
+  const archive = [
+    { name: '2025-06-02 - Birthday party', files: 1 },
+    { name: '2026-11-12', files: 1 },
+    { name: '2026-11-12 - Birthday', files: 1 },
+    { name: 'Birthday cards', files: 1 },
+    { name: 'Misc', files: 1 },
+    { name: 'Wallpapers', files: 1 },
+  ];
+  assert.deepEqual(names(chooserRows(archive, '').rows), ['2026-11-12 - Birthday', '2026-11-12', '2025-06-02 - Birthday party', 'Birthday cards', 'Misc', 'Wallpapers']);
+  assert.deepEqual(names(chooserRows(archive, 'birth').rows), ['2026-11-12 - Birthday', '2025-06-02 - Birthday party', 'Birthday cards']);
+  // A deeper folder is dated by its own name, not its path.
+  const nested = [{ name: '2025/2025-05-30 - Trip', files: 1 }, { name: '2025/Scans', files: 1 }, { name: '2026/2026-01-02 - Snow', files: 1 }];
+  assert.deepEqual(names(chooserRows(nested, '').rows), ['2026/2026-01-02 - Snow', '2025/2025-05-30 - Trip', '2025/Scans']);
+});
   assert.deepEqual(chooserRows(ARCHIVE, ' 2026-11-12 - birthday '), { create: null, rows: [ARCHIVE[2]] });
   assert.deepEqual(chooserRows(ARCHIVE, 'zzz'), { create: 'zzz', rows: [] });
   assert.deepEqual(chooserRows(ARCHIVE, '  '), { create: null, rows: [...ARCHIVE].reverse() });

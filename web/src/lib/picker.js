@@ -2,7 +2,7 @@
 // combobox): no DOM and no Svelte, tested with node --test. `folders` is
 // GET /api/archive/folders' list, [{name, files}] sorted by name, so oldest
 // first for date-named folders.
-import { MAX_FOLDER_DEPTH } from './naming.js';
+import { MAX_FOLDER_DEPTH, splitName } from './naming.js';
 
 const fold = (s) => s.trim().toLowerCase();
 
@@ -57,11 +57,18 @@ export function pickerOptions(folders, typed, forced) {
 // `create`, the typed name to offer as a new folder (null when nothing is
 // typed or a folder already has that name), and `rows`, the matching
 // folders newest first, since on a phone the folder you want is usually a
-// recent one and the list starts at the top.
+// recent one and the list starts at the top. Only date-named folders have
+// an age, so those come first, newest first, and the others follow in the
+// list's own (name) order.
 export function chooserRows(folders, typed) {
   const name = typed.trim();
-  return { create: name && !findFolder(folders, name) ? name : null, rows: matchFolders(folders, typed).reverse() };
+  const m = matchFolders(folders, typed);
+  return { create: name && !findFolder(folders, name) ? name : null, rows: [...m.filter(dated).reverse(), ...m.filter((f) => !dated(f))] };
 }
+
+// dated says a folder's own name (its last path element: "2025/2025-05-30
+// - Trip" is dated) starts with a date.
+const dated = (f) => !!splitName(f.name.slice(f.name.lastIndexOf('/') + 1)).date;
 
 // folderDepth is how many levels below Archive/ a typed folder is: the
 // depth to list folders at. "2025/2025-05-30 - Trip" is 2.

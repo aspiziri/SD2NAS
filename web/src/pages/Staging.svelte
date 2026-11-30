@@ -610,7 +610,7 @@
   {/if}
   {#if picking}
     <label class="f" for="promote-target">Archive folder</label>
-    <FolderPicker id="promote-target" bind:value={targetRaw} bind:input={targetInput} folders={pickerFolders}
+    <FolderPicker id="promote-target" bind:value={targetRaw} bind:input={targetInput} folders={pickerFolders} error={archiveError}
       onenter={() => !busy && canPromote && doPromote()} />
     <div class="status" aria-live="polite">
       {#if !target.name}

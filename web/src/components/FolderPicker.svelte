@@ -13,11 +13,12 @@
   import { pickerOptions, pickerKey, matchSplit, findFolder, listPlace, chooserRows } from '../lib/picker.js';
   import { formatCount } from '../lib/format.js';
 
-  // folders: [{name, files}] or null while loading. onenter: Enter with no
+  // folders: [{name, files}] or null while loading; error: why they couldn't
+  // be listed (they stay null), shown in the chooser. onenter: Enter with no
   // row highlighted (the dialog's submit). input: the text field; on a phone
   // it is the chooser's, so focusing it while the chooser is shut does
   // nothing and opening the dialog doesn't raise the keyboard.
-  let { id, value = $bindable(''), folders = null, onenter, input = $bindable(null) } = $props();
+  let { id, value = $bindable(''), folders = null, error = '', onenter, input = $bindable(null) } = $props();
 
   const narrow = window.matchMedia('(max-width: 760px)');
   let phone = $state(narrow.matches);
@@ -98,7 +99,7 @@
   let sheet = $state(null);
   let choosing = $state(false);
   let prior = '';
-  const chooser = $derived(folders ? chooserRows(folders, value) : { create: null, rows: [] });
+  const chooser = $derived(folders || error ? chooserRows(folders ?? [], value) : { create: null, rows: [] }); // unlisted: what's typed can still be created
   const exactName = $derived(folders ? findFolder(folders, value)?.name : undefined);
 
   function choose() {
@@ -164,7 +165,9 @@
         <span class="nm">New folder <b>“{chooser.create}”</b></span>
       </button>
     {/if}
-    {#if folders === null}
+    {#if folders === null && error}
+      <p class="hint warn">Couldn't list the archive's folders, so this can't show or check them: {error}</p>
+    {:else if folders === null}
       <p class="hint">Loading the archive's folders…</p>
     {:else if chooser.rows.length}
       <h3>{value.trim() ? `Existing folders · ${chooser.rows.length}` : 'Existing folders, newest first'}</h3>
@@ -260,4 +263,5 @@
     font-size: 18px; line-height: 1; }
   h3 { margin: 0; padding: 16px 16px 6px; font-size: 12px; font-weight: 500; color: var(--muted); }
   .hint { margin: 0; padding: 16px; color: var(--muted); font-size: 13px; line-height: 1.4; }
+  .hint.warn { color: var(--warn); }
 </style>
