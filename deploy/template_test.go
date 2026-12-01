@@ -79,7 +79,7 @@ func TestUnraidTemplate(t *testing.T) {
 			t.Errorf("%s: value %q != default %q", c.Target, c.Value, c.Default)
 		}
 	}
-	wantTargets := []string{"8080", "/cards", "/photos", "/config", "PUID", "PGID", "UMASK", "SD2NAS_POLL_CARDS", "SD2NAS_TOKEN"}
+	wantTargets := []string{"8080", "/cards", "/cards/onedrive", "/photos", "/config", "PUID", "PGID", "UMASK", "SD2NAS_POLL_CARDS", "SD2NAS_TOKEN"}
 	if !slices.Equal(targets, wantTargets) {
 		t.Fatalf("config targets = %v, want %v", targets, wantTargets)
 	}
@@ -101,6 +101,16 @@ func TestUnraidTemplate(t *testing.T) {
 	}
 	check("8080", "Port", "tcp", "8080", "")
 	check("/cards", "Path", "rw,slave", "/mnt/disks", "")
+	// Empty, not just an empty value: Unraid maps a Path with an empty value
+	// to its Default, and only OneDrive users should get this one.
+	check("/cards/onedrive", "Path", "ro", "", "")
+	od := byTarget["/cards/onedrive"]
+	if od.Required != "false" {
+		t.Errorf("/cards/onedrive: Required %q, want false", od.Required)
+	}
+	if !strings.Contains(od.Description, "/mnt/user/photos/Management/OneDrive") {
+		t.Errorf("/cards/onedrive: description %q does not suggest the script's landing folder", od.Description)
+	}
 	check("/photos", "Path", "rw", "/mnt/user/photos", "")
 	check("/config", "Path", "rw", "/mnt/user/appdata/sd2nas", "")
 	check("PUID", "Variable", "", "99", "")
