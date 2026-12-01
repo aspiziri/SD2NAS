@@ -81,6 +81,38 @@ export function mergeName(folders) {
   return folderName(earliestDate(folders), title);
 }
 
+// rememberedPattern is the saved promote pattern the dialog starts from.
+// One without a token ({name}, {year} or {month}) sends every folder to
+// the same place, so it was a one-off target typed into the pattern field,
+// not a default: it would prefill every later promote with that one name.
+// The default stands in for it.
+export function rememberedPattern(saved) {
+  return hasToken(saved) ? saved : DEFAULT_PATTERN;
+}
+
+export function hasToken(pattern) {
+  return /\{(name|year|month)\}/.test(pattern ?? '');
+}
+
+// promoteStart is how the promote dialog opens for the chosen folders,
+// given the saved pattern (null: none): the pattern for separate folders,
+// and the picker's archive folder, which is the remembered pattern applied
+// to the one folder, or for several to the name Merge would make (their
+// own name when the pattern doesn't fit them).
+export function promoteStart(chosen, saved) {
+  const pattern = rememberedPattern(saved);
+  const one = chosen.length === 1 ? chosen[0] : { name: mergeName(chosen), dates: chosen.flatMap((f) => f.dates ?? []).sort() };
+  const t = promoteTarget(one, pattern);
+  return { pattern, target: t.error ? one.name : t.path };
+}
+
+// rememberPattern is what a finished promote saves as the device's pattern:
+// only a separate-folders promote's, and only a real pattern (hasToken),
+// else null (keep what's saved).
+export function rememberPattern(separate, pattern) {
+  return separate && hasToken(pattern) ? pattern : null;
+}
+
 export function promoteTarget(folder, pattern) {
   const p = pattern.trim() || DEFAULT_PATTERN;
   const date = folderDate(folder);
