@@ -5,7 +5,7 @@
   import { toast } from '../lib/toast.svelte.js';
   import { FIELDS, changedKeys, fieldOfError, checkField } from '../lib/settings.js';
   import { loadPref, savePref, PATTERN_KEY } from '../lib/prefs.js';
-  import { promoteTarget, DEFAULT_PATTERN } from '../lib/naming.js';
+  import { promoteTarget, rememberedPattern, hasToken, DEFAULT_PATTERN } from '../lib/naming.js';
 
   let loaded = $state(null); // settings as the server has them
   let defaults = $state({});
@@ -17,13 +17,14 @@
   let authRequired = $state(false);
   let signingOut = $state(false);
 
-  let pattern = $state(loadPref(PATTERN_KEY, null, DEFAULT_PATTERN));
+  let pattern = $state(rememberedPattern(loadPref(PATTERN_KEY, null, null))); // what Staging starts from
   let patternSaved = $state(pattern);
 
   const changed = $derived(loaded ? changedKeys(loaded, form) : {});
   const dirty = $derived(Object.keys(changed).length > 0);
   const sample = { name: '2024-05-01 - Yosemite' };
   const patternTarget = $derived(promoteTarget(sample, pattern));
+  const patternError = $derived(patternTarget.error || (hasToken(pattern.trim() || DEFAULT_PATTERN) ? '' : 'Use at least one token: without one, every folder would go to the same place'));
   const backupIsDefault = $derived(loaded !== null && loaded.backup_dir === defaults.backup_dir);
 
   function adopt(res) {
@@ -212,11 +213,11 @@
   <label class="f" for="s-pattern">Default promote pattern</label>
   <div class="row nowrap">
     <input id="s-pattern" type="text" bind:value={pattern} spellcheck="false" autocapitalize="off" />
-    <button class="btn" type="button" onclick={savePattern} disabled={!!patternTarget.error || pattern.trim() === patternSaved}>Save pattern</button>
+    <button class="btn" type="button" onclick={savePattern} disabled={!!patternError || pattern.trim() === patternSaved}>Save pattern</button>
   </div>
   <div class="muted small">Tokens: <span class="mono">{'{year}'}</span> <span class="mono">{'{month}'}</span> <span class="mono">{'{name}'}</span>. The Staging promote dialog starts from it.</div>
-  {#if patternTarget.error}
-    <div class="field-error" role="alert">{patternTarget.error}</div>
+  {#if patternError}
+    <div class="field-error" role="alert">{patternError}</div>
   {:else}
     <div class="muted small">Example: <span class="mono">Archive/{patternTarget.path}/</span></div>
   {/if}

@@ -7,7 +7,7 @@
   import { sortFolders, groupByMonth, folderLine, needsReload } from '../lib/views.js';
   import { loadPref, savePref, PATTERN_KEY, STAGING_VIEW_KEY } from '../lib/prefs.js';
   import { clickAction, toggleKey, selectRange, prune, isTextEntry } from '../lib/selection.js';
-  import { splitName, folderName, folderDate, earliestDate, checkFolderName, checkTarget, mergeName, promoteTarget, DEFAULT_PATTERN } from '../lib/naming.js';
+  import { splitName, folderName, folderDate, earliestDate, checkFolderName, checkTarget, promoteTarget, promoteStart, rememberPattern, DEFAULT_PATTERN } from '../lib/naming.js';
   import { findFolder, archiveMatch, folderDepth } from '../lib/picker.js';
   import { describeError, rescanSummary, plural, promoteStates, promoteToast } from '../lib/messages.js';
   import { longPressSelect } from '../lib/press.js';
@@ -198,13 +198,9 @@
     } else if (kind === 'merge') {
       nameRaw = editable(earliestDate(chosen), mergeSorted.map(titleOf).find(Boolean) ?? '');
     } else if (kind === 'promote') {
-      pattern = loadPref(PATTERN_KEY, null, DEFAULT_PATTERN);
       promoteMode = 'separate';
-      // The saved pattern still decides where the picker starts: the
-      // folder's own target, or for several folders the one Merge would make.
-      const one = chosen.length === 1 ? chosen[0] : { name: mergeName(chosen), dates: chosen.flatMap((f) => f.dates ?? []).sort() };
-      const t = promoteTarget(one, pattern);
-      targetRaw = t.error ? one.name : t.path;
+      // Each promote starts from the chosen folders, never the last target.
+      ({ pattern, target: targetRaw } = promoteStart(chosen, loadPref(PATTERN_KEY, null, null)));
       archive = {};
       archiveError = '';
       archiveLoading = new Set();
@@ -333,10 +329,11 @@
     const p = pattern.trim() || DEFAULT_PATTERN;
     // A case-only match is the existing folder (SMB): send its real name.
     const body = picking ? { ids: chosen.map((f) => f.id), target: targetHit?.name ?? target.name } : { ids: chosen.map((f) => f.id), pattern: p };
+    const remember = rememberPattern(!picking, p); // now: once the promote is queued, the selection can change
     run(async () => {
       const before = live.promote; // the queue as it was, to tell whether anything is ahead
       const res = await api('/api/staging/promote', { method: 'POST', body });
-      if (!picking) savePref(PATTERN_KEY, p); // a failure only means the next promote starts from the default
+      if (remember) savePref(PATTERN_KEY, remember); // a failure only means the next promote starts from the default
       clear();
       toast(promoteToast(res.job, before));
       // Show the queue now; promote.progress events take over.
