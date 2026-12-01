@@ -446,6 +446,12 @@ func (s *Service) runPromote(qj *queuedJob) {
 	j.FinishedAt = s.now()
 	s.last, s.running = j, nil
 	s.reportLocked(true)
+	targets := make([]string, len(j.Folders))
+	for i, f := range j.Folders {
+		targets[i] = f.Target
+	}
+	s.log.Info("promote finished", "job", j.ID, "state", j.State, "targets", targets,
+		"files", j.FilesDone, "bytes", j.BytesDone, "took", j.FinishedAt.Sub(j.StartedAt).Round(time.Millisecond))
 }
 
 func (s *Service) targetOf(i int) string {
