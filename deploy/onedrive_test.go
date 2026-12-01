@@ -320,6 +320,11 @@ func TestOneDriveRcloneFails(t *testing.T) {
 			`2026/12/01 03:00:01 CRITICAL: Failed to create file system for "onedrive:Pictures/Camera Roll": failed to get root: couldn't fetch token: invalid_grant: maybe token expired? - try refreshing with "rclone config reconnect onedrive:"`,
 			`OneDrive: rclone failed (exit 3), so new photos may not have been downloaded. The OneDrive sign-in has expired or was revoked: run rclone config reconnect onedrive: in the Unraid terminal. rclone said: 2026/12/01 03:00:01 CRITICAL: Failed to create file system for "onedrive:Pictures/Camera Roll": failed to get root: couldn't fetch token: invalid_grant: maybe token expired? - try refreshing with "rclone config reconnect onedrive:"`,
 		},
+		{
+			"token error before the summary",
+			"2026/12/01 03:00:01 ERROR : IMG_0001.JPG: Failed to copy: unauthenticated: InvalidAuthenticationToken: Access token has expired.\n2026/12/01 03:00:02 ERROR : Attempt 3/3 failed with 1 errors",
+			"OneDrive: rclone failed (exit 3), so new photos may not have been downloaded. The OneDrive sign-in has expired or was revoked: run rclone config reconnect onedrive: in the Unraid terminal. rclone said: 2026/12/01 03:00:02 ERROR : Attempt 3/3 failed with 1 errors",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := newOneDrive(t)

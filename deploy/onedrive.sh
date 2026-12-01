@@ -132,10 +132,12 @@ not_a_card() {
 
 # pull: copy the photos newer than ONEDRIVE_MAX_AGE from OneDrive into the
 # landing folder. Files already there are skipped, so each downloads once.
-# Returns rclone's exit status; on failure sets PULL_ERR to its last line.
+# Returns rclone's exit status; on failure sets PULL_ERR to its last line,
+# and PULL_AUTH=1 when its output says the sign-in has lapsed.
 pull() {
 	local out rc dry=()
 	PULL_ERR=""
+	PULL_AUTH=""
 	[ -n "$DRY_RUN" ] && dry=(--dry-run)
 	if ! out=$(mktemp); then
 		log "could not create a temporary file for rclone's output"
@@ -152,6 +154,7 @@ pull() {
 	if [ "$rc" -ne 0 ]; then
 		PULL_ERR=$(grep -v '^[[:space:]]*$' "$out" | tail -n 1)
 		PULL_ERR="${PULL_ERR//[[:cntrl:]]/ }"
+		grep -qiE "couldn't fetch token|invalid_grant|unauthenticated|InvalidAuthenticationToken|token expired" "$out" && PULL_AUTH=1
 	fi
 	rm -f "$out"
 	return "$rc"
@@ -161,11 +164,9 @@ pull() {
 # gets the command that renews it.
 pull_failed() {
 	local msg="$ONEDRIVE_LABEL: rclone failed (exit $1), so new photos may not have been downloaded."
-	case "$PULL_ERR" in
-		*[Tt]oken* | *invalid_grant* | *[Uu]nauthenticated*)
-			msg="$msg The OneDrive sign-in has expired or was revoked: run rclone config reconnect ${ONEDRIVE_REMOTE%%:*}: in the Unraid terminal."
-			;;
-	esac
+	if [ -n "$PULL_AUTH" ]; then
+		msg="$msg The OneDrive sign-in has expired or was revoked: run rclone config reconnect ${ONEDRIVE_REMOTE%%:*}: in the Unraid terminal."
+	fi
 	[ -n "$PULL_ERR" ] && msg="$msg rclone said: $PULL_ERR"
 	notify alert "$msg"
 }
