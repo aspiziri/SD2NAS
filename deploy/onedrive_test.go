@@ -432,10 +432,13 @@ func TestOneDriveTrimOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "\n# trim_landing ") {
+	if !strings.Contains(string(raw), trimCall) {
 		t.Errorf("the commented-out trim_landing call is missing")
 	}
 }
+
+// trimCall is the commented-out trim step, gated on a fully successful run.
+const trimCall = "\n# [ \"$ok\" = 1 ] && trim_landing "
 
 // trimEnabled is a copy of the script with the trim call uncommented, as the
 // owner would turn it on.
@@ -445,7 +448,7 @@ func trimEnabled(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := strings.Replace(string(raw), "\n# trim_landing ", "\ntrim_landing ", 1)
+	s := strings.Replace(string(raw), trimCall, "\n"+strings.TrimPrefix(trimCall, "\n# "), 1)
 	if s == string(raw) {
 		t.Fatal("no commented-out trim_landing call to enable")
 	}
@@ -523,6 +526,33 @@ func TestOneDriveTrimEnabled(t *testing.T) {
 			}
 		}
 	})
+	// Old photos are past --max-age, so rclone never downloads them again:
+	// a run that didn't fully succeed must keep them for the next import.
+	for _, tc := range []struct {
+		name string
+		h    http.HandlerFunc
+		env  map[string]string
+		down bool
+	}{
+		{name: "SD2NAS down", down: true},
+		{name: "import refused", h: reply(507, "alert\nOneDrive: not imported, staging would drop below the 50.0 GB free-space reserve (1.0 GB free). Card left mounted.\n")},
+		{name: "rclone failed", h: reply(200, "normal\nOneDrive: 0 new, 4 already known. Card safe to format.\n"), env: map[string]string{"STUB_RCLONE_EXIT": "1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, old, kept := setup(t)
+			f := newFake(t)
+			f.ingest = tc.h
+			if tc.down {
+				f.srv.Close()
+			}
+			o.run(t, f, tc.env)
+			for _, p := range append(old, kept...) {
+				if !exists(t, p) {
+					t.Errorf("a run that did not fully succeed trimmed %s", p)
+				}
+			}
+		})
+	}
 }
 
 func TestOneDriveStale(t *testing.T) {

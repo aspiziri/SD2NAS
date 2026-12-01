@@ -162,7 +162,7 @@ Values with spaces need single quotes: `ONEDRIVE_REMOTE='onedrive:Pictures/Camer
 
 The script alerts when rclone fails (with the reconnect command when the sign-in has lapsed), when SD2NAS doesn't answer or refuses or fails the import, and when no run has fully succeeded for `ONEDRIVE_STALE_DAYS` days. Act on that last one before photos age past `ONEDRIVE_MAX_AGE`: older photos are never downloaded.
 
-The landing folder keeps every photo it downloads. The script has a step that deletes local copies older than `ONEDRIVE_TRIM_DAYS` (35) from the landing folder only, never from OneDrive; it is commented out for now. Keep `ONEDRIVE_TRIM_DAYS` above `ONEDRIVE_MAX_AGE`, or rclone downloads the trimmed photos again.
+The landing folder keeps every photo it downloads. The script has a step that deletes local copies older than `ONEDRIVE_TRIM_DAYS` (35) from the landing folder only, never from OneDrive, and only after a run that fully succeeded; it is commented out for now. Keep `ONEDRIVE_TRIM_DAYS` above `ONEDRIVE_MAX_AGE`, or rclone downloads the trimmed photos again.
 
 ## Without the host script (card poller)
 

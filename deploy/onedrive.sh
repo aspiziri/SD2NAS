@@ -208,8 +208,10 @@ ingest() {
 
 # trim_landing: delete local copies older than ONEDRIVE_TRIM_DAYS from the
 # landing folder, and nothing else; OneDrive keeps its copies. Off for now:
-# uncomment the call below to turn it on. ONEDRIVE_TRIM_DAYS must stay above
-# ONEDRIVE_MAX_AGE, or rclone downloads the trimmed files again.
+# uncomment the call below to turn it on. It runs only after a fully
+# successful run, so a night SD2NAS missed never trims photos rclone won't
+# download again. ONEDRIVE_TRIM_DAYS must stay above ONEDRIVE_MAX_AGE, or
+# rclone downloads the trimmed files again.
 trim_landing() {
 	local days=$ONEDRIVE_TRIM_DAYS
 	case "$days" in
@@ -261,7 +263,7 @@ if [ "$rc" -ne 0 ]; then
 fi
 # Import even after a failed pull: whatever did land is worth importing.
 ingest || ok=0
-# trim_landing # uncomment to delete local copies older than ONEDRIVE_TRIM_DAYS
+# [ "$ok" = 1 ] && trim_landing # uncomment to delete local copies older than ONEDRIVE_TRIM_DAYS
 if [ "$ok" = 1 ] && [ -z "$DRY_RUN" ]; then
 	touch "$ONEDRIVE_STATE" || log "could not update $ONEDRIVE_STATE"
 else
