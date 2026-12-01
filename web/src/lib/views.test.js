@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sortFolders, groupByMonth, folderLine, needsReload } from './views.js';
+import { sortFolders, groupByMonth, folderLine, needsReload, unlessNewer } from './views.js';
 
 const f = (name, o = {}) => ({ name, date: name.slice(0, 10).match(/^\d{4}-\d\d-\d\d$/) ? name.slice(0, 10) : '', age_days: 0, bytes: 0, files: 0, ...o });
 const names = (l) => l.map((x) => x.name);
@@ -38,4 +38,52 @@ test('needsReload only when connected, versions differ and the live one is known
   assert.equal(needsReload(4, 4, true), false);
   assert.equal(needsReload(3, 4, false), false);
   assert.equal(needsReload(3, 0, true), false);
+});
+
+// The Staging page's loadQueue against live.promote/promoteCount, with the
+// promote.progress handler from live.svelte.js (MYPR-466).
+function promoteRace() {
+  const live = { promote: null, promoteCount: 0 };
+  const onProgress = (q) => {
+    live.promote = q;
+    live.promoteCount += 1;
+  };
+  let reply;
+  const load = () => new Promise((resolve) => (reply = resolve));
+  const loadQueue = async () => {
+    const q = await unlessNewer(load, () => live.promoteCount);
+    if (q) live.promote = q;
+  };
+  return { live, onProgress, loadQueue, reply: (q) => reply(q) };
+}
+const running = { running: { id: 2, files_done: 8, files_total: 9 }, queued: [], last: { id: 1 } };
+const finished = { running: null, queued: [], last: { id: 2, files_done: 9, files_total: 9 } };
+
+test('unlessNewer: a promote that finishes while the GET is in flight leaves no stale card', async () => {
+  const r = promoteRace();
+  r.onProgress(running); // before the GET: the reply is newer
+  const shown = r.loadQueue();
+  r.onProgress(finished); // the job's last frame lands first...
+  r.reply(running); // ...then the GET's reply, answered at 8 of 9
+  await shown;
+  assert.deepEqual(r.live.promote, finished);
+});
+
+test('unlessNewer: with no event in flight the GET reply is shown', async () => {
+  const r = promoteRace();
+  r.onProgress(running);
+  const shown = r.loadQueue();
+  r.reply(finished);
+  await shown;
+  assert.deepEqual(r.live.promote, finished);
+  // The stream disconnected (no events at all): the reply still shows.
+  const d = promoteRace();
+  const shownD = d.loadQueue();
+  d.reply(running);
+  await shownD;
+  assert.deepEqual(d.live.promote, running);
+});
+
+test('unlessNewer passes a failed load through', async () => {
+  await assert.rejects(unlessNewer(() => Promise.reject(new Error('boom')), () => 0), /boom/);
 });

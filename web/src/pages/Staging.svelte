@@ -4,7 +4,7 @@
   import { live } from '../lib/live.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
   import { formatBytes, formatCount, dateRange } from '../lib/format.js';
-  import { sortFolders, groupByMonth, folderLine, needsReload } from '../lib/views.js';
+  import { sortFolders, groupByMonth, folderLine, needsReload, unlessNewer } from '../lib/views.js';
   import { loadPref, savePref, PATTERN_KEY, STAGING_VIEW_KEY } from '../lib/prefs.js';
   import { clickAction, toggleKey, selectRange, prune, isTextEntry } from '../lib/selection.js';
   import { splitName, folderName, folderDate, earliestDate, checkFolderName, checkTarget, promoteTarget, promoteStart, rememberPattern, DEFAULT_PATTERN } from '../lib/naming.js';
@@ -336,9 +336,16 @@
       if (remember) savePref(PATTERN_KEY, remember); // a failure only means the next promote starts from the default
       clear();
       toast(promoteToast(res.job, before));
-      // Show the queue now; promote.progress events take over.
-      live.promote = await api('/api/staging/promote');
+      await loadQueue();
     });
+  }
+
+  // Show the queue now; promote.progress events take over. A fast promote
+  // can finish while the GET is in flight: its last event is then newer than
+  // the reply and must stay, or the card sticks at a stale snapshot.
+  async function loadQueue() {
+    const q = await unlessNewer(() => api('/api/staging/promote'), () => live.promoteCount);
+    if (q) live.promote = q;
   }
 
   // Cancel a queued promote: its folders stay in staging and can be changed again.
@@ -347,7 +354,7 @@
     try {
       const res = await api(`/api/staging/promote/${job.id}`, { method: 'DELETE' });
       toast(`Cancelled the promote of ${res.job.folders.map((f) => `“${f.name}”`).join(', ')}.`);
-      live.promote = await api('/api/staging/promote');
+      await loadQueue();
     } catch (err) {
       toast(describeError(err), 'bad');
     } finally {

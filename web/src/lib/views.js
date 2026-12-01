@@ -39,3 +39,13 @@ export const folderLine = (f) => `${formatCount(f.files)} ${f.files === 1 ? 'fil
 // needsReload: the data on screen is not the version the stream says is
 // current (F10: a load can finish just before its own event arrives).
 export const needsReload = (dataVersion, liveVersion, connected) => !!connected && liveVersion !== 0 && dataVersion !== liveVersion;
+
+// unlessNewer runs a one-shot load and returns its result, or null when the
+// stream delivered an event while it was in flight (seq() changed). The load
+// and the stream are separate connections, so the event can land first and
+// be newer than the reply; the reply must not overwrite it (MYPR-466).
+export async function unlessNewer(load, seq) {
+  const before = seq();
+  const res = await load();
+  return seq() === before ? res : null;
+}
