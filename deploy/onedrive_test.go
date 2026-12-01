@@ -408,7 +408,7 @@ func TestOneDriveDryRun(t *testing.T) {
 			if exists(t, o.state) {
 				t.Errorf("a dry run wrote the stamp")
 			}
-			if want := "dry run, would import /cards/onedrive as OneDrive (2 files in " + o.landing; !strings.Contains(out, want) {
+			if want := "dry run, would import /cards/onedrive as OneDrive (files in " + o.landing + " now: 2;"; !strings.Contains(out, want) {
 				t.Errorf("output does not contain %q:\n%s", want, out)
 			}
 		})

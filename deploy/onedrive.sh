@@ -178,7 +178,7 @@ ingest() {
 	if [ -n "$DRY_RUN" ]; then
 		local n
 		n=$(find "$ONEDRIVE_LANDING" -type f 2>/dev/null | wc -l)
-		log "dry run, would import $ONEDRIVE_CARD as $ONEDRIVE_LABEL ($((n)) files in $ONEDRIVE_LANDING now; SD2NAS skips the ones it knows)"
+		log "dry run, would import $ONEDRIVE_CARD as $ONEDRIVE_LABEL (files in $ONEDRIVE_LANDING now: $((n)); SD2NAS skips the ones it knows)"
 		return 0
 	fi
 	post "/api/ingest?wait=1&format=text" "$SD2NAS_MAX_TIME" \
