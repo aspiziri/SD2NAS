@@ -39,3 +39,28 @@ export const folderLine = (f) => `${formatCount(f.files)} ${f.files === 1 ? 'fil
 // needsReload: the data on screen is not the version the stream says is
 // current (F10: a load can finish just before its own event arrives).
 export const needsReload = (dataVersion, liveVersion, connected) => !!connected && liveVersion !== 0 && dataVersion !== liveVersion;
+
+// unlessNewer runs a one-shot load and returns its result, or null when the
+// stream delivered an event while it was in flight (seq() changed). The load
+// and the stream are separate connections, so the event can land first and
+// be newer than the reply; the reply must not overwrite it (MYPR-466).
+export async function unlessNewer(load, seq) {
+  const before = seq();
+  const res = await load();
+  return seq() === before ? res : null;
+}
+
+// onPromoteProgress applies a promote.progress frame to store (live) and
+// counts it, so a one-shot load in flight can tell it is older.
+export function onPromoteProgress(store, q) {
+  store.promote = q;
+  store.promoteCount += 1;
+}
+
+// loadPromoteQueue shows the queue from load (GET /api/staging/promote) unless
+// a promote.progress frame arrived while it was in flight: a fast promote can
+// finish meanwhile, and its last frame must stay, or the card sticks.
+export async function loadPromoteQueue(store, load) {
+  const q = await unlessNewer(load, () => store.promoteCount);
+  if (q) store.promote = q;
+}

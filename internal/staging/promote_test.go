@@ -708,6 +708,26 @@ func TestPromoteCloseDropsQueue(t *testing.T) {
 	}
 }
 
+// A finished promote is logged at info, so docker logs shows successes too.
+func TestPromoteLogsFinished(t *testing.T) {
+	e := newOpsEnv(t)
+	var buf syncBuffer
+	svc := NewService(Config{DB: e.db, PhotosRoot: e.photos, Locks: e.locks, Log: slog.New(slog.NewTextHandler(&buf, nil))})
+	t.Cleanup(svc.Close)
+	f := e.folder(t, "2025-05-30 - Trip", "2025-05-30")
+	e.stage(t, f, "a.JPG", "jpg", opsNow)
+	if _, err := svc.Promote(t.Context(), []int64{f.ID}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if j := waitIdle(t, svc); j.State != PromoteDone {
+		t.Fatalf("job = %+v", j)
+	}
+	if l := buf.String(); !strings.Contains(l, `level=INFO msg="promote finished"`) || !strings.Contains(l, "state=done") ||
+		!strings.Contains(l, `targets="[Archive/2025-05-30 - Trip]"`) || !strings.Contains(l, "files=1") {
+		t.Errorf("log = %s", l)
+	}
+}
+
 func TestPromoteProgressThrottled(t *testing.T) {
 	e := newOpsEnv(t)
 	log := recordQueues(e.svc)

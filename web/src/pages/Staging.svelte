@@ -4,7 +4,7 @@
   import { live } from '../lib/live.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
   import { formatBytes, formatCount, dateRange } from '../lib/format.js';
-  import { sortFolders, groupByMonth, folderLine, needsReload } from '../lib/views.js';
+  import { sortFolders, groupByMonth, folderLine, needsReload, loadPromoteQueue } from '../lib/views.js';
   import { loadPref, savePref, PATTERN_KEY, STAGING_VIEW_KEY } from '../lib/prefs.js';
   import { clickAction, toggleKey, selectRange, prune, isTextEntry } from '../lib/selection.js';
   import { splitName, folderName, folderDate, earliestDate, checkFolderName, checkTarget, promoteTarget, promoteStart, rememberPattern, DEFAULT_PATTERN } from '../lib/naming.js';
@@ -337,7 +337,7 @@
       clear();
       toast(promoteToast(res.job, before));
       // Show the queue now; promote.progress events take over.
-      live.promote = await api('/api/staging/promote');
+      await loadPromoteQueue(live, () => api('/api/staging/promote'));
     });
   }
 
@@ -347,7 +347,7 @@
     try {
       const res = await api(`/api/staging/promote/${job.id}`, { method: 'DELETE' });
       toast(`Cancelled the promote of ${res.job.folders.map((f) => `“${f.name}”`).join(', ')}.`);
-      live.promote = await api('/api/staging/promote');
+      await loadPromoteQueue(live, () => api('/api/staging/promote'));
     } catch (err) {
       toast(describeError(err), 'bad');
     } finally {
