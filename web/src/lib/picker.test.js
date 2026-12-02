@@ -52,6 +52,16 @@ test('pickerOptions hides a list that only repeats what is typed', () => {
   assert.deepEqual(pickerOptions(ARCHIVE, '2026-11-12 - birthday', false), []); // the whole name, in another case
 });
 
+test('pickerOptions lists matches newest first, the same order as chooserRows', () => {
+  assert.deepEqual(names(pickerOptions(ARCHIVE, '2026-11-1', false)), ['2026-11-12 - Ice skating', '2026-11-12 - Birthday', '2026-11-11 - Veterans Day parade', '2026-11-10 - Pumpkin patch']);
+  assert.deepEqual(pickerOptions(ARCHIVE, '', true), [...ARCHIVE].reverse()); // the chevron's whole list
+  const archive = [{ name: '2024-07-14 - Tyler with Mimi and Popi', files: 160 }, { name: '2025-03-07 - Cougar Mountain Zoo with Mimi and Popi', files: 147 },
+    { name: '2026-11-19 - Mimi and Popi Meet Nathan and Thanksgiving', files: 288 }, { name: 'Mimi scans', files: 3 }];
+  assert.deepEqual(names(pickerOptions(archive, 'mimi', false)), ['2026-11-19 - Mimi and Popi Meet Nathan and Thanksgiving',
+    '2025-03-07 - Cougar Mountain Zoo with Mimi and Popi', '2024-07-14 - Tyler with Mimi and Popi', 'Mimi scans']); // undated last
+  for (const typed of ['', 'mimi', 'popi', '2025']) assert.deepEqual(pickerOptions(archive, typed, true), chooserRows(archive, typed).rows);
+});
+
 test('chooserRows lists matches newest first and offers what is typed as a new folder unless one has that name', () => {
   assert.deepEqual(chooserRows(ARCHIVE, '2026-11-1'), { create: '2026-11-1', rows: ARCHIVE.slice(0, 4).reverse(), checked: true });
   assert.deepEqual(chooserRows(ARCHIVE, ' 2026-11-12 - birthday '), { create: null, rows: [ARCHIVE[2]], checked: true });
