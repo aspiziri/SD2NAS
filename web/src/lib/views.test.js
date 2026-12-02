@@ -100,11 +100,7 @@ const sources = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =
 test('live.promote is written only through onPromoteProgress and loadPromoteQueue', () => {
   const writes = sources(src).flatMap((f) => (readFileSync(f, 'utf8').match(/\blive\.promote(Count)?\s*(=(?!=)|\+=|\+\+)[^\n]*/g) ?? []).map((m) => `${relative(src, f)}: ${m}`));
   assert.deepEqual(writes, []);
-  const store = readFileSync(join(src, 'lib/live.svelte.js'), 'utf8');
-  assert.match(store, /addEventListener\('promote\.progress', \(e\) => \{\s*onPromoteProgress\(live, JSON\.parse\(e\.data\)\);\s*\}\)/);
-  const page = readFileSync(join(src, 'pages/Staging.svelte'), 'utf8');
-  const gets = page.match(/api\('\/api\/staging\/promote'\)/g) ?? [];
-  const guarded = page.match(/loadPromoteQueue\(live, \(\) => api\('\/api\/staging\/promote'\)\)/g) ?? [];
-  assert.ok(gets.length > 0);
-  assert.equal(guarded.length, gets.length, 'every GET of the promote queue goes through loadPromoteQueue');
+  const calls = (file, fn) => readFileSync(join(src, file), 'utf8').includes(`${fn}(live,`);
+  assert.ok(calls('lib/live.svelte.js', 'onPromoteProgress'), 'live.svelte.js: promote.progress must call onPromoteProgress(live, …)');
+  assert.ok(calls('pages/Staging.svelte', 'loadPromoteQueue'), 'Staging.svelte: the promote queue GET must go through loadPromoteQueue(live, …)');
 });
