@@ -46,31 +46,38 @@ export function archiveMatch(folders, name) {
   return twin ? { kind: 'case', folder: twin } : { kind: 'new', folder: null };
 }
 
-// pickerOptions is what the list offers. A list whose only entry is what's
-// already typed has nothing to offer, unless the user asked for the list.
+// pickerOptions is what the list offers: the matching folders newest first
+// (newestFirst), as the phone's chooser lists them. A list whose only entry
+// is what's already typed has nothing to offer, unless the user asked for
+// the list.
 export function pickerOptions(folders, typed, forced) {
   const m = matchFolders(folders, typed);
-  return m.length === 1 && !forced && findFolder(folders, typed) ? [] : m;
+  return m.length === 1 && !forced && findFolder(folders, typed) ? [] : newestFirst(m);
 }
 
 // chooserRows is what the phone's full-screen folder chooser lists:
 // `create`, the typed name to offer as a new folder (null when nothing is
 // typed or a folder already has that name), and `rows`, the matching
-// folders newest first, since on a phone the folder you want is usually a
-// recent one and the list starts at the top. Only folders whose own name
-// starts with a date have an age, so those come first, by that date (one
-// day's in reverse name order), and the others follow in the list's own
-// (name) order. folders null means they couldn't be listed: no rows, and
-// `checked` false, since nothing says whether `create` exists.
+// folders newest first (newestFirst). folders null means they couldn't be
+// listed: no rows, and `checked` false, since nothing says whether `create`
+// exists.
 export function chooserRows(folders, typed) {
   const name = typed.trim();
-  const m = folders ? matchFolders(folders, typed) : [];
-  const dated = m.filter(dateOf).reverse().sort((a, b) => dateOf(b).localeCompare(dateOf(a))); // sort is stable
   return {
     create: name && !(folders && findFolder(folders, name)) ? name : null,
-    rows: [...dated, ...m.filter((f) => !dateOf(f))],
+    rows: folders ? newestFirst(matchFolders(folders, typed)) : [],
     checked: !!folders,
   };
+}
+
+// newestFirst orders matching folders for both the list and the chooser:
+// the folder you want is usually a recent one, and the list starts at the
+// top. Only folders whose own name starts with a date have an age, so those
+// come first, by that date (one day's in reverse name order), and the
+// others follow in the list's own (name) order.
+function newestFirst(m) {
+  const dated = m.filter(dateOf).reverse().sort((a, b) => dateOf(b).localeCompare(dateOf(a))); // sort is stable
+  return [...dated, ...m.filter((f) => !dateOf(f))];
 }
 
 // dateOf is the YYYY-MM-DD a folder's own name (its last path element)
