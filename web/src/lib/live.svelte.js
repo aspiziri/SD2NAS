@@ -2,6 +2,8 @@
 // Note: when the catalog can't open, the server mounts no ingest routes and
 // never sends ingest.current. "Ingest unavailable" is learned from /healthz
 // (503 + problems) by App.svelte's HealthBanner, not from this store.
+import { onPromoteProgress } from './views.js';
+
 export const live = $state({
   connected: false,
   current: { running: null, queued: [] }, // the last ingest.current
@@ -45,8 +47,7 @@ export function connectEvents() {
     live.staging = JSON.parse(e.data);
   });
   source.addEventListener('promote.progress', (e) => {
-    live.promote = JSON.parse(e.data);
-    live.promoteCount += 1;
+    onPromoteProgress(live, JSON.parse(e.data));
   });
   source.addEventListener('indexer.progress', (e) => {
     live.indexer = JSON.parse(e.data);

@@ -49,3 +49,18 @@ export async function unlessNewer(load, seq) {
   const res = await load();
   return seq() === before ? res : null;
 }
+
+// onPromoteProgress applies a promote.progress frame to store (live) and
+// counts it, so a one-shot load in flight can tell it is older.
+export function onPromoteProgress(store, q) {
+  store.promote = q;
+  store.promoteCount += 1;
+}
+
+// loadPromoteQueue shows the queue from load (GET /api/staging/promote) unless
+// a promote.progress frame arrived while it was in flight: a fast promote can
+// finish meanwhile, and its last frame must stay, or the card sticks.
+export async function loadPromoteQueue(store, load) {
+  const q = await unlessNewer(load, () => store.promoteCount);
+  if (q) store.promote = q;
+}
