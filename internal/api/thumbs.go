@@ -10,8 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/aspiziri/SD2NAS/internal/catalog"
+	"github.com/aspiziri/SD2NAS/internal/media"
 	"github.com/aspiziri/SD2NAS/internal/thumbs"
 )
 
@@ -28,13 +30,14 @@ type thumbHandlers struct {
 	warm   chan int64 // ingest ids
 }
 
-// MountThumbs registers GET /api/thumbs/{sha} and GET /api/preview/{sha} and
-// warms the thumbnails of each finished ingest's new files. The server owns
-// cache from then on: Close closes it.
+// MountThumbs registers GET /api/thumbs/{sha}, GET /api/preview/{sha} and
+// GET /api/video/{sha}, and warms the thumbnails of each finished ingest's new
+// files. The server owns cache from then on: Close closes it.
 func (s *Server) MountThumbs(db *catalog.DB, cache *thumbs.Cache, photosRoot string) {
 	h := &thumbHandlers{db: db, cache: cache, photos: photosRoot, log: s.log, warm: make(chan int64, warmQueue)}
 	s.mux.HandleFunc("GET /api/thumbs/{sha}", h.serve(thumbs.ThumbSize))
 	s.mux.HandleFunc("GET /api/preview/{sha}", h.serve(thumbs.PreviewSize))
+	s.mux.HandleFunc("GET /api/video/{sha}", h.video)
 	s.addFinishedHook(h.enqueue)
 	s.closers = append(s.closers, cache.Close)
 	s.bg.Add(1)
@@ -155,6 +158,70 @@ func (h *thumbHandlers) serve(size int) http.HandlerFunc {
 		w.Header().Set("ETag", fmt.Sprintf(`"%s-%d"`, sha, size))
 		http.ServeContent(w, r, "", fi.ModTime(), f)
 	}
+}
+
+// videoTypes are the Content-Types of the video formats browsers may play.
+// A .mov is the same ISO container as an .mp4, and a browser that would
+// refuse video/quicktime plays it as video/mp4 when its codecs allow. Any
+// other extension is left to ServeContent's sniffing.
+var videoTypes = map[string]string{".mp4": "video/mp4", ".mov": "video/mp4"}
+
+// video serves a video's original file for the lightbox's player. Range
+// requests (seeking) are answered by ServeContent. Whether the browser can
+// decode it is the browser's business: nothing is transcoded.
+func (h *thumbHandlers) video(w http.ResponseWriter, r *http.Request) {
+	sha := r.PathValue("sha")
+	if !thumbs.ValidSHA(sha) {
+		writeError(w, http.StatusBadRequest, "sha must be 64 lowercase hex digits")
+		return
+	}
+	src, err := h.source(r.Context(), sha)
+	switch {
+	case errors.Is(err, catalog.ErrNotFound):
+		writeError(w, http.StatusNotFound, "no file with hash "+sha)
+		return
+	case errors.Is(err, errNoFile):
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	case err != nil:
+		if r.Context().Err() != nil {
+			return // the client went away; there is nobody to answer
+		}
+		h.log.Error("video source", "sha", sha, "err", err)
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if src.Kind != media.KindVideo {
+		writeError(w, http.StatusNotFound, "file "+sha+" is not a video")
+		return
+	}
+	f, err := os.Open(src.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		writeError(w, http.StatusNotFound, "the file is missing from the photos share: "+err.Error())
+		return
+	}
+	if err != nil {
+		h.log.Error("open video", "path", src.Path, "err", err)
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer func() {
+		if err := f.Close(); err != nil {
+			h.log.Warn("close video", "path", src.Path, "err", err)
+		}
+	}()
+	fi, err := f.Stat()
+	if err != nil {
+		h.log.Error("stat video", "path", src.Path, "err", err)
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if ct, ok := videoTypes[strings.ToLower(filepath.Ext(src.Path))]; ok {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable") // the URL is content-addressed
+	w.Header().Set("ETag", fmt.Sprintf(`"%s-video"`, sha))
+	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
 
 // enqueue runs on the ingest feed goroutine and must not block.

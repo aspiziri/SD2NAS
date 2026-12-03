@@ -285,3 +285,110 @@ func TestThumbsAfterClose(t *testing.T) {
 	f.s.Close()
 	wantThumbError(t, get(t, f.s, "/api/thumbs/"+sha), http.StatusServiceUnavailable, "shutting down")
 }
+
+// stageVideo writes data at rel under the photos root and records it as a
+// staged video.
+func stageVideo(t *testing.T, f fullServer, rel string, data []byte) string {
+	t.Helper()
+	abs := filepath.Join(f.photos, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(abs, data, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	sha := nextSHA()
+	a := catalog.Asset{SHA256: sha, Size: int64(len(data)), Kind: media.KindVideo, State: catalog.StateStaged, RelPath: rel, UpdatedAt: time.Now()}
+	if err := f.db.InsertAsset(t.Context(), a, ""); err != nil {
+		t.Fatal(err)
+	}
+	return sha
+}
+
+func TestVideoServesOriginal(t *testing.T) {
+	f := newFullServer(t)
+	data := []byte("0123456789abcdefghij")
+	sha := stageVideo(t, f, "Staging/2025-05-30/Videos/C0001.MOV", data)
+
+	rec := get(t, f.s, "/api/video/"+sha)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if got := rec.Body.String(); got != string(data) {
+		t.Errorf("body = %q, want the original file", got)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "video/mp4" {
+		t.Errorf("Content-Type = %q, want video/mp4 for a .MOV", ct)
+	}
+	if ar := rec.Header().Get("Accept-Ranges"); ar != "bytes" {
+		t.Errorf("Accept-Ranges = %q", ar)
+	}
+	etag := rec.Header().Get("ETag")
+	if etag != `"`+sha+`-video"` {
+		t.Errorf("ETag = %q", etag)
+	}
+
+	// Seeking: a range gets just those bytes.
+	rec = getWith(t, f.s, "/api/video/"+sha, map[string]string{"Range": "bytes=5-9"})
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("range: status %d: %s", rec.Code, rec.Body)
+	}
+	if got := rec.Body.String(); got != "56789" {
+		t.Errorf("range body = %q", got)
+	}
+
+	rec = getWith(t, f.s, "/api/video/"+sha, map[string]string{"If-None-Match": etag})
+	if rec.Code != http.StatusNotModified {
+		t.Errorf("If-None-Match: status %d, want 304", rec.Code)
+	}
+}
+
+func TestVideoUnknownExtensionIsSniffed(t *testing.T) {
+	f := newFullServer(t)
+	sha := stageVideo(t, f, "Staging/2025-05-30/Videos/C0001.AVI", []byte("RIFF\x00\x00\x00\x00AVI LIST"))
+	rec := get(t, f.s, "/api/video/"+sha)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "video/avi" {
+		t.Errorf("Content-Type = %q, want the sniffed video/avi", ct)
+	}
+}
+
+func TestVideoRefusals(t *testing.T) {
+	f := newFullServer(t)
+	wantThumbError(t, get(t, f.s, "/api/video/abc"), http.StatusBadRequest, "sha")
+	wantThumbError(t, get(t, f.s, "/api/video/"+nextSHA()), http.StatusNotFound, "no file")
+	wantThumbError(t, get(t, f.s, "/api/video/"+insertAsset(t, f, catalog.StateCulled, "")), http.StatusNotFound, "no file")
+
+	// Not a way to download any file: an image is refused.
+	img := stageJPEG(t, f, "Staging/2025-05-30/a.JPG", 10, 10)
+	wantThumbError(t, get(t, f.s, "/api/video/"+img), http.StatusNotFound, "not a video")
+
+	gone := stageVideo(t, f, "Staging/2025-05-30/Videos/gone.MP4", []byte("x"))
+	if err := os.Remove(filepath.Join(f.photos, "Staging", "2025-05-30", "Videos", "gone.MP4")); err != nil {
+		t.Fatal(err)
+	}
+	wantThumbError(t, get(t, f.s, "/api/video/"+gone), http.StatusNotFound, "missing")
+}
+
+func TestVideoSourceOutsideRoot(t *testing.T) {
+	f := newFullServer(t)
+	sha := stageVideo(t, f, "../outside.MP4", []byte("secret"))
+	rec := get(t, f.s, "/api/video/"+sha)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d, want 500: %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "secret") {
+		t.Error("a file outside the photos root was served")
+	}
+}
+
+func TestVideoNeedsToken(t *testing.T) {
+	f := newFullServer(t)
+	sha := stageVideo(t, f, "Staging/2025-05-30/Videos/C0001.MP4", []byte("x"))
+	f.s.SetToken("hunter2")
+	if rec := get(t, f.s, "/api/video/"+sha); rec.Code != http.StatusUnauthorized {
+		t.Errorf("no token: status %d, want 401", rec.Code)
+	}
+}

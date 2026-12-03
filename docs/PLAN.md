@@ -467,6 +467,7 @@ POST   /api/staging/rescan               reconcile Staging/ with the disk
 
 GET    /api/thumbs/{sha}                 small (~400px), cached
 GET    /api/preview/{sha}                large (~1600px) for the phone lightbox
+GET    /api/video/{sha}                  a video's original file for the lightbox player (Range for seeking)
 
 GET    /api/archive/stats
 POST   /api/archive/rescan               {full}  a rescan, or a re-index when full
