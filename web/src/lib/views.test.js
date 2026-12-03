@@ -116,5 +116,11 @@ test('live.promote is written only through onPromoteProgress and loadPromoteQueu
   assert.deepEqual(writes, []);
   const calls = (file, fn) => readFileSync(join(src, file), 'utf8').includes(`${fn}(live,`);
   assert.ok(calls('lib/live.svelte.js', 'onPromoteProgress'), 'live.svelte.js: promote.progress must call onPromoteProgress(live, …)');
-  assert.ok(calls('pages/Staging.svelte', 'loadPromoteQueue'), 'Staging.svelte: the promote queue GET must go through loadPromoteQueue(live, …)');
+  // Every GET of the queue (after a promote, FolderDialogs; after a cancel,
+  // cancel.svelte.js) goes through loadPromoteQueue(live, …).
+  const gets = sources(src).flatMap((f) => (readFileSync(f, 'utf8').match(/[^\n]*api\('\/api\/staging\/promote'\)[^\n]*/g) ?? []).map((line) => [relative(src, f), line]));
+  assert.ok(gets.length > 0, 'no promote queue GET found');
+  for (const [file, line] of gets) {
+    assert.match(line, /loadPromoteQueue\(live, \(\) => api\('\/api\/staging\/promote'\)\)/, `${file}: the promote queue GET must go through loadPromoteQueue(live, …)`);
+  }
 });

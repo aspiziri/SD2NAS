@@ -4,12 +4,13 @@
   import { live } from '../lib/live.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
   import { formatBytes, formatCount, dateRange } from '../lib/format.js';
-  import { sortFolders, groupByMonth, folderLine, needsReload, loadPromoteQueue } from '../lib/views.js';
+  import { sortFolders, groupByMonth, folderLine, needsReload } from '../lib/views.js';
   import { loadPref, savePref, STAGING_VIEW_KEY } from '../lib/prefs.js';
   import { clickAction, toggleKey, selectRange, prune, isTextEntry } from '../lib/selection.js';
   import { describeError, rescanSummary, plural, promoteStates } from '../lib/messages.js';
   import { longPressSelect } from '../lib/press.js';
   import { toast } from '../lib/toast.svelte.js';
+  import { cancel, cancelPromote } from '../lib/cancel.svelte.js';
   import Thumb from '../components/Thumb.svelte';
   import SelectionBar from '../components/SelectionBar.svelte';
   import PromoteProgress from '../components/PromoteProgress.svelte';
@@ -39,7 +40,7 @@
 
   let dialogs = $state(null); // FolderDialogs: Rename, Merge, Discard, Promote
   let dismissedJob = $state(0); // the last finished job the user dismissed
-  let cancelling = $state(0); // the queued job being cancelled
+  const cancelling = $derived(cancel.job); // the queued job being cancelled
   let rescanAsked = false;
   let rescanProblemsSeen = $state(null); // finished_at of the rescan whose problems were dismissed
   let rescanSeen = null; // finished_at of the last rescan already handled
@@ -190,20 +191,6 @@
       selected = new Set([String(res.folder.id)]);
       anchor = null;
     } else clear();
-  }
-
-  // Cancel a queued promote: its folders stay in staging and can be changed again.
-  async function cancelPromote(job) {
-    cancelling = job.id;
-    try {
-      const res = await api(`/api/staging/promote/${job.id}`, { method: 'DELETE' });
-      toast(`Cancelled the promote of ${res.job.folders.map((f) => `“${f.name}”`).join(', ')}.`);
-      await loadPromoteQueue(live, () => api('/api/staging/promote'));
-    } catch (err) {
-      toast(describeError(err), 'bad');
-    } finally {
-      cancelling = 0;
-    }
   }
 
   async function rescan() {
