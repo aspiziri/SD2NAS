@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseAmount, secondsBetween, shiftWall, shiftedName, folderDateOf, wholeFolderName, previewShift, isWholeShift } from './shift.js';
+import { parseAmount, secondsBetween, shiftWall, shiftedName, folderDateOf, wholeFolderName, previewShift, shiftGroups, previewShiftGroups } from './shift.js';
 
 // The table the Go test (TestShiftRuleCases) reads too: Decision 27.
 const cases = JSON.parse(readFileSync(new URL('./testdata/rules-cases.json', import.meta.url), 'utf8'));
@@ -84,11 +84,42 @@ test('previewShift', () => {
   assert.equal(previewShift(files, 3600, { dayStartsAt: '', folder, whole: false }).moved, null);
 });
 
-test('isWholeShift matches the server rule', () => {
-  assert.equal(isWholeShift({ button: true, kind: 'raw', selected: 3, folderFiles: 10 }), true);
-  assert.equal(isWholeShift({ button: false, kind: '', selected: 10, folderFiles: 10 }), true);
-  assert.equal(isWholeShift({ button: false, kind: '', selected: 9, folderFiles: 10 }), false);
-  assert.equal(isWholeShift({ button: false, kind: 'raw', selected: 10, folderFiles: 10 }), false);
+test('shiftGroups splits by folder and applies the server whole rule', () => {
+  const folders = [{ id: 1, name: 'a', files: 2 }, { id: 2, name: 'b', files: 3 }, { id: 3, name: 'c', files: 1 }];
+  const files = [{ sha256: 'x', folder_id: 2 }, { sha256: 'y', folder_id: 1 }, { sha256: 'z', folder_id: 1 }];
+  const g = shiftGroups(files, folders);
+  assert.deepEqual(g.map((x) => [x.folder.id, x.files.map((f) => f.sha256), x.whole]), [[1, ['y', 'z'], true], [2, ['x'], false]]);
+  assert.deepEqual(shiftGroups([], folders), []);
+});
+
+test('previewShiftGroups', () => {
+  const a = { id: 1, name: '2025-05-30 - Trip', dates: ['2025-05-30'], files: 2 };
+  const b = { id: 2, name: '2025-06-01', dates: ['2025-06-01'], files: 3 };
+  const files = [
+    { name: '2025-06-01 08.00.00.JPG', capture_time: '2025-06-01T08:00:00', folder_id: 2 },
+    { name: '2025-05-30 10.00.00.JPG', capture_time: '2025-05-30T10:00:00', folder_id: 1 },
+    { name: '2025-05-30 23.00.00.JPG', capture_time: '2025-05-30T23:00:00', folder_id: 1 },
+    { name: 'clip.MP4', capture_time: '', folder_id: 2 },
+  ];
+  const groups = shiftGroups(files, [a, b]);
+  const p = previewShiftGroups(groups, 86400, { dayStartsAt: '04:00' });
+  assert.equal(p.first.to, '2025-05-31 10.00.00.JPG');
+  assert.equal(p.last.to, '2025-06-02 08.00.00.JPG');
+  assert.equal(p.count, 3);
+  assert.equal(p.skipped, 1);
+  assert.deepEqual(p.renames, [{ folder: a, name: '2025-05-31 - Trip' }]); // a is whole, b is not
+  assert.equal(p.moved, 1); // b's 08:00 file lands on 06-02
+  // One folder: the same as previewShift.
+  const one = previewShiftGroups([groups[0]], 3600, { dayStartsAt: '04:00' });
+  const want = previewShift(groups[0].files, 3600, { dayStartsAt: '04:00', folder: a, whole: true });
+  assert.deepEqual([one.first, one.last, one.count, one.skipped, one.renames[0].name, one.moved], [want.first, want.last, want.count, want.skipped, want.folderName, null]);
+  // Without the day start: no rename or move preview.
+  const blind = previewShiftGroups(groups, 3600, { dayStartsAt: '' });
+  assert.equal(blind.moved, null);
+  assert.equal(blind.renames, null);
+  // An out-of-range result in any folder is the error.
+  const late = shiftGroups([{ name: 'z.JPG', capture_time: '2099-12-31T23:00:00', folder_id: 2 }], [a, b]);
+  assert.equal(previewShiftGroups(late, 7200, { dayStartsAt: '' }).error, 'Shifting by that much would put z.JPG outside 1970–2099.');
 });
 
 test('previewShift reports a result outside 1970-2099', () => {
