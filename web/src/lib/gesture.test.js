@@ -21,6 +21,13 @@ test('taps split the stage into thirds', () => {
   assert.equal(g({ x: 800 }), 'next');
 });
 
+test('without tapSteps every tap toggles, and swipes still work', () => {
+  for (const x of [100, 450, 800]) assert.equal(g({ x, tapSteps: false }), 'toggle', String(x));
+  assert.equal(g({ dx: -120, tapSteps: false }), 'next');
+  assert.equal(g({ dx: 120, tapSteps: false }), 'prev');
+  assert.equal(g({ dy: 150, tapSteps: false }), 'close');
+});
+
 test('a small diagonal move is nothing', () => {
   assert.equal(g({ dx: 30, dy: 30 }), null);
 });

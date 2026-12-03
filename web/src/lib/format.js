@@ -102,6 +102,15 @@ export function formatTimeLeft(seconds) {
   return m ? `about ${h} h ${m} min left` : `about ${h} h left`;
 }
 
+// formatClock(65) === '1:05', a video's position or length.
+export function formatClock(seconds) {
+  const t = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const s = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}
+
 const STATUS = { queued: 'Waiting', running: 'Importing', done: 'Done', failed: 'Failed', refused: 'Refused', cancelled: 'Cancelled' };
 export const statusLabel = (s) => STATUS[s] ?? s;
 export const levelClass = (level) => (level === 'alert' ? 'bad' : level === 'warning' ? 'warn' : 'ok');
