@@ -31,6 +31,7 @@ const (
 func (s *Server) MountStaging(svc *staging.Service) {
 	h := &stagingHandlers{svc: svc, log: s.log}
 	s.mux.HandleFunc("GET /api/staging", h.list)
+	s.mux.HandleFunc("GET /api/staging/files", h.allFiles)
 	s.mux.HandleFunc("GET /api/staging/{id}/files", h.files)
 	s.mux.HandleFunc("PATCH /api/staging/{id}", h.rename)
 	s.mux.HandleFunc("DELETE /api/staging/{id}", h.discard)
@@ -399,5 +400,18 @@ func (h *stagingHandlers) files(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 	default:
 		writeJSON(w, http.StatusOK, ff)
+	}
+}
+
+func (h *stagingHandlers) allFiles(w http.ResponseWriter, r *http.Request) {
+	all, err := h.svc.AllFiles(r.Context(), r.URL.Query().Get("kind"))
+	switch {
+	case errors.Is(err, staging.ErrBadKind):
+		writeError(w, http.StatusBadRequest, "The kind must be jpg, raw or video.")
+	case err != nil:
+		h.log.Error("list staged files", "err", err)
+		writeError(w, http.StatusInternalServerError, err.Error())
+	default:
+		writeJSON(w, http.StatusOK, all)
 	}
 }

@@ -381,6 +381,61 @@ func TestListAgeWarnings(t *testing.T) {
 	}
 }
 
+func TestAllFiles(t *testing.T) {
+	fx := setup(t)
+	ctx := t.Context()
+	l, err := fx.svc.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := fx.svc.AllFiles(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(all.Listing, l) {
+		t.Errorf("listing = %+v\nwant      %+v", all.Listing, l)
+	}
+	// Folder by folder in the listing's order, each as Files lists them; the
+	// archived asset and the untracked folder's file are left out.
+	ff, err := fx.svc.Files(ctx, fx.f1.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []StagedFile
+	for _, f := range ff.Files {
+		want = append(want, StagedFile{FolderID: fx.f1.ID, File: f})
+	}
+	if !reflect.DeepEqual(all.Files, want) {
+		t.Errorf("files = %+v\nwant    %+v", all.Files, want)
+	}
+	jpg, err := fx.svc.AllFiles(ctx, "jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jpg.Files) != 2 || jpg.Files[0].Kind != "jpg" || jpg.Files[1].Kind != "jpg" || jpg.Folders[0].Files != 4 {
+		t.Errorf("jpg = %+v", jpg)
+	}
+	if _, err := fx.svc.AllFiles(ctx, "png"); !errors.Is(err, ErrBadKind) {
+		t.Errorf("png err = %v", err)
+	}
+}
+
+func TestAllFilesEmpty(t *testing.T) {
+	fx := setup(t)
+	ctx := t.Context()
+	// Only the dated folders' files are staged; cull them all.
+	if _, err := fx.svc.Cull(ctx, []string{sha(1), sha(2), sha(3), sha(4)}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := fx.svc.AllFiles(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all.Files == nil || len(all.Files) != 0 {
+		t.Errorf("files = %#v", all.Files)
+	}
+}
+
 func TestListAndFilesCarryVersion(t *testing.T) {
 	fx := setup(t)
 	ctx := t.Context()

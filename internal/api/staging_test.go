@@ -60,6 +60,20 @@ func TestStagingAPI(t *testing.T) {
 	if len(ff.Files) != 1 || !strings.HasPrefix(ff.Files[0].Path, "Capture/") {
 		t.Errorf("raw files = %+v", ff.Files)
 	}
+
+	var all staging.AllFiles
+	rec = getFull(t, f, "/api/staging/files?kind=raw")
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("all files: status %d, body %q", rec.Code, rec.Body)
+	}
+	decodeInto(t, rec, &all)
+	if len(all.Folders) != 1 || all.Folders[0].Files != 2 || len(all.Files) != 1 ||
+		all.Files[0].FolderID != fo.ID || all.Files[0].Kind != "raw" || !strings.HasPrefix(all.Files[0].Path, "Capture/") {
+		t.Errorf("all files = %s", rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), `"folder_id":`) || !strings.Contains(rec.Body.String(), `"untracked":[]`) {
+		t.Errorf("all files JSON = %s", rec.Body)
+	}
 }
 
 func TestStagingAPIErrors(t *testing.T) {
@@ -80,6 +94,7 @@ func TestStagingAPIErrors(t *testing.T) {
 		{"/api/staging/abc/files", http.StatusBadRequest, "The folder id must be a positive whole number."},
 		{"/api/staging/0/files", http.StatusBadRequest, "The folder id must be a positive whole number."},
 		{"/api/staging/" + strconv.FormatInt(folders[0].ID, 10) + "/files?kind=bogus", http.StatusBadRequest, "The kind must be jpg, raw or video."},
+		{"/api/staging/files?kind=bogus", http.StatusBadRequest, "The kind must be jpg, raw or video."},
 	} {
 		rec := getFull(t, f, c.url)
 		var e struct {

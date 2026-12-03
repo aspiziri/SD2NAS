@@ -453,6 +453,7 @@ GET    /api/ingests                      history
 GET    /api/ingests/{id}                 summary + skipped-file breakdown + clock warnings
 
 GET    /api/staging                      folders with counts, sizes, sample thumbs, warnings
+GET    /api/staging/files                ?kind=raw|jpg|video  the listing plus every staged file with its folder_id (Photos view)
 GET    /api/staging/{id}/files           ?kind=raw|jpg|video
 PATCH  /api/staging/{id}                 {name | title}  (name: the whole folder name; title: keeps the date)
 POST   /api/staging/merge                {ids[], name | title}  (name: the whole folder name; title: earliest date + title)
