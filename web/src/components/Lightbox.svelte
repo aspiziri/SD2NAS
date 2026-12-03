@@ -9,11 +9,16 @@
   let loaded = $state(false);
   let failed = $state(false);
   let chrome = $state(true); // top and bottom bars
-  let playing = $state(false); // a video's player has replaced its preview
-  let unplayable = $state(false);
+  // Keyed by file rather than a flag the effect below resets: the effect runs
+  // after the render that shows the next file, so a flag would mount (and
+  // start loading) that file's player for one render.
+  let playingSha = $state(null); // the video whose player has replaced its preview
+  let unplayableSha = $state(null);
 
   const sha = $derived(file.sha256);
   const video = $derived(file.kind === 'video');
+  const playing = $derived(playingSha === sha);
+  const unplayable = $derived(unplayableSha === sha);
 
   // A new file (not merely a refetched list): reset the load state and warm
   // the neighbours' previews.
@@ -21,8 +26,8 @@
     sha;
     loaded = false;
     failed = false;
-    playing = false;
-    unplayable = false;
+    playingSha = null; // coming back to a video shows its preview again
+    unplayableSha = null;
     untrack(() => {
       for (const j of [index - 1, index + 1]) {
         if (j >= 0 && j < files.length) new Image().src = `/api/preview/${files[j].sha256}`;
@@ -135,7 +140,7 @@
       {#if playing}
         <!-- svelte-ignore a11y_media_has_caption -->
         <video src="/api/video/{file.sha256}" poster="/api/preview/{file.sha256}" controls autoplay playsinline
-          onerror={() => (unplayable = true)}></video>
+          onerror={() => (unplayableSha = sha)}></video>
       {:else}
         <img src="/api/preview/{file.sha256}" alt={file.name} draggable="false" class:hidden={!loaded}
           onload={() => (loaded = true)} onerror={() => (failed = true)} />
@@ -144,7 +149,7 @@
     {#if unplayable}
       <div class="msg">This browser can’t play this video.</div>
     {:else if video && !playing}
-      <button class="play" onclick={() => (playing = true)} aria-label="Play video">▶</button>
+      <button class="play" onclick={() => (playingSha = sha)} aria-label="Play video">▶</button>
     {:else if failed && !playing}
       <div class="msg">No preview for this file.</div>
     {:else if !loaded && !playing}
