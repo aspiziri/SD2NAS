@@ -10,10 +10,10 @@
   import { photoSections } from '../lib/views.js';
   import { clickAction, toggleKey, selectRange, dragSelection, prune, pickState, toggleAll, isTextEntry } from '../lib/selection.js';
   import { plural } from '../lib/messages.js';
-  import { MAX_SHIFT_FILES } from '../lib/shift.js';
   import { longPressSelect } from '../lib/press.js';
   import FileTile from './FileTile.svelte';
   import FileActions from './FileActions.svelte';
+  import FolderMenu from './FolderMenu.svelte';
   import Lightbox from './Lightbox.svelte';
   import SelectionBar from './SelectionBar.svelte';
 
@@ -164,7 +164,6 @@
     onreload();
   }
   function folderAction(what, f) {
-    menu = 0;
     if (what === 'shift') actions.shift(shown.filter((x) => x.folder_id === f.id), f);
     else onfolder(what, f);
   }
@@ -248,21 +247,7 @@
                   <button class="btn" disabled={cancelling === hold.job} onclick={() => oncancel(queue.queued.find((j) => j.id === hold.job))}>Cancel</button>
                 {/if}
               {:else}
-                <button class="btn wide" onclick={() => folderAction('rename', f)}>Rename</button>
-                <button class="btn wide" onclick={() => folderAction('promote', f)}>Promote →</button>
-                <div class="more">
-                  <button class="btn" aria-label="More for {f.name}" aria-haspopup="menu" aria-expanded={menu === f.id} onclick={() => (menu = menu === f.id ? 0 : f.id)}>⋯</button>
-                  {#if menu === f.id}
-                    <div class="menu" role="menu">
-                      <button class="narrow" role="menuitem" onclick={() => folderAction('rename', f)}>Rename</button>
-                      <button class="narrow" role="menuitem" onclick={() => folderAction('promote', f)}>Promote →</button>
-                      <button role="menuitem" onclick={() => folderAction('shift', f)} disabled={f.files > MAX_SHIFT_FILES}
-                        title={f.files > MAX_SHIFT_FILES ? "Folders over 20,000 files can't be shifted whole." : ''}>Shift all times…</button>
-                      <button role="menuitem" class="danger" onclick={() => folderAction('discard', f)}>Discard folder</button>
-                      <a role="menuitem" href="/staging/{f.id}" onclick={() => (menu = 0)}>Open folder</a>
-                    </div>
-                  {/if}
-                </div>
+                <FolderMenu folder={f} open={menu === f.id} onmenu={(on) => (menu = on ? f.id : 0)} onaction={(what) => folderAction(what, f)} href="/staging/{f.id}" />
               {/if}
             </div>
             {#if ff.length}
@@ -307,16 +292,6 @@
   .name:hover { color: var(--accent); text-decoration: underline; }
   .line { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; }
   .count { flex: none; white-space: nowrap; }
-  .more { position: relative; flex: none; }
-  .more > .btn { min-width: var(--hit); justify-content: center; }
-  .menu { position: absolute; right: 0; top: calc(100% + 4px); min-width: 190px; display: flex; flex-direction: column; padding: 4px;
-    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
-  .menu > * { display: flex; align-items: center; min-height: var(--hit); padding: 0 12px; border: 0; border-radius: 6px; background: none;
-    color: var(--text); font: inherit; text-align: left; text-decoration: none; cursor: pointer; white-space: nowrap; }
-  .menu > *:hover:not(:disabled) { background: var(--panel); }
-  .menu > :disabled { opacity: .4; cursor: not-allowed; }
-  .menu .danger { color: var(--bad); }
-  .menu .narrow { display: none; }
   /* Thumbnails off screen skip layout and paint (2,000-file staging areas).
      The padding keeps the selection ring inside the box that clips it. */
   .tiles { content-visibility: auto; contain-intrinsic-size: auto 300px; padding: 4px; margin: -4px -4px 0; }
@@ -324,7 +299,5 @@
   @media (max-width: 760px) {
     .tl { padding-left: 12px; }
     .pf::before { left: -20px; }
-    .wide { display: none; }
-    .menu .narrow { display: flex; }
   }
 </style>
