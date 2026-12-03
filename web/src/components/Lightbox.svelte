@@ -9,8 +9,11 @@
   let loaded = $state(false);
   let failed = $state(false);
   let chrome = $state(true); // top and bottom bars
+  let playing = $state(false); // a video's player has replaced its preview
+  let unplayable = $state(false);
 
   const sha = $derived(file.sha256);
+  const video = $derived(file.kind === 'video');
 
   // A new file (not merely a refetched list): reset the load state and warm
   // the neighbours' previews.
@@ -18,6 +21,8 @@
     sha;
     loaded = false;
     failed = false;
+    playing = false;
+    unplayable = false;
     untrack(() => {
       for (const j of [index - 1, index + 1]) {
         if (j >= 0 && j < files.length) new Image().src = `/api/preview/${files[j].sha256}`;
@@ -48,7 +53,7 @@
   }
 
   function trapTab(e) {
-    const items = [...dialog.querySelectorAll('button:not(:disabled)')];
+    const items = [...dialog.querySelectorAll('button:not(:disabled), video')];
     if (items.length === 0) {
       e.preventDefault();
       dialog.focus();
@@ -73,6 +78,8 @@
       trapTab(e);
       return;
     }
+    // The focused player's own keys (arrows seek) win over stepping.
+    if (e.target instanceof HTMLVideoElement && e.key !== 'Escape') return;
     if (e.key === 'ArrowLeft') prev();
     else if (e.key === 'ArrowRight') next();
     else if (e.key === 'Escape') onclose();
@@ -88,6 +95,8 @@
   let multi = false;
   const pointers = new Set();
   function onpointerdown(e) {
+    // The player's controls and the play button take their own taps.
+    if (e.target.closest('video, button')) return;
     pointers.add(e.pointerId);
     if (pointers.size > 1) multi = true;
     if (e.isPrimary) start = { x: e.clientX, y: e.clientY };
@@ -123,12 +132,22 @@
 <div class="lightbox" role="dialog" aria-modal="true" aria-label={file.name} tabindex="-1" bind:this={dialog} use:portal>
   <div class="stage" role="presentation" {onpointerdown} {onpointerup} {onpointercancel}>
     {#key sha}
-      <img src="/api/preview/{file.sha256}" alt={file.name} draggable="false" class:hidden={!loaded}
-        onload={() => (loaded = true)} onerror={() => (failed = true)} />
+      {#if playing}
+        <!-- svelte-ignore a11y_media_has_caption -->
+        <video src="/api/video/{file.sha256}" poster="/api/preview/{file.sha256}" controls autoplay playsinline
+          onerror={() => (unplayable = true)}></video>
+      {:else}
+        <img src="/api/preview/{file.sha256}" alt={file.name} draggable="false" class:hidden={!loaded}
+          onload={() => (loaded = true)} onerror={() => (failed = true)} />
+      {/if}
     {/key}
-    {#if failed}
+    {#if unplayable}
+      <div class="msg">This browser can’t play this video.</div>
+    {:else if video && !playing}
+      <button class="play" onclick={() => (playing = true)} aria-label="Play video">▶</button>
+    {:else if failed && !playing}
       <div class="msg">No preview for this file.</div>
-    {:else if !loaded}
+    {:else if !loaded && !playing}
       <div class="msg">Loading…</div>
     {/if}
   </div>
@@ -136,9 +155,10 @@
     <div class="top">
       <button class="icon" onclick={onclose} aria-label="Close">✕</button>
       <span>{index + 1} / {files.length}</span>
-      {#if file.kind === 'video'}<span class="pill">Video · frame at 1 s</span>{/if}
+      {#if video && !playing}<span class="pill">Video · frame at 1 s</span>{/if}
     </div>
-    <div class="bottom">
+    <!-- Playing, the info bar would cover the player's controls. -->
+    <div class="bottom" class:hidden={playing}>
       <div class="fname">{file.name}</div>
       <div class="meta">
         {file.capture_time ? formatCapture(file.capture_time) : 'No capture time'}{file.tz_offset ? ` (UTC${file.tz_offset})` : ''} · {formatBytes(file.size)} · {extLabel(file)}
@@ -154,7 +174,8 @@
   .lightbox:focus { outline: none; }
   .lightbox { position: fixed; inset: 0; z-index: 50; background: #000; color: var(--text); }
   .stage { position: absolute; inset: 0; display: grid; place-items: center; touch-action: none; user-select: none; }
-  .stage img { max-width: 100%; max-height: 100%; object-fit: contain; -webkit-user-drag: none; }
+  .stage img, .stage video { max-width: 100%; max-height: 100%; object-fit: contain; -webkit-user-drag: none; }
+  .stage video { width: 100%; height: 100%; }
   .hidden { visibility: hidden; }
   .msg { position: absolute; color: var(--muted); }
   .top { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 12px; padding: calc(8px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 8px calc(12px + env(safe-area-inset-left)); background: linear-gradient(rgba(0,0,0,.7), transparent); }
@@ -162,6 +183,8 @@
   .fname { font-weight: 600; overflow-wrap: anywhere; }
   .meta { color: var(--muted); }
   .warn { color: var(--warn); }
+  .play { position: absolute; background: rgba(0,0,0,.55); border: 2px solid rgba(255,255,255,.85); color: #fff; width: 72px; height: 72px; border-radius: 50%; font-size: 28px; padding-left: 6px; cursor: pointer; }
+  .play:hover { background: rgba(0,0,0,.75); }
   .icon { background: rgba(255,255,255,.12); border: 0; color: #fff; width: 44px; height: 44px; border-radius: 50%; font-size: 18px; cursor: pointer; }
   .step { position: absolute; top: 50%; transform: translateY(-50%); background: rgba(255,255,255,.12); border: 0; color: #fff; width: 44px; height: 64px; font-size: 32px; border-radius: 8px; cursor: pointer; }
   .step:hover:not(:disabled) { background: rgba(255,255,255,.25); }
