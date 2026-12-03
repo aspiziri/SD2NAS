@@ -106,20 +106,19 @@ export function previewShift(files, seconds, { dayStartsAt, folder, whole }) {
   return out;
 }
 
-// shiftOrder is the order to send shiftGroups in, one request each: the
-// server's order for the files of one shift (planShift), applied to folders.
-// Latest folder first for a positive shift, earliest first for a negative
-// one, so a whole folder's new name is free when its turn comes: shifting
-// "05-30" and "05-31" by +1 day in name order would leave "05-30" unrenamed,
-// because "05-31" still has that name. Folders compare by their latest
-// (positive) or earliest (negative) capture time; folders whose files have
-// none go last.
+// shiftOrder is the order to send shiftGroups in, one request each, so that
+// a whole folder's new name is free when its turn comes. That name is the
+// folder's earliest date plus the shift (wholeFolderName), so folders go by
+// their earliest capture time: latest first for a positive shift, earliest
+// first for a negative one. Shifting "05-30" and "05-31" by +1 day in name
+// order would leave "05-30" unrenamed, because "05-31" still has that name;
+// the same holds when "05-30" also covers later days (a merged folder), which
+// is why the latest capture is the wrong key. Folders whose files have no
+// capture time go last: the server shifts none of their files, so they
+// neither take nor free a name.
 export function shiftOrder(groups, seconds) {
   const later = seconds > 0;
-  const key = (g) => {
-    const times = g.files.map((f) => f.capture_time).filter(Boolean).sort();
-    return later ? times.at(-1) : times[0];
-  };
+  const key = (g) => g.files.map((f) => f.capture_time).filter(Boolean).sort()[0];
   const keyed = groups.map((g) => ({ g, k: key(g) }));
   keyed.sort((a, b) => {
     if (!a.k || !b.k) return (a.k ? 0 : 1) - (b.k ? 0 : 1) || a.g.folder.id - b.g.folder.id;
