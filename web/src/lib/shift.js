@@ -106,9 +106,39 @@ export function previewShift(files, seconds, { dayStartsAt, folder, whole }) {
   return out;
 }
 
+// shiftOrder is the order to send shiftGroups in, one request each: the
+// server's order for the files of one shift (planShift), applied to folders.
+// Latest folder first for a positive shift, earliest first for a negative
+// one, so a whole folder's new name is free when its turn comes: shifting
+// "05-30" and "05-31" by +1 day in name order would leave "05-30" unrenamed,
+// because "05-31" still has that name. Folders compare by their latest
+// (positive) or earliest (negative) capture time; folders whose files have
+// none go last.
+export function shiftOrder(groups, seconds) {
+  const later = seconds > 0;
+  const key = (g) => {
+    const times = g.files.map((f) => f.capture_time).filter(Boolean).sort();
+    return later ? times.at(-1) : times[0];
+  };
+  const keyed = groups.map((g) => ({ g, k: key(g) }));
+  keyed.sort((a, b) => {
+    if (!a.k || !b.k) return (a.k ? 0 : 1) - (b.k ? 0 : 1) || a.g.folder.id - b.g.folder.id;
+    const c = a.k < b.k ? -1 : a.k > b.k ? 1 : 0;
+    return (later ? -c : c) || a.g.folder.id - b.g.folder.id;
+  });
+  return keyed.map((x) => x.g);
+}
+
 // previewShiftGroups is previewShift over shiftGroups: first and last across
 // every folder, the skipped and moved files summed, and each whole folder's
 // new name in renames ([{ folder, name }]; null when not known).
+//
+// Each folder is previewed on its own, so the preview can promise more than
+// the server does in two cases: a whole folder's new name that another folder
+// still has when its turn comes (shiftOrder makes that rare; the server then
+// keeps the name and says which it wanted), and a whole folder that a partial
+// shift of another selected folder has moved files into first (it is no
+// longer "whole" on the server, so it isn't renamed).
 export function previewShiftGroups(groups, seconds, { dayStartsAt }) {
   const out = { skipped: 0, count: 0, first: null, last: null, moved: null, renames: null };
   for (const g of groups) {

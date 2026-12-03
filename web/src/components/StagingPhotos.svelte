@@ -139,6 +139,16 @@
     clear();
     onreload();
   }
+  // A Shift that stopped partway: its shifted files leave the selection, so
+  // pressing Shift times… again only shifts the rest.
+  function failed(shifted) {
+    if (shifted.length) {
+      const gone = new Set(shifted);
+      selected = new Set([...selected].filter((k) => !gone.has(k)));
+      anchor = null;
+    }
+    onreload();
+  }
   function folderAction(what, f) {
     menu = 0;
     if (what === 'shift') actions.shift(shown.filter((x) => x.folder_id === f.id), f);
@@ -261,7 +271,7 @@
 {#if open >= 0 && open < shown.length}
   <Lightbox files={shown} bind:index={open} onclose={hide} where={(x) => byName.get(x.folder_id) ?? ''} />
 {/if}
-<FileActions bind:this={actions} {folders} ondone={done} onfailed={onreload} />
+<FileActions bind:this={actions} {folders} ondone={done} onfailed={failed} />
 
 <style>
   .bars { display: contents; }

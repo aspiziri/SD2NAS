@@ -6,13 +6,16 @@
   // they come from. Move and Cull are one request; Shift is one per folder
   // (the server shifts one folder at a time) and stops at the first failure.
   // ondone(removed) follows a success (removed: the ids of folders left empty
-  // and removed); onfailed() follows a failure, after which the page reloads.
+  // and removed); onfailed(shifted) follows a failure, after which the page
+  // reloads. shifted holds the hashes of files a Shift that stopped partway
+  // already shifted: the page must unselect them, or a retry of the same
+  // selection shifts them a second time (a shift keeps each file's hash).
   import { tick } from 'svelte';
   import { api } from '../lib/api.js';
   import { formatCapture } from '../lib/format.js';
   import { folderName, earliestDate, checkFolderName } from '../lib/naming.js';
   import { describeError, plural, shiftSummary } from '../lib/messages.js';
-  import { parseAmount, secondsBetween, shiftGroups, previewShiftGroups, MAX_SHIFT } from '../lib/shift.js';
+  import { parseAmount, secondsBetween, shiftGroups, shiftOrder, previewShiftGroups, MAX_SHIFT } from '../lib/shift.js';
   import { toast } from '../lib/toast.svelte.js';
   import Dialog from './Dialog.svelte';
 
@@ -86,7 +89,7 @@
       ondone(res.removed);
     } catch (err) {
       dialogError = describeError(err);
-      onfailed();
+      onfailed([]);
     } finally {
       busy = false;
     }
@@ -109,7 +112,7 @@
       ondone(res.removed);
     } catch (err) {
       dialogError = describeError(err);
-      onfailed();
+      onfailed([]);
     } finally {
       busy = false;
     }
@@ -182,10 +185,11 @@
   // dialog stays for a retry. Any other failure may have shifted some files
   // already (an earlier folder, or a 500 "shifted N of M files: ..."): the
   // dialog's file list is then stale, so close it, say what happened, and
-  // reload; a second submit from it must never happen.
+  // reload; a second submit from it must never happen. The folders already
+  // shifted leave the selection (onfailed), so a retry doesn't repeat them.
   async function doShift() {
     const seconds = shiftAmount.seconds;
-    const list = groups;
+    const list = shiftOrder(groups, seconds);
     const done = [];
     busy = true;
     dialogError = '';
@@ -202,9 +206,9 @@
       else {
         dialog = '';
         const msg = describeError(err);
-        toast(done.length ? `${shiftSummary(done)}. Then ${list[done.length].folder.name} failed, so the rest weren't shifted: ${msg}` : msg, 'bad', 10000);
+        toast(done.length ? `${shiftSummary(done)} (now unselected). Then ${list[done.length].folder.name} failed, so the rest weren't shifted: ${msg}` : msg, 'bad', 10000);
       }
-      onfailed();
+      onfailed(list.slice(0, done.length).flatMap((g) => g.files.map((x) => x.sha256)));
     } finally {
       busy = false;
     }
