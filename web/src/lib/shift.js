@@ -66,11 +66,16 @@ export function wholeFolderName(name, dates) {
   return folderName([...dates].sort()[0], title);
 }
 
-// isWholeShift is the server's rule (planShift): the shift covers every staged
-// file of the folder. The button for "all times" says so; a selection does when
-// no kind filter hides files and it holds as many as the folder has.
-export function isWholeShift({ button, kind, selected, folderFiles }) {
-  return button || (kind === '' && selected === folderFiles);
+// shiftGroups splits files ({folder_id, …}) by folder, in the order of folders:
+// the server shifts one folder per request. whole is the server's rule
+// (planShift): the group holds every staged file of its folder.
+export function shiftGroups(files, folders) {
+  const by = new Map();
+  for (const f of files) {
+    if (!by.has(f.folder_id)) by.set(f.folder_id, []);
+    by.get(f.folder_id).push(f);
+  }
+  return folders.filter((f) => by.has(f.id)).map((folder) => ({ folder, files: by.get(folder.id), whole: by.get(folder.id).length === folder.files }));
 }
 
 // previewShift works out, for the files that have a capture time, what a shift
@@ -97,6 +102,53 @@ export function previewShift(files, seconds, { dayStartsAt, folder, whole }) {
     const dates = timed.map((f) => folderDateOf(shiftWall(f.capture_time, seconds), dayStartsAt));
     if (whole) out.folderName = wholeFolderName(folder.name, [...new Set(dates)]);
     else out.moved = dates.filter((d) => !folder.dates.includes(d)).length;
+  }
+  return out;
+}
+
+// shiftOrder is the order to send shiftGroups in, one request each, so that
+// a whole folder's new name is free when its turn comes. That name is the
+// folder's earliest date plus the shift (wholeFolderName), so folders go by
+// their earliest capture time: latest first for a positive shift, earliest
+// first for a negative one. Shifting "05-30" and "05-31" by +1 day in name
+// order would leave "05-30" unrenamed, because "05-31" still has that name;
+// the same holds when "05-30" also covers later days (a merged folder), which
+// is why the latest capture is the wrong key. Folders whose files have no
+// capture time go last: the server shifts none of their files, so they
+// neither take nor free a name.
+export function shiftOrder(groups, seconds) {
+  const later = seconds > 0;
+  const key = (g) => g.files.map((f) => f.capture_time).filter(Boolean).sort()[0];
+  const keyed = groups.map((g) => ({ g, k: key(g) }));
+  keyed.sort((a, b) => {
+    if (!a.k || !b.k) return (a.k ? 0 : 1) - (b.k ? 0 : 1) || a.g.folder.id - b.g.folder.id;
+    const c = a.k < b.k ? -1 : a.k > b.k ? 1 : 0;
+    return (later ? -c : c) || a.g.folder.id - b.g.folder.id;
+  });
+  return keyed.map((x) => x.g);
+}
+
+// previewShiftGroups is previewShift over shiftGroups: first and last across
+// every folder, the skipped and moved files summed, and each whole folder's
+// new name in renames ([{ folder, name }]; null when not known).
+//
+// Each folder is previewed on its own, so the preview can promise more than
+// the server does in two cases: a whole folder's new name that another folder
+// still has when its turn comes (shiftOrder makes that rare; the server then
+// keeps the name and says which it wanted), and a whole folder that a partial
+// shift of another selected folder has moved files into first (it is no
+// longer "whole" on the server, so it isn't renamed).
+export function previewShiftGroups(groups, seconds, { dayStartsAt }) {
+  const out = { skipped: 0, count: 0, first: null, last: null, moved: null, renames: null };
+  for (const g of groups) {
+    const p = previewShift(g.files, seconds, { dayStartsAt, folder: g.folder, whole: g.whole });
+    if (p.error) return { ...out, error: p.error };
+    out.skipped += p.skipped;
+    out.count += p.count;
+    if (p.first && (!out.first || p.first.capture < out.first.capture)) out.first = p.first;
+    if (p.last && (!out.last || p.last.capture > out.last.capture)) out.last = p.last;
+    if (p.moved !== null) out.moved = (out.moved ?? 0) + p.moved;
+    if (p.folderName !== null) (out.renames ??= []).push({ folder: g.folder, name: p.folderName });
   }
   return out;
 }

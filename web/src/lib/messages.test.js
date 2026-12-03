@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { plural, joinList, describeError, rescanSummary, promoteSummary, promoteToast, promoteStates, missingCopies, waitingText, copyDetail } from './messages.js';
+import { plural, joinList, describeError, rescanSummary, promoteSummary, promoteToast, promoteStates, missingCopies, waitingText, copyDetail, shiftSummary } from './messages.js';
 import { ApiError } from './api.js';
 
 const scan = (o) => ({ adopted_folders: 0, added_files: 0, moved_files: 0, restored_files: 0, culled_files: 0, removed_folders: 0,
@@ -110,4 +110,14 @@ test('copyDetail shows the current big file only', () => {
   assert.equal(copyDetail({ current_size: 8e9, current_done: 1 }), null);
   assert.equal(copyDetail({ current: 'a\\b\\C2.MP4', current_size: 5e7, current_done: 0 }), 'Copying C2.MP4 · 0 B of 50.0 MB');
   assert.equal(copyDetail(null), null);
+});
+
+test('shiftSummary', () => {
+  const r = (shifted, moved, skipped, name, wanted_name) => ({ shifted, moved, skipped, folder: { name }, wanted_name });
+  assert.equal(shiftSummary([r(3, 0, 0, 'a')]), 'Shifted 3 files');
+  assert.equal(shiftSummary([r(1, 1, 2, 'a')]), 'Shifted 1 file; 1 file moved to other folders; 2 files had no capture time');
+  assert.equal(shiftSummary([r(2, 0, 0, '2025-05-30', '2025-05-31')]),
+    'Shifted 2 files. The folder kept its name 2025-05-30; it wanted 2025-05-31. Merge them if they belong together.');
+  assert.equal(shiftSummary([r(2, 1, 0, 'a'), r(3, 0, 1, 'b')]), 'Shifted 5 files in 2 folders; 1 file moved to other folders; 1 file had no capture time');
+  assert.equal(shiftSummary([r(2, 0, 0, 'a', 'x'), r(3, 0, 0, 'b')]), 'Shifted 5 files in 2 folders. a kept its name; it wanted x. Merge them if they belong together.');
 });

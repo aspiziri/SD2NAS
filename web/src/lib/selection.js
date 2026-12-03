@@ -45,6 +45,25 @@ export function dragSelection(base, order, anchor, over, adding) {
   return out;
 }
 
+// pickState is how many of keys are selected, and whether that is none,
+// some or all of them (a folder header's tri-state checkbox).
+export function pickState(selected, keys) {
+  let n = 0;
+  for (const k of keys) if (selected.has(k)) n++;
+  return { n, state: n === 0 ? 'none' : n === keys.length ? 'all' : 'some' };
+}
+
+// toggleAll unselects keys when all of them are selected, else selects them all.
+export function toggleAll(selected, keys) {
+  const all = pickState(selected, keys).state === 'all';
+  const out = new Set(selected);
+  for (const k of keys) {
+    if (all) out.delete(k);
+    else out.add(k);
+  }
+  return out;
+}
+
 export function prune(selected, order) {
   const shown = new Set(order);
   const out = new Set([...selected].filter((k) => shown.has(k)));

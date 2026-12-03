@@ -90,6 +90,20 @@ export function promoteToast(job, before) {
   return `Promoting ${plural(n, 'folder', 'folders')}…`;
 }
 
+// shiftSummary is the toast after Shift times: results holds one answer of
+// POST /api/staging/shift per folder shifted ({shifted, moved, skipped, folder, wanted_name}).
+export function shiftSummary(results) {
+  const sum = (k) => results.reduce((s, r) => s + r[k], 0);
+  let msg = `Shifted ${plural(sum('shifted'), 'file', 'files')}`;
+  if (results.length > 1) msg += ` in ${results.length} folders`;
+  if (sum('moved')) msg += `; ${plural(sum('moved'), 'file', 'files')} moved to other folders`;
+  if (sum('skipped')) msg += `; ${plural(sum('skipped'), 'file', 'files')} had no capture time`;
+  const wanted = results.filter((r) => r.wanted_name);
+  if (wanted.length === 0) return msg;
+  if (results.length === 1) return `${msg}. The folder kept its name ${wanted[0].folder.name}; it wanted ${wanted[0].wanted_name}. Merge them if they belong together.`;
+  return `${msg}. ${wanted.map((r) => `${r.folder.name} kept its name; it wanted ${r.wanted_name}`).join('. ')}. Merge them if they belong together.`;
+}
+
 // The same sentence the server writes for an import, but with thousands grouped.
 export const missingCopies = (n) =>
   n === 1 ? "1 file's archive copy is missing" : `${formatCount(n)} files' archive copies are missing`;

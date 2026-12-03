@@ -33,6 +33,17 @@ export function groupByMonth(folders) {
     .map((key) => ({ key, label: label(key), folders: groups.get(key) }));
 }
 
+// photoSections lays out Staging's Photos view: groupByMonth's months, each
+// folder with its files (GET /api/staging/files' list, which carries
+// folder_id), in that order. With a kind chip on, folders with no file of
+// that kind are left out.
+export function photoSections(folders, files, filtered) {
+  const by = new Map(folders.map((f) => [f.id, []]));
+  for (const x of files) by.get(x.folder_id)?.push(x);
+  const shown = filtered ? folders.filter((f) => by.get(f.id).length) : folders;
+  return groupByMonth(shown).map((g) => ({ key: g.key, label: g.label, folders: g.folders.map((folder) => ({ folder, files: by.get(folder.id) })) }));
+}
+
 // folderLine: '1 file · 2.1 MB', '3 files · 2.1 MB'.
 export const folderLine = (f) => `${formatCount(f.files)} ${f.files === 1 ? 'file' : 'files'} · ${formatBytes(f.bytes)}`;
 

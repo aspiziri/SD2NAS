@@ -252,6 +252,18 @@ type FolderFiles struct {
 	Files   []File `json:"files"`
 }
 
+// StagedFile is a staged file with the folder that holds it.
+type StagedFile struct {
+	FolderID int64 `json:"folder_id"`
+	File
+}
+
+// AllFiles is the listing with every staged file in it: the Photos view.
+type AllFiles struct {
+	Listing
+	Files []StagedFile `json:"files"` // folder by folder in Folders' order, each sorted as Files sorts them
+}
+
 var nameRE = regexp.MustCompile(`^([0-9]{4}-[0-9]{2}-[0-9]{2})(?: - (.+))?$`)
 
 // SplitName splits a folder name into its leading date and its title. Names
@@ -293,30 +305,65 @@ func (s *Service) ageRule(ctx context.Context) (ageRule, error) {
 // List returns every staging folder with its summary, plus the directories
 // on disk the catalog does not know.
 func (s *Service) List(ctx context.Context) (Listing, error) {
+	l, _, err := s.list(ctx)
+	return l, err
+}
+
+// AllFiles returns the listing with every staged file, optionally only those
+// of kind (jpg, raw or video). The folders always summarise every file.
+func (s *Service) AllFiles(ctx context.Context, kind string) (AllFiles, error) {
+	if err := checkKind(kind); err != nil {
+		return AllFiles{}, err
+	}
+	l, x, err := s.list(ctx)
+	if err != nil {
+		return AllFiles{}, err
+	}
+	out := AllFiles{Listing: l, Files: []StagedFile{}}
+	for _, f := range l.Folders {
+		prefix := Dir + "/" + f.Name + "/"
+		for _, a := range x.byFolder[f.Name] {
+			if kind != "" && KindName(a.Kind) != kind {
+				continue
+			}
+			out.Files = append(out.Files, StagedFile{FolderID: f.ID, File: fileOf(a, prefix, x.warned, x.archived)})
+		}
+	}
+	return out, nil
+}
+
+// listed is what list read to build a Listing, for callers that also show files.
+type listed struct {
+	byFolder map[string][]catalog.Asset // folder name → its staged files, sorted (sortFiles)
+	warned   map[string][]string
+	archived map[string]string
+}
+
+func (s *Service) list(ctx context.Context) (Listing, listed, error) {
 	version := s.Status().Version
 	age, err := s.ageRule(ctx)
 	if err != nil {
-		return Listing{}, err
+		return Listing{}, listed{}, err
 	}
 	rows, err := s.db.StagingFolders(ctx)
 	if err != nil {
-		return Listing{}, err
+		return Listing{}, listed{}, err
 	}
 	assets, err := s.db.AssetsUnder(ctx, Dir+"/", catalog.StateStaged)
 	if err != nil {
-		return Listing{}, err
+		return Listing{}, listed{}, err
 	}
 	ws, err := s.db.ClockWarningsUnder(ctx, Dir+"/", catalog.StateStaged)
 	if err != nil {
-		return Listing{}, err
+		return Listing{}, listed{}, err
 	}
 	archived, err := s.db.ArchivedCopiesUnder(ctx, Dir+"/")
 	if err != nil {
-		return Listing{}, err
+		return Listing{}, listed{}, err
 	}
 	onDisk, err := s.diskFolders()
 	if err != nil {
-		return Listing{}, err
+		return Listing{}, listed{}, err
 	}
 	byFolder := map[string][]catalog.Asset{}
 	for _, a := range assets {
@@ -328,12 +375,15 @@ func (s *Service) List(ctx context.Context) (Listing, error) {
 		}
 		byFolder[name] = append(byFolder[name], a)
 	}
+	for name, ff := range byFolder {
+		byFolder[name] = sortFiles(ff)
+	}
 	warned := warnedFiles(ws)
 	out := Listing{Version: version, StaleAfterDays: age.warnDays, Folders: []Folder{}, Untracked: []string{}}
 	known := map[string]bool{}
 	for _, row := range rows {
 		known[row.Name] = true
-		f := summarize(row, sortFiles(byFolder[row.Name]), warned, archived, onDisk[row.Name], age)
+		f := summarize(row, byFolder[row.Name], warned, archived, onDisk[row.Name], age)
 		if f.Stale {
 			out.Stale++
 		}
@@ -345,7 +395,7 @@ func (s *Service) List(ctx context.Context) (Listing, error) {
 		}
 	}
 	slices.Sort(out.Untracked)
-	return out, nil
+	return out, listed{byFolder: byFolder, warned: warned, archived: archived}, nil
 }
 
 // diskFolders returns the directories in Staging/ the rescan looks into (not
@@ -493,10 +543,8 @@ func warnedFiles(ws []catalog.ClockWarning) map[string][]string {
 // Files returns folder id with its files, optionally only those of kind
 // (jpg, raw or video). Folder always summarises every file.
 func (s *Service) Files(ctx context.Context, id int64, kind string) (FolderFiles, error) {
-	switch kind {
-	case "", "jpg", "raw", "video":
-	default:
-		return FolderFiles{}, fmt.Errorf("%w, not %q", ErrBadKind, kind)
+	if err := checkKind(kind); err != nil {
+		return FolderFiles{}, err
 	}
 	version := s.Status().Version
 	age, err := s.ageRule(ctx)
@@ -536,15 +584,29 @@ func (s *Service) Files(ctx context.Context, id int64, kind string) (FolderFiles
 		if kind != "" && KindName(a.Kind) != kind {
 			continue
 		}
-		f := File{
-			SHA256: a.SHA256, Name: path.Base(a.RelPath), Path: strings.TrimPrefix(a.RelPath, prefix),
-			Kind: KindName(a.Kind), Size: a.Size, TZOffset: a.TZOffset, ClockWarnings: warned[a.SHA256],
-			InArchive: archived[a.SHA256],
-		}
-		if !a.CaptureTime.IsZero() {
-			f.CaptureTime = a.CaptureTime.Format(catalog.CaptureLayout)
-		}
-		out.Files = append(out.Files, f)
+		out.Files = append(out.Files, fileOf(a, prefix, warned, archived))
 	}
 	return out, nil
+}
+
+// checkKind accepts the kind filter of Files and AllFiles: "" (every kind), jpg, raw or video.
+func checkKind(kind string) error {
+	switch kind {
+	case "", "jpg", "raw", "video":
+		return nil
+	}
+	return fmt.Errorf("%w, not %q", ErrBadKind, kind)
+}
+
+// fileOf is staged asset a of the folder at prefix ("Staging/<name>/") as the UI shows it.
+func fileOf(a catalog.Asset, prefix string, warned map[string][]string, archived map[string]string) File {
+	f := File{
+		SHA256: a.SHA256, Name: path.Base(a.RelPath), Path: strings.TrimPrefix(a.RelPath, prefix),
+		Kind: KindName(a.Kind), Size: a.Size, TZOffset: a.TZOffset, ClockWarnings: warned[a.SHA256],
+		InArchive: archived[a.SHA256],
+	}
+	if !a.CaptureTime.IsZero() {
+		f.CaptureTime = a.CaptureTime.Format(catalog.CaptureLayout)
+	}
+	return f
 }

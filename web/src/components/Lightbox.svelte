@@ -3,7 +3,7 @@
   import { formatBytes, formatCapture, extLabel } from '../lib/format.js';
   import { classifyGesture } from '../lib/gesture.js';
 
-  let { files, index = $bindable(), onclose } = $props();
+  let { files, index = $bindable(), onclose, where = null } = $props(); // where(file): the folder it is in, when files span several
 
   const file = $derived(files[index]);
   let loaded = $state(false);
@@ -165,6 +165,7 @@
     <!-- Playing, the info bar would cover the player's controls. -->
     <div class="bottom" class:hidden={playing}>
       <div class="fname">{file.name}</div>
+      {#if where}<div class="meta">In {where(file)}</div>{/if}
       <div class="meta">
         {file.capture_time ? formatCapture(file.capture_time) : 'No capture time'}{file.tz_offset ? ` (UTC${file.tz_offset})` : ''} · {formatBytes(file.size)} · {extLabel(file)}
       </div>

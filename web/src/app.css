@@ -4,6 +4,15 @@
   --ok: #3fbf7f; --warn: #e8b04a; --bad: #e5636b; --r: 10px;
   --tabbar: 64px;
   color-scheme: dark;
+
+  /* Tokens: sizes and colours several pages share. Use these rather than
+     repeating the numbers, so the pages stay alike. */
+  --hit: 44px;                         /* the smallest touch target: buttons, chips, ticks, checkboxes */
+  --row-h: 56px;                       /* a list row's or a folder header's minimum height */
+  --hover-line: #41567a;               /* the border of a hovered card, row or entry */
+  --sel-ring: 3px solid var(--accent); /* the outline of a selected thumbnail */
+  --tile-min: 140px;                   /* a thumbnail grid's narrowest column on a desktop */
+  --tile-gap: 8px;                     /* the gap between thumbnails; 4px on a phone (.tiles) */
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
@@ -19,7 +28,7 @@ h2 { font-size: 15px; margin: 0 0 12px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; margin-bottom: 16px; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .spacer { flex: 1; }
-.btn { background: var(--panel2); color: var(--text); border: 1px solid var(--line); padding: 7px 13px; border-radius: 8px; cursor: pointer; font: inherit; white-space: nowrap; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }
+.btn { background: var(--panel2); color: var(--text); border: 1px solid var(--line); padding: 7px 13px; border-radius: 8px; cursor: pointer; font: inherit; white-space: nowrap; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; min-height: var(--hit); }
 .btn:hover { border-color: var(--accent); }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
 .stat { background: var(--panel2); border-radius: 8px; padding: 12px 14px; }
@@ -42,7 +51,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .pill.live { background: var(--warn); color: #1b1b1b; }
 .pill.acc { background: rgba(79,156,249,.15); color: var(--accent); } /* the promote dialog's "Existing folder": a merge into what's there */
 details { background: var(--panel2); border-radius: 8px; padding: 10px 12px; margin-top: 10px; }
-summary { cursor: pointer; min-height: 44px; box-sizing: border-box; padding: 10px 0; margin: -10px 0; }
+summary { cursor: pointer; min-height: var(--hit); box-sizing: border-box; padding: 10px 0; margin: -10px 0; }
 details[open] > summary { margin-bottom: 0; }
 details ul { margin: 8px 0 0; padding-left: 18px; color: var(--muted); }
 .note { background: rgba(79,156,249,.1); border: 1px solid rgba(79,156,249,.35); border-radius: 8px; padding: 9px 11px; font-size: 13px; color: #b9d6fb; margin: 10px 0; }
@@ -50,8 +59,13 @@ details ul { margin: 8px 0 0; padding-left: 18px; color: var(--muted); }
 .note.warn { background: rgba(232,176,74,.1); border-color: rgba(232,176,74,.35); color: #f0d49b; }
 .note.bad { background: rgba(229,99,107,.1); border-color: rgba(229,99,107,.4); color: #f3b3b7; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
-.chip { background: var(--panel2); border: 1px solid var(--line); color: var(--muted); border-radius: 99px; padding: 6px 12px; cursor: pointer; font: inherit; font-size: 13px; min-height: 44px; }
+.chip { background: var(--panel2); border: 1px solid var(--line); color: var(--muted); border-radius: 99px; padding: 6px 12px; cursor: pointer; font: inherit; font-size: 13px; min-height: var(--hit); }
 .chip.on { color: var(--text); border-color: var(--accent); }
+/* A thumbnail grid (Folder, Staging's Photos view) of FileTiles: three columns on a phone. */
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--tile-min), 1fr)); gap: var(--tile-gap); }
+@media (max-width: 760px) {
+  .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+}
 .toolbar { position: sticky; top: env(safe-area-inset-top); z-index: 5; background: var(--bg); padding: 10px 0; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
 .only-phone { display: none; }
 @media (max-width: 760px) {
@@ -66,7 +80,7 @@ details ul { margin: 8px 0 0; padding-left: 18px; color: var(--muted); }
 .btn.danger { color: var(--bad); }
 .btn.bad { background: var(--bad); border-color: var(--bad); color: #fff; }
 .btn.link { background: none; border: 0; color: var(--accent); padding: 0 6px; }
-input[type=text], input[type=time], select, textarea { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px; font: inherit; width: 100%; min-height: 44px; }
+input[type=text], input[type=time], select, textarea { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px; font: inherit; width: 100%; min-height: var(--hit); }
 /* iOS Safari zooms the page into any field under 16px when it's focused,
    and stays zoomed: the dialog ends up cut off at the right. */
 @media (pointer: coarse) {

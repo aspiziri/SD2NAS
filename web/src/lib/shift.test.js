@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseAmount, secondsBetween, shiftWall, shiftedName, folderDateOf, wholeFolderName, previewShift, isWholeShift } from './shift.js';
+import { parseAmount, secondsBetween, shiftWall, shiftedName, folderDateOf, wholeFolderName, previewShift, shiftGroups, shiftOrder, previewShiftGroups } from './shift.js';
 
 // The table the Go test (TestShiftRuleCases) reads too: Decision 27.
 const cases = JSON.parse(readFileSync(new URL('./testdata/rules-cases.json', import.meta.url), 'utf8'));
@@ -84,11 +84,42 @@ test('previewShift', () => {
   assert.equal(previewShift(files, 3600, { dayStartsAt: '', folder, whole: false }).moved, null);
 });
 
-test('isWholeShift matches the server rule', () => {
-  assert.equal(isWholeShift({ button: true, kind: 'raw', selected: 3, folderFiles: 10 }), true);
-  assert.equal(isWholeShift({ button: false, kind: '', selected: 10, folderFiles: 10 }), true);
-  assert.equal(isWholeShift({ button: false, kind: '', selected: 9, folderFiles: 10 }), false);
-  assert.equal(isWholeShift({ button: false, kind: 'raw', selected: 10, folderFiles: 10 }), false);
+test('shiftGroups splits by folder and applies the server whole rule', () => {
+  const folders = [{ id: 1, name: 'a', files: 2 }, { id: 2, name: 'b', files: 3 }, { id: 3, name: 'c', files: 1 }];
+  const files = [{ sha256: 'x', folder_id: 2 }, { sha256: 'y', folder_id: 1 }, { sha256: 'z', folder_id: 1 }];
+  const g = shiftGroups(files, folders);
+  assert.deepEqual(g.map((x) => [x.folder.id, x.files.map((f) => f.sha256), x.whole]), [[1, ['y', 'z'], true], [2, ['x'], false]]);
+  assert.deepEqual(shiftGroups([], folders), []);
+});
+
+test('previewShiftGroups', () => {
+  const a = { id: 1, name: '2025-05-30 - Trip', dates: ['2025-05-30'], files: 2 };
+  const b = { id: 2, name: '2025-06-01', dates: ['2025-06-01'], files: 3 };
+  const files = [
+    { name: '2025-06-01 08.00.00.JPG', capture_time: '2025-06-01T08:00:00', folder_id: 2 },
+    { name: '2025-05-30 10.00.00.JPG', capture_time: '2025-05-30T10:00:00', folder_id: 1 },
+    { name: '2025-05-30 23.00.00.JPG', capture_time: '2025-05-30T23:00:00', folder_id: 1 },
+    { name: 'clip.MP4', capture_time: '', folder_id: 2 },
+  ];
+  const groups = shiftGroups(files, [a, b]);
+  const p = previewShiftGroups(groups, 86400, { dayStartsAt: '04:00' });
+  assert.equal(p.first.to, '2025-05-31 10.00.00.JPG');
+  assert.equal(p.last.to, '2025-06-02 08.00.00.JPG');
+  assert.equal(p.count, 3);
+  assert.equal(p.skipped, 1);
+  assert.deepEqual(p.renames, [{ folder: a, name: '2025-05-31 - Trip' }]); // a is whole, b is not
+  assert.equal(p.moved, 1); // b's 08:00 file lands on 06-02
+  // One folder: the same as previewShift.
+  const one = previewShiftGroups([groups[0]], 3600, { dayStartsAt: '04:00' });
+  const want = previewShift(groups[0].files, 3600, { dayStartsAt: '04:00', folder: a, whole: true });
+  assert.deepEqual([one.first, one.last, one.count, one.skipped, one.renames[0].name, one.moved], [want.first, want.last, want.count, want.skipped, want.folderName, null]);
+  // Without the day start: no rename or move preview.
+  const blind = previewShiftGroups(groups, 3600, { dayStartsAt: '' });
+  assert.equal(blind.moved, null);
+  assert.equal(blind.renames, null);
+  // An out-of-range result in any folder is the error.
+  const late = shiftGroups([{ name: 'z.JPG', capture_time: '2099-12-31T23:00:00', folder_id: 2 }], [a, b]);
+  assert.equal(previewShiftGroups(late, 7200, { dayStartsAt: '' }).error, 'Shifting by that much would put z.JPG outside 1970–2099.');
 });
 
 test('previewShift reports a result outside 1970-2099', () => {
@@ -96,4 +127,44 @@ test('previewShift reports a result outside 1970-2099', () => {
   const files = [{ name: 'a.JPG', capture_time: '2099-12-31T23:00:00' }];
   assert.equal(previewShift(files, 7200, { dayStartsAt: '', folder, whole: false }).error, 'Shifting by that much would put a.JPG outside 1970–2099.');
   assert.equal(previewShift(files, 60, { dayStartsAt: '', folder, whole: false }).error, undefined);
+});
+
+test('shiftOrder: by earliest capture, latest first for a positive shift, earliest first for a negative one', () => {
+  // One card, a wrong clock, consecutive days (MYPR-474 review): in name
+  // order, +1 day would want "2025-05-31" while that folder still has it.
+  const a = { id: 1, name: '2025-05-30', dates: ['2025-05-30'], files: 1 };
+  const b = { id: 2, name: '2025-05-31', dates: ['2025-05-31'], files: 1 };
+  const c = { id: 3, name: 'Loose', dates: [], files: 1 };
+  const files = [
+    { name: 'x.JPG', capture_time: '2025-05-30T10:00:00', folder_id: 1 },
+    { name: 'y.JPG', capture_time: '2025-05-31T09:00:00', folder_id: 2 },
+    { name: 'z.MP4', capture_time: '', folder_id: 3 },
+  ];
+  const groups = shiftGroups(files, [a, b, c]);
+  assert.deepEqual(groups.map((g) => g.folder.id), [1, 2, 3]); // the listing's order
+  assert.deepEqual(shiftOrder(groups, 86400).map((g) => g.folder.id), [2, 1, 3]);
+  assert.deepEqual(shiftOrder(groups, -86400).map((g) => g.folder.id), [1, 2, 3]);
+  assert.deepEqual(shiftOrder(groups.slice().reverse(), -86400).map((g) => g.folder.id), [1, 2, 3]);
+  assert.deepEqual(shiftOrder([], 60), []);
+  // Both directions compare earliest captures: a whole folder's new name
+  // comes from its earliest date.
+  const wide = { id: 4, name: 'w', dates: [], files: 2 };
+  const spread = shiftGroups([
+    { name: 'p', capture_time: '2025-05-29T08:00:00', folder_id: 4 },
+    { name: 'q', capture_time: '2025-06-02T08:00:00', folder_id: 4 },
+    { name: 'y', capture_time: '2025-05-31T09:00:00', folder_id: 2 },
+  ], [b, wide]);
+  assert.deepEqual(shiftOrder(spread, 60).map((g) => g.folder.id), [2, 4]);
+  assert.deepEqual(shiftOrder(spread, -60).map((g) => g.folder.id), [4, 2]);
+  // A merged folder "2025-05-30" covering 05-30 and 06-02, next to "2025-05-31"
+  // (MYPR-474 review): +1 day makes "2025-05-30" want "2025-05-31", so that
+  // folder must go first, although "2025-05-30" holds the latest photo.
+  const merged = { id: 5, name: '2025-05-30', dates: ['2025-05-30', '2025-06-02'], files: 2 };
+  const pair = shiftGroups([
+    { name: 'm1', capture_time: '2025-05-30T10:00:00', folder_id: 5 },
+    { name: 'm2', capture_time: '2025-06-02T10:00:00', folder_id: 5 },
+    { name: 'y', capture_time: '2025-05-31T09:00:00', folder_id: 2 },
+  ], [merged, b]);
+  assert.deepEqual(shiftOrder(pair, 86400).map((g) => g.folder.name), ['2025-05-31', '2025-05-30']);
+  assert.deepEqual(shiftOrder(pair, -86400).map((g) => g.folder.name), ['2025-05-30', '2025-05-31']);
 });
