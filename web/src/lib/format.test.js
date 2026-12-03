@@ -52,6 +52,16 @@ test('formatTimeLeft', () => {
   assert.equal(f.formatTimeLeft(Infinity), '');
 });
 
+test('formatClock', () => {
+  assert.equal(f.formatClock(0), '0:00');
+  assert.equal(f.formatClock(7.9), '0:07');
+  assert.equal(f.formatClock(65), '1:05');
+  assert.equal(f.formatClock(3723), '1:02:03');
+  assert.equal(f.formatClock(NaN), '0:00'); // before the metadata loads
+  assert.equal(f.formatClock(Infinity), '0:00');
+  assert.equal(f.formatClock(-3), '0:00');
+});
+
 test('formatWhen and formatCapture', () => {
   assert.equal(f.formatWhen('2026-11-21T06:42:05.000Z'), '2026-11-21 20:27');
   assert.equal(f.formatWhen(''), '');

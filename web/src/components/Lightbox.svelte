@@ -1,6 +1,6 @@
 <script>
   import { untrack } from 'svelte';
-  import { formatBytes, formatCapture, extLabel } from '../lib/format.js';
+  import { formatBytes, formatCapture, formatClock, extLabel } from '../lib/format.js';
   import { classifyGesture } from '../lib/gesture.js';
 
   let { files, index = $bindable(), onclose, where = null } = $props(); // where(file): the folder it is in, when files span several
@@ -14,6 +14,12 @@
   // start loading) that file's player for one render.
   let playingSha = $state(null); // the video whose player has replaced its preview
   let unplayableSha = $state(null);
+  // The player's own controls: native ones hide while playing and, filling
+  // the screen, sit under the iPhone home indicator.
+  let player = $state();
+  let paused = $state(true);
+  let time = $state(0); // bound both ways: setting it seeks
+  let duration = $state(NaN);
 
   const sha = $derived(file.sha256);
   const video = $derived(file.kind === 'video');
@@ -28,6 +34,9 @@
     failed = false;
     playingSha = null; // coming back to a video shows its preview again
     unplayableSha = null;
+    paused = true;
+    time = 0;
+    duration = NaN;
     untrack(() => {
       for (const j of [index - 1, index + 1]) {
         if (j >= 0 && j < files.length) new Image().src = `/api/preview/${files[j].sha256}`;
@@ -58,7 +67,7 @@
   }
 
   function trapTab(e) {
-    const items = [...dialog.querySelectorAll('button:not(:disabled), video')];
+    const items = [...dialog.querySelectorAll('button:not(:disabled), input')];
     if (items.length === 0) {
       e.preventDefault();
       dialog.focus();
@@ -68,6 +77,11 @@
     const to = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at === items.length - 1 ? 0 : at + 1;
     e.preventDefault();
     items[to].focus();
+  }
+
+  function togglePlay() {
+    if (player.paused) player.play().catch(() => {}); // refused: it stays paused, and the button says so
+    else player.pause();
   }
 
   function prev() {
@@ -83,9 +97,10 @@
       trapTab(e);
       return;
     }
-    // The focused player's own keys (arrows seek) win over stepping.
-    if (e.target instanceof HTMLVideoElement && e.key !== 'Escape') return;
-    if (e.key === 'ArrowLeft') prev();
+    // The focused scrubber's own keys (arrows seek) win over stepping.
+    if (e.target instanceof HTMLInputElement && e.key !== 'Escape') return;
+    if (e.key === ' ' && player && !(e.target instanceof HTMLButtonElement)) togglePlay();
+    else if (e.key === 'ArrowLeft') prev();
     else if (e.key === 'ArrowRight') next();
     else if (e.key === 'Escape') onclose();
     else return;
@@ -93,15 +108,15 @@
   }
 
   // Swipe left or right for the next or previous file, down to close. A tap
-  // on the left or right third steps; in the middle it shows or hides the bars.
+  // on the left or right third steps; in the middle (anywhere on a playing
+  // video) it shows or hides the bars.
   // A gesture that ever had a second finger down (a pinch) does nothing, even
   // when that finger is the last one lifted.
   let start = null;
   let multi = false;
   const pointers = new Set();
   function onpointerdown(e) {
-    // The player's controls and the play button take their own taps.
-    if (e.target.closest('video, button')) return;
+    if (e.target.closest('button')) return; // the play button takes its own taps
     pointers.add(e.pointerId);
     if (pointers.size > 1) multi = true;
     if (e.isPrimary) start = { x: e.clientX, y: e.clientY };
@@ -119,6 +134,7 @@
       x: e.clientX,
       width: e.currentTarget.clientWidth,
       multi: wasMulti,
+      tapSteps: !playing,
     });
     if (action === 'next') next();
     else if (action === 'prev') prev();
@@ -139,7 +155,9 @@
     {#key sha}
       {#if playing}
         <!-- svelte-ignore a11y_media_has_caption -->
-        <video src="/api/video/{file.sha256}" poster="/api/preview/{file.sha256}" controls autoplay playsinline
+        <video src="/api/video/{file.sha256}" poster="/api/preview/{file.sha256}" autoplay playsinline
+          bind:this={player} bind:currentTime={time} bind:duration
+          onplay={() => (paused = false)} onpause={() => (paused = true)}
           onerror={() => (unplayableSha = sha)}></video>
       {:else}
         <img src="/api/preview/{file.sha256}" alt={file.name} draggable="false" class:hidden={!loaded}
@@ -162,8 +180,15 @@
       <span>{index + 1} / {files.length}</span>
       {#if video && !playing}<span class="pill">Video · frame at 1 s</span>{/if}
     </div>
-    <!-- Playing, the info bar would cover the player's controls. -->
-    <div class="bottom" class:hidden={playing}>
+    <div class="bottom">
+      {#if playing && !unplayable}
+        <div class="controls">
+          <button class="icon" onclick={togglePlay} aria-label={paused ? 'Play' : 'Pause'}>{paused ? '▶\uFE0E' : '❚❚'}</button>
+          <span class="clock">{formatClock(time)}</span>
+          <input type="range" min="0" max={duration || 0} step="any" bind:value={time} aria-label="Position" />
+          <span class="clock">{formatClock(duration)}</span>
+        </div>
+      {/if}
       <div class="fname">{file.name}</div>
       {#if where}<div class="meta">In {where(file)}</div>{/if}
       <div class="meta">
@@ -181,7 +206,6 @@
   .lightbox { position: fixed; inset: 0; z-index: 50; background: #000; color: var(--text); }
   .stage { position: absolute; inset: 0; display: grid; place-items: center; touch-action: none; user-select: none; }
   .stage img, .stage video { max-width: 100%; max-height: 100%; object-fit: contain; -webkit-user-drag: none; }
-  .stage video { width: 100%; height: 100%; }
   .hidden { visibility: hidden; }
   .msg { position: absolute; color: var(--muted); }
   .top { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 12px; padding: calc(8px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 8px calc(12px + env(safe-area-inset-left)); background: linear-gradient(rgba(0,0,0,.7), transparent); }
@@ -189,6 +213,9 @@
   .fname { font-weight: 600; overflow-wrap: anywhere; }
   .meta { color: var(--muted); }
   .warn { color: var(--warn); }
+  .controls { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .controls input { flex: 1; min-width: 0; height: 44px; margin: 0; accent-color: var(--accent); }
+  .clock { font-variant-numeric: tabular-nums; }
   .play { position: absolute; background: rgba(0,0,0,.55); border: 2px solid rgba(255,255,255,.85); color: #fff; width: 72px; height: 72px; border-radius: 50%; font-size: 28px; padding-left: 6px; cursor: pointer; }
   .play:hover { background: rgba(0,0,0,.75); }
   .icon { background: rgba(255,255,255,.12); border: 0; color: #fff; width: 44px; height: 44px; border-radius: 50%; font-size: 18px; cursor: pointer; }
