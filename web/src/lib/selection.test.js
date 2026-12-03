@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clickAction, toggleKey, rangeKeys, selectRange, dragSelection, prune, autoScrollSpeed } from './selection.js';
+import { clickAction, toggleKey, rangeKeys, selectRange, dragSelection, prune, pickState, toggleAll, autoScrollSpeed } from './selection.js';
 
 const order = ['a', 'b', 'c', 'd', 'e'];
 const set = (...k) => new Set(k);
@@ -63,4 +63,19 @@ test('isTextEntry spots text fields but not checkboxes or buttons', async () => 
   assert.equal(isTextEntry({ tagName: 'INPUT', type: 'checkbox' }), false);
   assert.equal(isTextEntry({ tagName: 'BUTTON' }), false);
   assert.equal(isTextEntry(null), false);
+});
+
+test('pickState: none, some or all of the keys', () => {
+  assert.deepEqual(pickState(new Set(), ['a', 'b']), { n: 0, state: 'none' });
+  assert.deepEqual(pickState(new Set(['a', 'z']), ['a', 'b']), { n: 1, state: 'some' });
+  assert.deepEqual(pickState(new Set(['a', 'b', 'z']), ['a', 'b']), { n: 2, state: 'all' });
+  assert.deepEqual(pickState(new Set(['z']), []), { n: 0, state: 'none' });
+});
+
+test('toggleAll: selects the rest, or unselects all when all are in', () => {
+  assert.deepEqual([...toggleAll(new Set(['z', 'a']), ['a', 'b'])].sort(), ['a', 'b', 'z']);
+  assert.deepEqual([...toggleAll(new Set(['z', 'a', 'b']), ['a', 'b'])], ['z']);
+  const s = new Set(['a']);
+  toggleAll(s, ['a', 'b']);
+  assert.deepEqual([...s], ['a']); // a copy, never the set given
 });

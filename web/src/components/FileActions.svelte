@@ -26,7 +26,10 @@
   export const isOpen = () => dialog !== '';
 
   // The folders the picked files come from, in the order of folders.
-  const sources = $derived(folders.filter((f) => picked.some((x) => x.folder_id === f.id)));
+  const sources = $derived.by(() => {
+    const ids = new Set(picked.map((x) => x.folder_id));
+    return folders.filter((f) => ids.has(f.id));
+  });
   const pickedInArchive = $derived(picked.filter((x) => x.in_archive).length);
 
   // Move

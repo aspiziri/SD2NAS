@@ -3,7 +3,7 @@
   // desktop, a bar above the tab bar on a phone (Global Constraints). On a
   // phone it also gives the page more bottom padding (body.selecting, in
   // app.css), so the last row scrolls clear of the bar (pre-flight D4).
-  let { count, total, onclear, onall, children } = $props();
+  let { count, total, onclear, onall, note = '', children } = $props(); // note: after the count, e.g. "2 folders"
   $effect(() => {
     document.body.classList.add('selecting');
     return () => document.body.classList.remove('selecting');
@@ -11,7 +11,7 @@
 </script>
 
 <div class="selbar" role="toolbar" aria-label="Selection">
-  <span class="count">{count} selected</span>
+  <span><span class="count">{count} selected</span>{#if note}<span class="muted">{' '}· {note}</span>{/if}</span>
   {#if count < total}<button class="btn link" onclick={onall}>Select all</button>{/if}
   <button class="btn link" onclick={onclear}>Clear</button>
   <span class="spacer"></span>

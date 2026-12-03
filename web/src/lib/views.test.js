@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sortFolders, groupByMonth, folderLine, needsReload, unlessNewer, onPromoteProgress, loadPromoteQueue } from './views.js';
+import { sortFolders, groupByMonth, photoSections, folderLine, needsReload, unlessNewer, onPromoteProgress, loadPromoteQueue } from './views.js';
 
 const f = (name, o = {}) => ({ name, date: name.slice(0, 10).match(/^\d{4}-\d\d-\d\d$/) ? name.slice(0, 10) : '', age_days: 0, bytes: 0, files: 0, ...o });
 const names = (l) => l.map((x) => x.name);
@@ -88,6 +88,20 @@ test('onPromoteProgress shows the frame and counts it', () => {
 
 test('unlessNewer passes a failed load through', async () => {
   await assert.rejects(unlessNewer(() => Promise.reject(new Error('boom')), () => 0), /boom/);
+});
+
+test('photoSections: months of folders, each with its files in order', () => {
+  const a = f('2025-05-30 - Trip', { id: 1 });
+  const b = f('2025-05-02', { id: 2 });
+  const c = f('Loose', { id: 3 });
+  const files = [{ sha256: 'x', folder_id: 1 }, { sha256: 'y', folder_id: 2 }, { sha256: 'z', folder_id: 1 }, { sha256: 'q', folder_id: 9 }];
+  const s = photoSections([a, b, c], files, false);
+  assert.deepEqual(s.map((g) => g.label), ['May 2025', 'No date']);
+  assert.deepEqual(s[0].folders.map((x) => [x.folder.id, x.files.map((y) => y.sha256)]), [[2, ['y']], [1, ['x', 'z']]]);
+  assert.deepEqual(s[1].folders.map((x) => [x.folder.id, x.files]), [[3, []]]); // an empty folder still shows
+  // A kind chip leaves out folders with none of that kind.
+  assert.deepEqual(photoSections([a, b, c], files, true).map((g) => g.label), ['May 2025']);
+  assert.deepEqual(photoSections([], [], false), []);
 });
 
 // node --test can't load .svelte or $state modules, so the call sites are
