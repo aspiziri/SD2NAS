@@ -45,9 +45,23 @@
   // A reload drops files that are gone, and files a promote now holds.
   $effect(() => {
     const keys = order;
+    untrack(() => (selected = prune(selected, keys)));
+  });
+  // The lightbox keeps the photo it shows, not its place: a reload that
+  // removes an earlier file would otherwise show the next one instead,
+  // unannounced. Find it again by hash, as the Folder page does; close the
+  // lightbox when it's gone.
+  let before = []; // shown as the lightbox last saw it
+  $effect(() => {
+    const list = shown;
     untrack(() => {
-      selected = prune(selected, keys);
-      if (open >= shown.length) hide();
+      if (open >= 0) {
+        const sha = before[open]?.sha256;
+        const j = list.findIndex((x) => x.sha256 === sha);
+        if (j >= 0) open = j;
+        else hide();
+      }
+      before = list;
     });
   });
 
@@ -111,8 +125,8 @@
     history.pushState({ lightbox: true }, '');
   }
   function hide() {
+    open = -1; // at once: never a frame of another photo while Back runs
     if (history.state?.lightbox) history.back();
-    else open = -1;
   }
   function onpopstate() {
     if (!history.state?.lightbox) open = -1;
