@@ -11,6 +11,7 @@
   import { plural, promoteStates } from '../lib/messages.js';
   import { MAX_SHIFT_FILES } from '../lib/shift.js';
   import { longPressSelect } from '../lib/press.js';
+  import { cancel, cancelPromote } from '../lib/cancel.svelte.js';
   import Thumb from '../components/Thumb.svelte';
   import FileTile from '../components/FileTile.svelte';
   import FileActions from '../components/FileActions.svelte';
@@ -207,7 +208,7 @@
   // The title row acts on this folder itself (MYPR-476), as a Photos view
   // folder header does; the selection bar acts on the selected files.
   // A promote holds the folder (the server would answer 409), so while one
-  // waits or runs the row says so instead.
+  // waits or runs the row says so instead, with Cancel while it's queued.
   const hold = $derived(data ? promoteStates(live.promote).get(data.folder.id) : null);
   function folderAction(what) {
     if (what === 'shift') actions.shift(withFolder(files), data.folder);
@@ -244,6 +245,9 @@
     <h1>{f.name}</h1>
     {#if hold}
       <span class="pill live">{hold.state === 'moving' ? 'Promoting…' : 'Waiting to promote'}</span>
+      {#if hold.cancellable}
+        <button class="btn" disabled={cancel.job === hold.job} onclick={() => cancelPromote(live.promote.queued.find((j) => j.id === hold.job))}>Cancel</button>
+      {/if}
     {:else}
       <FolderMenu folder={f} open={menu} onmenu={(on) => (menu = on)} onaction={folderAction} />
     {/if}
