@@ -8,12 +8,15 @@
   import { needsReload } from '../lib/views.js';
   import { loadPref, savePref, FOLDER_VIEW_KEY } from '../lib/prefs.js';
   import { clickAction, toggleKey, selectRange, dragSelection, prune } from '../lib/selection.js';
-  import { plural } from '../lib/messages.js';
+  import { plural, promoteStates } from '../lib/messages.js';
   import { MAX_SHIFT_FILES } from '../lib/shift.js';
   import { longPressSelect } from '../lib/press.js';
+  import { cancel, cancelPromote } from '../lib/cancel.svelte.js';
   import Thumb from '../components/Thumb.svelte';
   import FileTile from '../components/FileTile.svelte';
   import FileActions from '../components/FileActions.svelte';
+  import FolderMenu from '../components/FolderMenu.svelte';
+  import FolderDialogs from '../components/FolderDialogs.svelte';
   import Lightbox from '../components/Lightbox.svelte';
   import SelectionBar from '../components/SelectionBar.svelte';
   import ViewSwitch from '../components/ViewSwitch.svelte';
@@ -40,6 +43,9 @@
   let drag = null; // { base, anchor, adding } while a finger drag-selects
 
   let actions = $state(null); // FileActions: Move to…, Shift times…, Cull
+  let dialogs = $state(null); // FolderDialogs: this folder's Rename, Discard, Promote
+  let menu = $state(false); // the title row's ⋯ menu is open
+  let leaving = false; // this folder is gone (discarded, promoted): don't reload it
 
   async function load(k) {
     if (!isId(id)) {
@@ -175,7 +181,11 @@
   };
 
   function onkeydown(e) {
-    if (actions?.isOpen() || open >= 0 || e.target.closest?.('input, textarea, select')) return;
+    if (e.key === 'Escape' && menu) {
+      menu = false;
+      return;
+    }
+    if (actions?.isOpen() || dialogs?.isOpen() || open >= 0 || e.target.closest?.('input, textarea, select')) return;
     if (e.key === 'Escape' && selecting) clear();
     else if ((e.ctrlKey || e.metaKey) && e.key === 'a' && files.length) {
       e.preventDefault();
@@ -195,10 +205,31 @@
     else load(shownKind);
   }
 
+  // The title row acts on this folder itself (MYPR-476), as a Photos view
+  // folder header does; the selection bar acts on the selected files.
+  // A promote holds the folder (the server would answer 409), so while one
+  // waits or runs the row says so instead, with Cancel while it's queued.
+  const hold = $derived(data ? promoteStates(live.promote).get(data.folder.id) : null);
+  function folderAction(what) {
+    if (what === 'shift') actions.shift(withFolder(files), data.folder);
+    else dialogs.open(what, [data.folder.id]);
+  }
+  // Discarded, or queued to promote: this folder is going, and Staging shows
+  // the promote's progress.
+  function folderDone(kind, res) {
+    if ((kind === 'discard' && res.removed.includes(Number(id))) || kind === 'promote') {
+      leaving = true;
+      navigate('/staging', { replace: true });
+    }
+  }
+  function onwindowclick(e) {
+    if (menu && !e.target.closest?.('.more')) menu = false;
+  }
+
   const TOO_MANY = "Folders over 20,000 files can't be shifted whole; select fewer files.";
 </script>
 
-<svelte:window {onpopstate} {onkeydown} />
+<svelte:window {onpopstate} {onkeydown} onclick={onwindowclick} />
 
 <p><a href="/staging" class="btn">← Staging</a></p>
 
@@ -210,7 +241,17 @@
   <p class="muted">Loading…</p>
 {:else}
   {@const f = data.folder}
-  <h1>{f.name}</h1>
+  <div class="titlerow" class:open={menu}>
+    <h1>{f.name}</h1>
+    {#if hold}
+      <span class="pill live">{hold.state === 'moving' ? 'Promoting…' : 'Waiting to promote'}</span>
+      {#if hold.cancellable}
+        <button class="btn" disabled={cancel.job === hold.job} onclick={() => cancelPromote(live.promote.queued.find((j) => j.id === hold.job))}>Cancel</button>
+      {/if}
+    {:else}
+      <FolderMenu folder={f} open={menu} onmenu={(on) => (menu = on)} onaction={folderAction} />
+    {/if}
+  </div>
   <p class="sub">{dateRange(f.dates)} · {plural(f.files, 'file', 'files')} · {formatBytes(f.bytes)}</p>
   {#if f.files > MAX_SHIFT_FILES}<p class="muted small">{TOO_MANY}</p>{/if}
   {#if error}
@@ -232,7 +273,6 @@
     </div>
     <span class="spacer"></span>
     <ViewSwitch label="View" options={VIEWS} value={view} onchange={setView} />
-    <button class="btn" onclick={() => actions.shift(withFolder(files), f)} disabled={f.files > MAX_SHIFT_FILES} title={f.files > MAX_SHIFT_FILES ? TOO_MANY : ''}>Shift all times…</button>
     {#if inArchive.length && !selecting}
       <button class="btn" onclick={selectInArchive}>Select {inArchive.length} in archive</button>
     {:else if !selecting}
@@ -280,10 +320,15 @@
   {/if}
 
   <FileActions bind:this={actions} folders={[f]} ondone={done} onfailed={() => load(shownKind)} />
+  <FolderDialogs bind:this={dialogs} folders={[f]} ondone={folderDone} onchanged={() => !leaving && load(shownKind)} />
 {/if}
 
 <style>
   .warn { color: var(--warn); }
+  /* The name, then the folder's own actions; the name wraps, the buttons don't. */
+  .titlerow { position: relative; display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .titlerow.open { z-index: 7; } /* its menu over the sticky toolbar or selection bar */
+  .titlerow h1 { flex: 1; min-width: 0; margin: 0; }
   /* List view: a 56 px thumbnail, then the name and details. The tick is its own 44 px target. */
   .rows { display: flex; flex-direction: column; gap: 4px; }
   .lrow { display: flex; align-items: center; min-height: var(--row-h); min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
