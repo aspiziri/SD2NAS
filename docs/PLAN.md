@@ -134,7 +134,7 @@ internal/catalog/      SQLite schema, migrations, queries, nightly backup
 internal/ingest/       card ingest job (scan → fingerprint → copy → record)
 internal/staging/      staging folders: list, merge, rename, move, cull, promote; folder locks
 internal/indexer/      archive backfill + nightly rescan
-internal/thumbs/       thumbnail generation + cache (exiftool, ffmpeg)
+internal/thumbs/       thumbnail generation + cache (exiftool, ffmpeg, heif-thumbnailer)
 internal/api/          HTTP handlers, SSE event hub, request guard
 internal/config/       settings (import rules, folder names, thresholds) + env
 web/                   Svelte 5 + Vite SPA, built into web/dist and embedded
@@ -168,8 +168,8 @@ module's `internal/` packages). The two repos are free to drift.
 | `importer.go`: `getVideoMetadata` | `internal/media/video.go` | Also read `mvhd` creation time so videos get a real capture time instead of the file's modified time (§13 on GoPro time zones). |
 | `importer.go`: `copyFile` | `internal/media/copy.go` | Becomes `CopyHashed(src, dst) (sha256, error)`. Writes to `dst.partial` with `O_EXCL`, hashes while copying, fsyncs, then renames into place. Keeps the original modified time. |
 | `importer.go`: `filesAreIdentical`, `fileHash` | `internal/media/hash.go` | Plus `QuickFingerprint(path)` (§6). |
-| `internal/preview/preview.go` | `internal/thumbs/` | JPEG/PNG resized in Go as before. RAW: `exiftool -b -PreviewImage` (falling back to `JpgFromRaw`). Video: `ffmpeg` frame at 1s. Cached under `/config/thumbs/` by hash. |
-| `internal/config/config.go` | `internal/media/formats.go` | Same format lists and subfolder paths, as `media.Rules` / `DefaultRules()` (`internal/config` holds only process flags and env). Source and destination come from mounts, not settings. Add `cr3`. |
+| `internal/preview/preview.go` | `internal/thumbs/` | JPEG/PNG resized in Go as before. RAW: `exiftool -b -PreviewImage` (falling back to `JpgFromRaw`). HEIC/HEIF: a full decode by libheif's `heif-thumbnailer -p` (iPhone HEIC is a grid of HEVC tiles with no JPEG preview). Video: `ffmpeg` frame at 1s. Cached under `/config/thumbs/` by hash. |
+| `internal/config/config.go` | `internal/media/formats.go` | Same format lists and subfolder paths, as `media.Rules` / `DefaultRules()` (`internal/config` holds only process flags and env). Source and destination come from mounts, not settings. Add `cr3`, and (MYPR-480) the HEIF photo formats `heic`, `heif` and `hif` as images, filed with the JPEGs; their EXIF is read from the HEIF `Exif` item. |
 | `importer_test.go` | `internal/media/*_test.go`, `internal/ingest/*_test.go` | Port the collision, duplicate and overwrite tests as they are. |
 
 Not brought over: Wails, `ImportService`, `usbdetector`, the Svelte components
@@ -296,7 +296,7 @@ anyway" forgets them like any cull.
    ctg thm lrv lrf dat ind bdm mpl cpi smi bnp int inp txt url`, case-insensitive;
    `url` is GoPro's root `Get_started_with_GoPro.url`),
    and otherwise **unsupported**. Unsupported files (an unknown format such as
-   `.360`, `.CRM`, `.MKV` or `.HIF`, or a file with no extension) are recorded,
+   `.360`, `.CRM`, `.MKV` or `.RAF`, or a file with no extension) are recorded,
    named by extension in the summary ("3 files not imported (.360, .mkv)") and
    block "safe to format", because formatting would lose them. Extending the
    ignore list is the fix for a sidecar that turns out to be harmless.
@@ -634,8 +634,9 @@ files, or shift all of the folder's staged files, by ±H:MM:SS.
 
 **Dockerfile** (multi-stage; the three base images are pinned as `name:<exact tag>@sha256:<digest>`, which `deploy/dockerfile_test.go` checks): node builds `web/dist` → Go builds a static binary
 with the UI embedded → final `alpine` image containing the binary plus
-`tzdata`, `exiftool` (~20 MB, RAW previews for every format including CR3) and
-`ffmpeg` (video poster frames), both installed with `apk`. The M0 image is
+`tzdata`, `exiftool` (~20 MB, RAW previews for every format including CR3),
+`ffmpeg` (video poster frames) and `libheif-tools` (`heif-thumbnailer` for
+HEIC thumbnails: Alpine 3.22's ffmpeg 6.1 can't open HEIC), all installed with `apk`. The M0 image is
 about 280 MB uncompressed, mostly ffmpeg and its libraries. Exposes 8080. The entrypoint starts as root, fixes ownership of `/config`, then
 runs SD2NAS as `PUID:PGID` (default `99:100`) using `su-exec`. It never chowns
 `/photos`. It has a
@@ -643,8 +644,8 @@ runs SD2NAS as `PUID:PGID` (default `99:100`) using `su-exec`. It never chowns
 
 **GitHub Actions**
 - `ci.yml`: `go vet`, `go test ./...`, `npm ci && npm run build` on every push
-  and PR. The Go job installs exiftool and ffmpeg so the thumbnail tests run
-  for real.
+  and PR. The Go job installs exiftool, ffmpeg and heif-thumbnailer so the
+  thumbnail tests run for real.
 - `release.yml`: on push to `main` publish `ghcr.io/aspiziri/sd2nas:edge`; on a
   `v*` tag publish `:X.Y.Z`, `:X.Y` and `:latest`. linux/amd64 only. The package is
   public because the repo is. ghcr image names must be lowercase.
@@ -687,6 +688,7 @@ runs SD2NAS as `PUID:PGID` (default `99:100`) using `su-exec`. It never chowns
 | Clock errors | Automatic warnings for certain cases and GPS mismatches in v1; manual shift tool in M7 |
 | RAW previews | `exiftool` in the image |
 | Video thumbnails | `ffmpeg` in the image |
+| HEIC thumbnails | `heif-thumbnailer` (libheif) in the image |
 | Frontend | Svelte 5 + Vite, single-page app with no SvelteKit. The UI is written from scratch, so there's no reason to start on the older version. |
 | Notifications | SD2NAS queues notices; the card script delivers them to Unraid's notify after each card and hourly from User Scripts (no bind mount of the host's notify, no webhook) |
 | Dependencies | Approved: `modernc.org/sqlite`. Carried over: `goexif`, `go-mp4`, `imaging` (with `golang.org/x/image` pinned to v0.36.0 for its TIFF fixes, kept indirect so `go 1.24.0` stays). Frontend: `svelte`, `vite`, and `@sveltejs/vite-plugin-svelte` (approved by the owner for M3). |
@@ -738,7 +740,7 @@ ingest status, `ingests.card_path`/`unsupported`/`unsupported_exts`/`clock_warni
 columns, an `unsupported` file outcome and a `clock_warnings` table. A card is
 safe to format only when the import finished, nothing failed, every file was
 imported, already known or on the sidecar ignore list (§7; anything else, e.g.
-`.HIF` or `.MKV`, is unsupported), and at least one photo or video was found.
+`.RAF` or `.MKV`, is unsupported), and at least one photo or video was found.
 Refused, failed and cancelled imports answer `?wait=1` with a non-2xx status, so
 the card stays mounted; M6's script should use `curl --fail-with-body` so the
 reason reaches the notification. **To measure RAW ingest:** insert a card holding
@@ -774,7 +776,7 @@ remote access are out of scope for now.
 The UI is responsive: it has to work well on both desktop and phone, so it
 is not a phone-only UI. Images over 120 megapixels are refused from the
 header before decoding (`thumbs.ErrTooLarge`, answered 422 with `no-store`).
-A missing `exiftool` or `ffmpeg` answers 404 and adds a `/healthz` warning
+A missing `exiftool`, `ffmpeg` or `heif-thumbnailer` answers 404 and adds a `/healthz` warning
 (health stays ok). The `.ARW` in `testdata/cards` has no embedded preview
 (404 "no embedded preview"), so the thumbs tests synthesize an ARW that does.
 A file that can't be decoded (corrupt JPEG, truncated video, tool exit

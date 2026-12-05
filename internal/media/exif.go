@@ -31,7 +31,9 @@ type ExifData struct {
 // decodeExif is exif.Decode; only tests replace it.
 var decodeExif = exif.Decode
 
-// ReadExif decodes the EXIF block of the file at path.
+// ReadExif decodes the EXIF block of the file at path. For an HEIF file
+// (IsHEIF) the block is taken from its Exif item first: goexif only finds
+// EXIF in JPEG and TIFF.
 func ReadExif(path string) (_ *ExifData, err error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -47,7 +49,19 @@ func ReadExif(path string) (_ *ExifData, err error) {
 			err = fmt.Errorf("exif %s: the decoder panicked: %v", path, p)
 		}
 	}()
-	x, err := decodeExif(f)
+	var src io.Reader = f
+	if IsHEIF(path) {
+		fi, err := f.Stat()
+		if err != nil {
+			return nil, err
+		}
+		block, err := readHEIFExif(f, fi.Size())
+		if err != nil {
+			return nil, fmt.Errorf("exif %s: %w", path, err)
+		}
+		src = bytes.NewReader(block)
+	}
+	x, err := decodeExif(src)
 	if err != nil && (x == nil || exif.IsCriticalError(err)) {
 		return nil, fmt.Errorf("exif %s: %w", path, err)
 	}

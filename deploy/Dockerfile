@@ -30,8 +30,9 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}"
 
 FROM alpine:3.22.8@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 # tzdata: TZ support. exiftool: RAW previews. ffmpeg: video thumbnails.
-# su-exec: drop from root to PUID:PGID in the entrypoint.
-RUN apk add --no-cache tzdata exiftool ffmpeg su-exec \
+# libheif-tools: heif-thumbnailer for HEIC thumbnails (Alpine's ffmpeg 6.1
+# can't open HEIC). su-exec: drop from root to PUID:PGID in the entrypoint.
+RUN apk add --no-cache tzdata exiftool ffmpeg libheif-tools su-exec \
  && mkdir -p /cards /photos /config \
  && chown 99:100 /photos /config
 # Pre-created and owned by 99:100 so an unmounted /config (an anonymous
