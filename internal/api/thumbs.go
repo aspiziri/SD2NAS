@@ -73,8 +73,9 @@ func thumbFailure(err error) (code int, msg string, logIt bool) {
 	case errors.Is(err, thumbs.ErrNoImage):
 		return http.StatusNotFound, err.Error(), false
 	case errors.Is(err, exec.ErrNotFound):
-		// exiftool or ffmpeg isn't installed: /healthz already warns, so
-		// don't log an error for every RAW or video tile.
+		// exiftool, ffmpeg or heif-thumbnailer isn't installed: /healthz
+		// already warns, so don't log an error for every RAW, HEIC or
+		// video tile.
 		return http.StatusNotFound, "no thumbnail: " + err.Error(), false
 	case errors.Is(err, thumbs.ErrTooLarge), errors.Is(err, thumbs.ErrUndecodable):
 		// A property of the file, not a fault of the server.
