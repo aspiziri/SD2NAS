@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/png"
 	"io"
 	"io/fs"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"github.com/disintegration/imaging"
 
 	"github.com/aspiziri/SD2NAS/internal/media"
+	mt "github.com/aspiziri/SD2NAS/internal/media/mediatest"
 )
 
 func TestMain(m *testing.M) {
@@ -192,6 +194,27 @@ func fakeAnswer(mode string, args []string, stdout, stderr io.Writer) (code int,
 			}
 		}
 		return write(jpg)
+	case "heif", "heif-huge", "heif-needs-file":
+		// Like heif-thumbnailer: a PNG to the last argument, and a failure
+		// when the input (the one before it) is gone.
+		in, out := args[len(args)-2], args[len(args)-1]
+		if _, err := os.Stat(in); err != nil {
+			fmt.Fprintln(stderr, "Could not read HEIF file: Input file does not exist")
+			return 1, true
+		}
+		var img bytes.Buffer
+		if mode == "heif-huge" {
+			img.Write(hugePNG(20000, 20000))
+		} else if err := png.Encode(&img, redBlueImage(64, 32)); err != nil {
+			fmt.Fprintln(stderr, "fake tool:", err)
+			return 99, true
+		}
+		if err := os.WriteFile(out, img.Bytes(), 0o666); err != nil {
+			fmt.Fprintln(stderr, "fake tool:", err)
+			return 99, true
+		}
+	case "heif-empty":
+		// Exits 0 without writing the PNG.
 	case "big", "huge":
 		return write(make([]byte, 2<<20)) // tests lower maxToolOutput to 1 MiB
 	default:
@@ -201,14 +224,15 @@ func fakeAnswer(mode string, args []string, stdout, stderr io.Writer) (code int,
 	return 0, false
 }
 
-// fakeCache returns a Cache whose exiftool and ffmpeg are the fake tool in
-// the given mode, and the file that records the arguments of each call
-// (each request, for exiftool). Each start of a stay_open fake is logged,
-// see fakeStarts.
+// fakeCache returns a Cache whose exiftool, ffmpeg and heif-thumbnailer
+// are the fake tool in the given mode, and the file that records the
+// arguments of each call (each request, for exiftool). Each start of a
+// stay_open fake is logged, see fakeStarts.
 func fakeCache(t *testing.T, mode string, cfg Config) (*Cache, string) {
 	t.Helper()
 	cfg.Exiftool = os.Args[0]
 	cfg.FFmpeg = os.Args[0]
+	cfg.HEIF = os.Args[0]
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args.jsonl")
 	t.Setenv("SD2NAS_FAKE_TOOL", mode)
@@ -584,7 +608,7 @@ func TestOrientMatchesImaging(t *testing.T) {
 }
 
 func TestMissingTools(t *testing.T) {
-	c := newCache(t, Config{Exiftool: "sd2nas-no-such-tool", FFmpeg: os.Args[0]})
+	c := newCache(t, Config{Exiftool: "sd2nas-no-such-tool", FFmpeg: os.Args[0], HEIF: os.Args[0]})
 	want := []string{"sd2nas-no-such-tool not found: RAW thumbnails are unavailable"}
 	if got := c.MissingTools(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("MissingTools() = %q, want %q", got, want)
@@ -635,6 +659,150 @@ func TestRealFFmpegVideo(t *testing.T) {
 		}
 		if w, h := dims(t, dst); w != 320 || h != 240 {
 			t.Errorf("%s: size = %dx%d, want 320x240", clip.name, w, h)
+		}
+	}
+}
+
+// heifSource writes a stand-in .HEIC file (the fake tool doesn't read it).
+func heifSource(t *testing.T, n int) Source {
+	t.Helper()
+	return Source{shaN(n), writeSource(t, t.TempDir(), "IMG_0001.HEIC", []byte("x")), media.KindImage}
+}
+
+func TestHEIFArgs(t *testing.T) {
+	c, argsFile := fakeCache(t, "heif", Config{})
+	src := heifSource(t, 40)
+	dst, err := c.Get(context.Background(), src, ThumbSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := decodeFile(t, dst)
+	if b := img.Bounds(); b.Dx() != 64 || b.Dy() != 32 {
+		t.Fatalf("size = %v, want 64x32 (as rendered: no orientation applied)", b)
+	}
+	if !reddish(img.At(4, 16)) || !bluish(img.At(60, 16)) {
+		t.Errorf("not red beside blue: %v, %v", img.At(4, 16), img.At(60, 16))
+	}
+	calls := recordedArgs(t, argsFile)
+	if len(calls) != 1 || len(calls[0]) != 6 {
+		t.Fatalf("recorded calls = %q, want one with 6 arguments", calls)
+	}
+	out := calls[0][5]
+	if want := []string{"-s", "1600", "-p", "--", src.Path, out}; !reflect.DeepEqual(calls[0], want) {
+		t.Errorf("args = %q, want %q", calls[0], want)
+	}
+	if filepath.Dir(out) != c.cfg.Dir || !strings.HasSuffix(out, ".tmp") {
+		t.Errorf("output %q is not a .tmp file in the cache directory %q", out, c.cfg.Dir)
+	}
+	if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("temporary output left behind: %v", err)
+	}
+}
+
+// Only HEIF extensions go to heif-thumbnailer: other images still decode in Go.
+func TestHEIFOnlyForHEIFExtensions(t *testing.T) {
+	c, argsFile := fakeCache(t, "heif", Config{})
+	if _, err := c.Get(context.Background(), Source{shaN(41), writeJPEGSource(t, 64, 32, 1), media.KindImage}, ThumbSize); err != nil {
+		t.Fatal(err)
+	}
+	if calls := recordedArgs(t, argsFile); calls != nil {
+		t.Errorf("a JPEG ran the tool: %q", calls)
+	}
+}
+
+func TestHEIFToolFailure(t *testing.T) {
+	c, _ := fakeCache(t, "fail", Config{})
+	_, err := c.Get(context.Background(), heifSource(t, 42), ThumbSize)
+	if !errors.Is(err, ErrUndecodable) || !strings.Contains(err.Error(), "boom: bad file") {
+		t.Fatalf("err = %v, want ErrUndecodable carrying the tool's stderr", err)
+	}
+	if entries, err := os.ReadDir(c.cfg.Dir); err != nil || len(entries) != 0 {
+		t.Errorf("cache directory holds %v (err %v), want nothing", entries, err)
+	}
+}
+
+func TestHEIFNoOutput(t *testing.T) {
+	c, _ := fakeCache(t, "heif-empty", Config{})
+	_, err := c.Get(context.Background(), heifSource(t, 43), ThumbSize)
+	if !errors.Is(err, ErrUndecodable) {
+		t.Fatalf("err = %v, want ErrUndecodable", err)
+	}
+}
+
+func TestHEIFRejectsHugeOutput(t *testing.T) {
+	c, _ := fakeCache(t, "heif-huge", Config{})
+	_, err := c.Get(context.Background(), heifSource(t, 44), ThumbSize)
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err = %v, want ErrTooLarge", err)
+	}
+}
+
+func TestHEIFOutputCapped(t *testing.T) {
+	old := maxToolOutput
+	maxToolOutput = 100
+	t.Cleanup(func() { maxToolOutput = old })
+	c, _ := fakeCache(t, "heif", Config{})
+	_, err := c.Get(context.Background(), heifSource(t, 45), ThumbSize)
+	if !errors.Is(err, errTooLarge) {
+		t.Fatalf("err = %v, want errTooLarge", err)
+	}
+}
+
+// A HEIC moved away (Shift, Move, Promote) while its render waited makes
+// the tool fail; that answers as a missing file and isn't remembered.
+func TestHEIFMovedWhileQueuedNotRemembered(t *testing.T) {
+	c, _ := fakeCache(t, "heif-needs-file", Config{Workers: 1})
+	src := heifSource(t, 46)
+	var renders atomic.Int32
+	c.render = func(ctx context.Context, s Source) (image.Image, error) {
+		if renders.Add(1) == 1 {
+			if err := os.Rename(s.Path, s.Path+".moved"); err != nil {
+				t.Error(err)
+			}
+		}
+		return c.renderSource(ctx, s)
+	}
+	_, err := c.Get(context.Background(), src, ThumbSize)
+	if !errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrUndecodable) {
+		t.Fatalf("first Get err = %v, want fs.ErrNotExist and not ErrUndecodable", err)
+	}
+	if err := os.Rename(src.Path+".moved", src.Path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Get(context.Background(), src, ThumbSize); err != nil {
+		t.Fatalf("second Get after the file is back: %v", err)
+	}
+}
+
+// The committed iPhone-shaped HEIC: a 1024x1536 grid of 2x3 HEVC tiles,
+// rows red, white, blue, with no embedded preview. A full decode must
+// assemble the tiles in place.
+func TestRealHEIFThumbnailer(t *testing.T) {
+	needTool(t, "heif-thumbnailer")
+	path, err := filepath.Abs(filepath.Join("..", "..", "testdata", filepath.FromSlash(mt.IPhoneHEIC)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newCache(t, Config{})
+	for i, size := range []int{ThumbSize, PreviewSize} {
+		dst, err := c.Get(context.Background(), Source{shaN(50 + i), path, media.KindImage}, size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img := decodeFile(t, dst)
+		b := img.Bounds()
+		wantW, wantH := 1024, 1536 // not upscaled to 1600
+		if size == ThumbSize {
+			wantW, wantH = 266, 400 // imaging.Fit rounds 266.67 down
+		}
+		if b.Dx() != wantW || b.Dy() != wantH {
+			t.Fatalf("size %d: %v, want %dx%d", size, b, wantW, wantH)
+		}
+		x := b.Dx() / 2
+		top, mid, bottom := img.At(x, b.Dy()/6), img.At(x, b.Dy()/2), img.At(x, b.Dy()*5/6)
+		r, g, bl, _ := mid.RGBA()
+		if !reddish(top) || !bluish(bottom) || r < 0xd000 || g < 0xd000 || bl < 0xd000 {
+			t.Errorf("size %d: rows are %v, %v, %v; want red, white, blue", size, top, mid, bottom)
 		}
 	}
 }

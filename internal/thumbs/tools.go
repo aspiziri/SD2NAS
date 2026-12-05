@@ -9,17 +9,19 @@ import (
 	"fmt"
 	"image"
 	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/disintegration/imaging"
 )
 
-// maxToolOutput caps what is read from exiftool or ffmpeg: a full-size
-// JpgFromRaw of a 61 MP body is ~20 MB and ~27 MB as base64. It is a var
-// so a test can lower it.
+// maxToolOutput caps what is read from exiftool, ffmpeg or
+// heif-thumbnailer: a full-size JpgFromRaw of a 61 MP body is ~20 MB and
+// ~27 MB as base64. It is a var so a test can lower it.
 var maxToolOutput = 128 << 20
 
 // errTooLarge is wrapped by runTool when the output passes maxToolOutput.
@@ -222,6 +224,49 @@ func (c *Cache) videoFrame(ctx context.Context, path string) (image.Image, error
 	return nil, ErrNoImage
 }
 
+// heifImage decodes an HEIC/HEIF photo with heif-thumbnailer (libheif):
+// the full primary image (-p: never the small thumbnail a file may embed),
+// fitted in PreviewSize and turned upright by the file's irot/imir
+// transforms, as a PNG. Go has no HEVC decoder, and an iPhone HEIC is a
+// grid of HEVC tiles with no JPEG preview to extract. The EXIF Orientation
+// is not applied on top: in HEIF the transforms rotate the image. The tool
+// only writes to a file, so the PNG goes to a temporary file in the cache
+// directory, which New clears of any a crash leaves behind.
+func (c *Cache) heifImage(ctx context.Context, path string) (image.Image, error) {
+	f, err := os.CreateTemp(c.cfg.Dir, "heif-*.png.tmp")
+	if err != nil {
+		return nil, fmt.Errorf("thumbnail cache: %w", err)
+	}
+	tmp := f.Name()
+	defer func() {
+		if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			c.cfg.Log.Warn("removing a temporary HEIC render", "path", tmp, "err", err)
+		}
+	}()
+	if err := f.Close(); err != nil {
+		return nil, fmt.Errorf("thumbnail cache: %w", err)
+	}
+	// "--" ends the options, so a path that starts with "-" stays a path.
+	if _, err := c.runTool(ctx, c.cfg.HEIF, "-s", strconv.Itoa(PreviewSize), "-p", "--", path, tmp); err != nil {
+		return nil, err
+	}
+	tool := filepath.Base(c.cfg.HEIF)
+	if fi, err := os.Stat(tmp); err != nil {
+		return nil, fmt.Errorf("%s output: %w", tool, err)
+	} else if fi.Size() > int64(maxToolOutput) {
+		return nil, fmt.Errorf("%s: %w (%d bytes)", tool, errTooLarge, maxToolOutput)
+	}
+	data, err := os.ReadFile(tmp)
+	if err != nil {
+		return nil, fmt.Errorf("%s output: %w", tool, err)
+	}
+	img, err := decodeUntrusted(data) // libheif has already turned it upright
+	if err != nil {
+		return nil, fmt.Errorf("decode %s output: %w", tool, err)
+	}
+	return img, nil
+}
+
 // orient turns img upright for EXIF orientation o (1-8; anything else is
 // returned as is), the same way imaging.AutoOrientation does.
 func orient(img image.Image, o int) image.Image {
@@ -250,6 +295,7 @@ func (c *Cache) MissingTools() []string {
 	for _, t := range []struct{ cmd, what string }{
 		{c.cfg.Exiftool, "RAW thumbnails"},
 		{c.cfg.FFmpeg, "video thumbnails"},
+		{c.cfg.HEIF, "HEIC thumbnails"},
 	} {
 		if _, err := exec.LookPath(t.cmd); err != nil {
 			out = append(out, fmt.Sprintf("%s not found: %s are unavailable", filepath.Base(t.cmd), t.what))

@@ -1,7 +1,8 @@
 // Package thumbs renders and caches the JPEG thumbnails (ThumbSize) and
 // previews (PreviewSize) the web UI shows for staged files. JPEG, PNG, GIF
-// and TIFF are decoded and resized in Go; RAW files give up their embedded
-// preview through exiftool, and videos a frame at 1 s through ffmpeg.
+// and TIFF are decoded and resized in Go; HEIC/HEIF photos are decoded by
+// libheif's heif-thumbnailer, RAW files give up their embedded preview
+// through exiftool, and videos a frame at 1 s through ffmpeg.
 // Results are cached under Config.Dir by content hash and size.
 package thumbs
 
@@ -70,6 +71,7 @@ type Config struct {
 	Dir      string        // cache root, e.g. /config/thumbs (created if missing)
 	Exiftool string        // command for RAW previews; default "exiftool"
 	FFmpeg   string        // command for video frames; default "ffmpeg"
+	HEIF     string        // command for HEIC/HEIF photos; default "heif-thumbnailer"
 	Workers  int           // renders at once; default max(1, min(NumCPU, 4))
 	Timeout  time.Duration // per render, from when it gets a worker slot; default 60 s
 	Log      *slog.Logger  // default slog.Default()
@@ -109,6 +111,9 @@ func New(cfg Config) (*Cache, error) {
 	}
 	if cfg.FFmpeg == "" {
 		cfg.FFmpeg = "ffmpeg"
+	}
+	if cfg.HEIF == "" {
+		cfg.HEIF = "heif-thumbnailer"
 	}
 	if cfg.Workers <= 0 {
 		cfg.Workers = max(1, min(runtime.NumCPU(), 4))
@@ -390,6 +395,9 @@ func writeJPEG(dst string, img image.Image, quality int) (err error) {
 func (c *Cache) renderSource(ctx context.Context, src Source) (image.Image, error) {
 	switch src.Kind {
 	case media.KindImage:
+		if media.IsHEIF(src.Path) {
+			return c.heifImage(ctx, src.Path)
+		}
 		return decodeImage(src.Path)
 	case media.KindRaw:
 		return c.rawPreview(ctx, src.Path)

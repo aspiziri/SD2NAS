@@ -15,8 +15,8 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Install exiftool and ffmpeg (thumbnail tests run against the real tools)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libimage-exiftool-perl ffmpeg
+      - name: Install exiftool, ffmpeg and heif-thumbnailer (thumbnail tests run against the real tools)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libimage-exiftool-perl ffmpeg heif-thumbnailer libheif-plugin-libde265
       - name: gofmt
         run: |
           unformatted=$(gofmt -l .)
