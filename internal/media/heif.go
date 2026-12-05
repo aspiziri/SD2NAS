@@ -184,6 +184,18 @@ func (c *cursor) uint(n int) uint64 {
 	return v
 }
 
+// skip passes over n bytes.
+func (c *cursor) skip(n uint64) {
+	if c.err != nil {
+		return
+	}
+	if n > uint64(len(c.b)) {
+		c.err = io.ErrUnexpectedEOF
+		return
+	}
+	c.b = c.b[n:]
+}
+
 // fieldSize checks a 4-bit iloc size field: 0, 4 or 8 bytes are allowed.
 func (c *cursor) fieldSize(name string, n uint64) int {
 	if c.err == nil && n != 0 && n != 4 && n != 8 {
@@ -276,15 +288,32 @@ func readItem(r io.ReaderAt, size int64, iloc, idat []byte, id uint32) ([]byte, 
 		dataRef := c.uint(2)
 		base := c.uint(baseSize)
 		extents := c.uint(2)
-		type extent struct{ off, len uint64 }
-		var ext []extent
-		for j := uint64(0); j < extents && c.err == nil; j++ {
-			c.uint(idxSize)
-			e := extent{off: c.uint(offSize), len: c.uint(lenSize)}
-			ext = append(ext, e)
+		// Each extent entry is a fixed width, so the whole list is checked
+		// against what remains, and another item's list is skipped in one
+		// step: the work stays bounded by the box's size. With every width
+		// 0 an extent is the whole file, which makes more than one
+		// meaningless, and the loop below would read nothing 65535 times
+		// per item.
+		width := uint64(idxSize + offSize + lenSize)
+		if width == 0 && extents > 1 {
+			return nil, fmt.Errorf("heif iloc: item %d has %d extents of zero width", itemID, extents)
 		}
-		if c.err != nil || uint32(itemID) != id {
+		if uint32(itemID) != id {
+			c.skip(extents * width)
 			continue
+		}
+		if extents*width > uint64(len(c.b)) {
+			c.err = io.ErrUnexpectedEOF
+			break
+		}
+		type extent struct{ off, len uint64 }
+		ext := make([]extent, 0, extents)
+		for j := uint64(0); j < extents; j++ {
+			c.uint(idxSize)
+			ext = append(ext, extent{off: c.uint(offSize), len: c.uint(lenSize)})
+		}
+		if c.err != nil {
+			break
 		}
 		if dataRef != 0 {
 			return nil, fmt.Errorf("%w: item %d is in another file", ErrNoHEIFExif, id)

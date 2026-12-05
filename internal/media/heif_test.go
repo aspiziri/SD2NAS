@@ -195,6 +195,26 @@ func TestReadExifHEIFZeroOffset(t *testing.T) {
 	checkSonyCapture(t, c)
 }
 
+// zeroWidthILOC is an HEIF file whose iloc (version 2, every field width
+// 0) lists items extents of 65535 extents each and none for the Exif item:
+// about 10 bytes of meta per item. Reading each extent consumed nothing,
+// so a parser that looped over them did items*65535 steps (minutes for a
+// few hundred KB, an hour for a 16 MB meta).
+func zeroWidthILOC(items int) []byte {
+	u16 := func(v uint16) []byte { return binary.BigEndian.AppendUint16(nil, v) }
+	u32 := func(v uint32) []byte { return binary.BigEndian.AppendUint32(nil, v) }
+	iinf := heifFullBox("iinf", 0, u16(1), heifFullBox("infe", 2, u16(2), u16(0), []byte("Exif"), []byte{0}))
+	body := append([]byte{0, 0}, u32(uint32(items))...) // all widths 0, item count
+	for i := range items {
+		body = append(body, u32(uint32(1000+i))...) // item ID
+		body = append(body, u16(0)...)              // construction method
+		body = append(body, u16(0)...)              // data reference
+		body = append(body, u16(0xFFFF)...)         // extent count
+	}
+	meta := heifBox("meta", u32(0), iinf, heifFullBox("iloc", 2, body))
+	return append(heifBox("ftyp", []byte("heic"), u32(0), []byte("mif1heic")), meta...)
+}
+
 func TestReadExifHEIFErrors(t *testing.T) {
 	good := heifFile(heifSpec{ilocVersion: 1, payload: exifPayload()})
 	ftyp := good[:binary.BigEndian.Uint32(good)]
@@ -214,10 +234,17 @@ func TestReadExifHEIFErrors(t *testing.T) {
 		{"box larger than the file", append(append([]byte{}, ftyp...), 0, 0, 1, 0, 'm', 'e', 't', 'a'), false},
 		{"box smaller than its header", append(append([]byte{}, ftyp...), 0, 0, 0, 4, 'm', 'e', 't', 'a'), false},
 		{"empty", nil, true},
+		{"zero-width extents", zeroWidthILOC(30000), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := writeBytes(t, t.TempDir(), "x.heic", c.data)
+			start := time.Now()
 			_, err := ReadExif(p)
+			// The parser's work is bounded by the meta box's size: none of
+			// these files (the largest is ~300 KB) may take a noticeable time.
+			if d := time.Since(start); d > time.Second {
+				t.Errorf("ReadExif took %v, want well under 1s", d)
+			}
 			if err == nil {
 				t.Fatal("ReadExif: want an error")
 			}
