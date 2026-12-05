@@ -59,7 +59,8 @@ func exifUnsupported(path string) bool {
 
 // CaptureTime resolves a file's capture time: EXIF for images and RAW
 // (except png/gif, which can't carry it, and cr3, whose EXIF this package
-// can't read), mvhd for video, else the modified time. For a cr3 the
+// can't read; HEIF's comes from its Exif item, see ReadExif), mvhd for
+// video, else the modified time. For a cr3 the
 // modified time is used without opening the file, and Fallback wraps
 // ErrExifUnsupported. It errors only when the modified time can't be read.
 func CaptureTime(path string, kind Kind) (Capture, error) {

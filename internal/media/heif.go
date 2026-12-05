@@ -1,0 +1,339 @@
+package media
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+)
+
+// ErrNoHEIFExif means an HEIF file has no Exif item, or one this package
+// can't locate (stored in another file or inside another item).
+var ErrNoHEIFExif = errors.New("media: HEIF file has no readable Exif item")
+
+// Bounds on what readHEIFExif reads into memory. A real meta box is a few
+// KB (an iPhone's is ~4 KB) and an Exif item tens of KB.
+const (
+	maxHEIFMeta = 16 << 20
+	maxHEIFExif = 4 << 20
+)
+
+// IsHEIF reports whether name has an HEIF extension (heic, heif, or hif,
+// the Sony/Canon/Fuji name). Go can neither read its EXIF with goexif nor
+// decode its HEVC pixels, so CaptureTime and the thumbnailer route these
+// files themselves.
+func IsHEIF(name string) bool {
+	switch strings.ToLower(strings.TrimPrefix(filepath.Ext(name), ".")) {
+	case "heic", "heif", "hif":
+		return true
+	}
+	return false
+}
+
+// readHEIFExif returns the TIFF-format EXIF block of an HEIF file (ISO/IEC
+// 23008-12): the payload of the "Exif" item that the top-level meta box's
+// iinf names and its iloc locates, without the item's leading 4-byte
+// offset to the TIFF header. Items stored in the file (construction method
+// 0) or in the meta box's idat (method 1) are supported.
+func readHEIFExif(r io.ReaderAt, size int64) ([]byte, error) {
+	meta, err := findMeta(r, size)
+	if err != nil {
+		return nil, err
+	}
+	var iinf, iloc, idat []byte
+	err = eachBox(meta, func(typ string, body []byte) error {
+		switch typ {
+		case "iinf":
+			iinf = body
+		case "iloc":
+			iloc = body
+		case "idat":
+			idat = body
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("heif meta: %w", err)
+	}
+	if iinf == nil || iloc == nil {
+		return nil, ErrNoHEIFExif
+	}
+	id, ok, err := exifItemID(iinf)
+	if err != nil {
+		return nil, fmt.Errorf("heif iinf: %w", err)
+	}
+	if !ok {
+		return nil, ErrNoHEIFExif
+	}
+	payload, err := readItem(r, size, iloc, idat, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(payload) < 4 {
+		return nil, fmt.Errorf("heif Exif item: %d bytes, too short", len(payload))
+	}
+	off := binary.BigEndian.Uint32(payload)
+	if uint64(off) > uint64(len(payload)-4) {
+		return nil, fmt.Errorf("heif Exif item: TIFF header offset %d is past its end", off)
+	}
+	return payload[4+off:], nil
+}
+
+// findMeta returns the body (after the FullBox version and flags) of the
+// file's top-level meta box.
+func findMeta(r io.ReaderAt, size int64) ([]byte, error) {
+	var off int64
+	for off < size {
+		var hdr [16]byte
+		n, err := r.ReadAt(hdr[:], off)
+		if n < 8 {
+			if err == nil || errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, fmt.Errorf("heif box at %d: %w", off, err)
+		}
+		boxSize := int64(binary.BigEndian.Uint32(hdr[:4]))
+		typ := string(hdr[4:8])
+		hdrLen := int64(8)
+		switch boxSize {
+		case 0: // runs to the end of the file
+			boxSize = size - off
+		case 1: // 64-bit size follows the type
+			if n < 16 {
+				return nil, fmt.Errorf("heif box %q at %d: %w", typ, off, io.ErrUnexpectedEOF)
+			}
+			boxSize = int64(binary.BigEndian.Uint64(hdr[8:16]))
+			hdrLen = 16
+		}
+		if boxSize < hdrLen || boxSize > size-off {
+			return nil, fmt.Errorf("heif box %q at %d: bad size %d", typ, off, boxSize)
+		}
+		if typ == "meta" {
+			bodyLen := boxSize - hdrLen
+			if bodyLen < 4 {
+				return nil, fmt.Errorf("heif meta: %d bytes, too short", bodyLen)
+			}
+			if bodyLen > maxHEIFMeta {
+				return nil, fmt.Errorf("heif meta: %d bytes, more than %d", bodyLen, maxHEIFMeta)
+			}
+			body := make([]byte, bodyLen)
+			if _, err := r.ReadAt(body, off+hdrLen); err != nil {
+				return nil, fmt.Errorf("heif meta: %w", err)
+			}
+			return body[4:], nil // skip version and flags
+		}
+		off += boxSize
+	}
+	return nil, ErrNoHEIFExif
+}
+
+// eachBox calls fn with the type and body of each box in b.
+func eachBox(b []byte, fn func(typ string, body []byte) error) error {
+	for len(b) > 0 {
+		if len(b) < 8 {
+			return fmt.Errorf("%d stray bytes after the last box", len(b))
+		}
+		size := uint64(binary.BigEndian.Uint32(b[:4]))
+		typ := string(b[4:8])
+		hdrLen := uint64(8)
+		switch size {
+		case 0:
+			size = uint64(len(b))
+		case 1:
+			if len(b) < 16 {
+				return fmt.Errorf("box %q: %w", typ, io.ErrUnexpectedEOF)
+			}
+			size = binary.BigEndian.Uint64(b[8:16])
+			hdrLen = 16
+		}
+		if size < hdrLen || size > uint64(len(b)) {
+			return fmt.Errorf("box %q: bad size %d", typ, size)
+		}
+		if err := fn(typ, b[hdrLen:size]); err != nil {
+			return err
+		}
+		b = b[size:]
+	}
+	return nil
+}
+
+// cursor reads big-endian fields from a box body. The first read past the
+// end sets err, and every later read returns 0.
+type cursor struct {
+	b   []byte
+	err error
+}
+
+// uint reads an n-byte unsigned field; n is 0 (the field is absent: 0), 1,
+// 2, 4 or 8.
+func (c *cursor) uint(n int) uint64 {
+	if c.err != nil || n == 0 {
+		return 0
+	}
+	if len(c.b) < n {
+		c.err = io.ErrUnexpectedEOF
+		return 0
+	}
+	var v uint64
+	for _, x := range c.b[:n] {
+		v = v<<8 | uint64(x)
+	}
+	c.b = c.b[n:]
+	return v
+}
+
+// fieldSize checks a 4-bit iloc size field: 0, 4 or 8 bytes are allowed.
+func (c *cursor) fieldSize(name string, n uint64) int {
+	if c.err == nil && n != 0 && n != 4 && n != 8 {
+		c.err = fmt.Errorf("%s %d is not 0, 4 or 8", name, n)
+	}
+	return int(n)
+}
+
+// exifItemID returns the ID of the first item of type "Exif" in an iinf
+// body. Item info entries before version 2 carry no type and are skipped.
+func exifItemID(iinf []byte) (uint32, bool, error) {
+	c := &cursor{b: iinf}
+	version := c.uint(1)
+	c.uint(3) // flags
+	if version == 0 {
+		c.uint(2) // entry count
+	} else {
+		c.uint(4)
+	}
+	if c.err != nil {
+		return 0, false, c.err
+	}
+	var id uint32
+	found := false
+	err := eachBox(c.b, func(typ string, body []byte) error {
+		if typ != "infe" || found {
+			return nil
+		}
+		e := &cursor{b: body}
+		v := e.uint(1)
+		e.uint(3) // flags
+		if v < 2 {
+			return nil
+		}
+		var itemID uint64
+		if v == 2 {
+			itemID = e.uint(2)
+		} else {
+			itemID = e.uint(4)
+		}
+		e.uint(2) // protection index
+		itemType := e.uint(4)
+		if e.err != nil {
+			return fmt.Errorf("infe: %w", e.err)
+		}
+		if itemType == 0x45786966 { // "Exif"
+			id, found = uint32(itemID), true
+		}
+		return nil
+	})
+	return id, found, err
+}
+
+// readItem returns the bytes of item id as an iloc body locates them: its
+// extents, in order, from the file (construction method 0) or from idat
+// (method 1).
+func readItem(r io.ReaderAt, size int64, iloc, idat []byte, id uint32) ([]byte, error) {
+	c := &cursor{b: iloc}
+	version := c.uint(1)
+	c.uint(3) // flags
+	if version > 2 {
+		return nil, fmt.Errorf("heif iloc: version %d is not supported", version)
+	}
+	sizes := c.uint(1)
+	offSize := c.fieldSize("offset_size", sizes>>4)
+	lenSize := c.fieldSize("length_size", sizes&0xF)
+	sizes = c.uint(1)
+	baseSize := c.fieldSize("base_offset_size", sizes>>4)
+	idxSize := 0
+	if version > 0 {
+		idxSize = c.fieldSize("index_size", sizes&0xF)
+	}
+	var count uint64
+	if version < 2 {
+		count = c.uint(2)
+	} else {
+		count = c.uint(4)
+	}
+	for i := uint64(0); i < count && c.err == nil; i++ {
+		var itemID uint64
+		if version < 2 {
+			itemID = c.uint(2)
+		} else {
+			itemID = c.uint(4)
+		}
+		method := uint64(0)
+		if version > 0 {
+			method = c.uint(2) & 0xF // 12 reserved bits, then the method
+		}
+		dataRef := c.uint(2)
+		base := c.uint(baseSize)
+		extents := c.uint(2)
+		type extent struct{ off, len uint64 }
+		var ext []extent
+		for j := uint64(0); j < extents && c.err == nil; j++ {
+			c.uint(idxSize)
+			e := extent{off: c.uint(offSize), len: c.uint(lenSize)}
+			ext = append(ext, e)
+		}
+		if c.err != nil || uint32(itemID) != id {
+			continue
+		}
+		if dataRef != 0 {
+			return nil, fmt.Errorf("%w: item %d is in another file", ErrNoHEIFExif, id)
+		}
+		if method > 1 {
+			return nil, fmt.Errorf("%w: item %d has construction method %d", ErrNoHEIFExif, id, method)
+		}
+		var out []byte
+		for _, e := range ext {
+			start := base + e.off
+			if start < base { // overflow
+				return nil, fmt.Errorf("heif item %d: extent offset overflows", id)
+			}
+			var avail uint64
+			if method == 0 {
+				if start > uint64(size) {
+					return nil, fmt.Errorf("heif item %d: extent at %d is past the end of the file", id, start)
+				}
+				avail = uint64(size) - start
+			} else {
+				if start > uint64(len(idat)) {
+					return nil, fmt.Errorf("heif item %d: extent at %d is past the end of idat", id, start)
+				}
+				avail = uint64(len(idat)) - start
+			}
+			n := e.len
+			if n == 0 { // the rest of the file (or idat)
+				n = avail
+			}
+			if n > avail {
+				return nil, fmt.Errorf("heif item %d: extent at %d of %d bytes runs past the end", id, start, n)
+			}
+			if uint64(len(out))+n > maxHEIFExif {
+				return nil, fmt.Errorf("heif item %d: more than %d bytes", id, maxHEIFExif)
+			}
+			if method == 1 {
+				out = append(out, idat[start:start+n]...)
+				continue
+			}
+			buf := make([]byte, n)
+			if _, err := r.ReadAt(buf, int64(start)); err != nil {
+				return nil, fmt.Errorf("heif item %d: %w", id, err)
+			}
+			out = append(out, buf...)
+		}
+		return out, nil
+	}
+	if c.err != nil {
+		return nil, fmt.Errorf("heif iloc: %w", c.err)
+	}
+	return nil, fmt.Errorf("%w: iloc doesn't locate item %d", ErrNoHEIFExif, id)
+}

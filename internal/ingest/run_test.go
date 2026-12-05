@@ -397,13 +397,34 @@ func TestRunNoSpaceCheckWithoutNewFiles(t *testing.T) {
 func TestRunUnsupportedFormatsNotSafe(t *testing.T) {
 	e := newEnv(t)
 	card := e.fixtureCard(t, "SONY_A7IV")
-	hif := writeFile(t, card, "DCIM/100MSDCF/DSC00002.HIF", []byte("hif data"))
+	raf := writeFile(t, card, "DCIM/100MSDCF/DSCF0002.RAF", []byte("raf data"))
 	out := e.run(t, card)
 	wantDone(t, out, catalog.Counts{Seen: 2, New: 2, Unsupported: 1}, false)
-	f := e.files(t, out.ID)["DCIM/100MSDCF/DSC00002.HIF"]
-	if f.Outcome != catalog.OutcomeUnsupported || f.Size != mustSize(t, hif) {
+	f := e.files(t, out.ID)["DCIM/100MSDCF/DSCF0002.RAF"]
+	if f.Outcome != catalog.OutcomeUnsupported || f.Size != mustSize(t, raf) {
 		t.Errorf("unsupported row = %+v", f)
 	}
+}
+
+// An iPhone HEIC (as the OneDrive camera roll brings it) is imported, filed
+// with the JPEGs by its EXIF capture date (Dec 3 local, not the Dec 4 UTC
+// date in its name), and doesn't stop the card being safe to format.
+func TestRunImportsHEIC(t *testing.T) {
+	e := newEnv(t)
+	card := e.fixtureCard(t, "SONY_A7IV")
+	heic, err := os.ReadFile(filepath.Join("..", "..", "testdata", filepath.FromSlash(mt.IPhoneHEIC)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rel = "DCIM/101APPLE/20261204_032517000_iOS.heic"
+	writeFile(t, card, rel, heic)
+	out := e.run(t, card)
+	wantDone(t, out, catalog.Counts{Seen: 3, New: 3}, true)
+	f := e.files(t, out.ID)[rel]
+	if f.Outcome != catalog.OutcomeNew || f.RelPath != "Staging/2026-12-03/2026-12-03 19.25.17.heic" {
+		t.Errorf("HEIC row = %+v, want new at Staging/2026-12-03/2026-12-03 19.25.17.heic", f)
+	}
+	wantStaged(t, e, sonyJPEG, sonyARW, "Staging/2026-12-03/2026-12-03 19.25.17.heic")
 }
 
 func TestRunUnknownFormatsNotSafe(t *testing.T) {

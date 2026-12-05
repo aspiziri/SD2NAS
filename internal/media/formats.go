@@ -27,10 +27,11 @@ type Rules struct {
 	VideoSubdir  string
 }
 
-// DefaultRules returns CameraImport's format lists and subfolders, plus cr3.
+// DefaultRules returns CameraImport's format lists and subfolders, plus cr3
+// and the HEIF photo formats (heic, heif, hif), filed with the JPEGs.
 func DefaultRules() Rules {
 	return Rules{
-		ImageFormats: []string{"jpg", "jpeg", "png", "gif", "tif"},
+		ImageFormats: []string{"jpg", "jpeg", "png", "gif", "tif", "heic", "heif", "hif"},
 		RawFormats:   []string{"arw", "cr2", "cr3", "nef", "dng"},
 		VideoFormats: []string{"mp4", "avi", "mov"},
 		ImageSubdir:  "",

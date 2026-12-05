@@ -21,6 +21,10 @@ const (
 	SonyJPEG = "cards/SONY_A7IV/DCIM/100MSDCF/DSC00001.JPG"
 	SonyARW  = "cards/SONY_A7IV/DCIM/100MSDCF/DSC00001.ARW"
 	GoProMP4 = "cards/GOPRO/DCIM/100GOPRO/GX010001.MP4"
+	// IPhoneHEIC is a tiled HEIC with an iPhone's EXIF: shot 2026-12-03
+	// 19:25:17 at UTC-8, named for the UTC time (Dec 4). Go can't encode
+	// HEVC, so it is not in Fixtures(): testdata/heic/make.sh builds it.
+	IPhoneHEIC = "heic/20261204_032517000_iOS.heic"
 )
 
 // Fixture is one committed test file and the generator that produces it.
