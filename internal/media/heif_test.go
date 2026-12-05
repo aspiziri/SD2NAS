@@ -196,8 +196,8 @@ func TestReadExifHEIFZeroOffset(t *testing.T) {
 }
 
 // zeroWidthILOC is an HEIF file whose iloc (version 2, every field width
-// 0) lists items extents of 65535 extents each and none for the Exif item:
-// about 10 bytes of meta per item. Reading each extent consumed nothing,
+// 0) lists the given number of items, each with 65535 extents, and no
+// entry for the Exif item: about 10 bytes of meta per item. Reading each extent consumed nothing,
 // so a parser that looped over them did items*65535 steps (minutes for a
 // few hundred KB, an hour for a 16 MB meta).
 func zeroWidthILOC(items int) []byte {
