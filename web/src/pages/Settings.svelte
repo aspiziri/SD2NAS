@@ -183,7 +183,7 @@
         {@render hint('archive_rescan_at')}
       </div>
       <div>
-        <label class="f" for="s-backup_dir">{FIELDS.backup_dir.label}{#if backupIsDefault && form.backup_dir === loaded.backup_dir} <span class="pill">(default)</span>{/if}</label>
+        <label class="f" for="s-backup_dir">{FIELDS.backup_dir.label}{#if backupIsDefault && form.backup_dir === loaded.backup_dir}{' '}<span class="pill">(default)</span>{/if}</label>
         <div class="row nowrap">
           <input id="s-backup_dir" type="text" bind:value={form.backup_dir} oninput={() => edit('backup_dir')} spellcheck="false" autocapitalize="off" />
           <button class="btn" type="button" onclick={() => { form.backup_dir = ''; edit('backup_dir'); }} disabled={form.backup_dir === ''}>Use default</button>
