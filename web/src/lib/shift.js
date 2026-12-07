@@ -2,7 +2,7 @@
 // Capture times are naive wall clocks ("2025-05-31T01:30:12"), so all the
 // arithmetic is on UTC fields, never through the browser's zone or its DST
 // (Go's shiftWall does the same). Rules mirror internal/staging/shift.go.
-import { splitName, folderName } from './naming.js';
+import { splitName, folderName, isMonthFolder } from './naming.js';
 
 export const MAX_SHIFT = 3155760000; // seconds: 100 years of 365.25 days
 export const MAX_SHIFT_FILES = 20000; // staging.MaxFiles
@@ -59,10 +59,11 @@ export function folderDateOf(capture, dayStartsAt) {
 }
 
 // wholeFolderName is the name a folder takes when all its files are shifted
-// and now cover `dates`: a dated name takes the earliest, title kept.
+// and now cover `dates`: a dated name takes the earliest, title kept; a
+// month folder keeps its name.
 export function wholeFolderName(name, dates) {
   const { date, title } = splitName(name);
-  if (!date || dates.length === 0) return name;
+  if (!date || dates.length === 0 || isMonthFolder(name)) return name;
   return folderName([...dates].sort()[0], title);
 }
 
@@ -101,7 +102,11 @@ export function previewShift(files, seconds, { dayStartsAt, folder, whole }) {
   if (dayStartsAt && timed.length) {
     const dates = timed.map((f) => folderDateOf(shiftWall(f.capture_time, seconds), dayStartsAt));
     if (whole) out.folderName = wholeFolderName(folder.name, [...new Set(dates)]);
-    else out.moved = dates.filter((d) => !folder.dates.includes(d)).length;
+    else {
+      // A month folder also keeps the files whose new date is in its month.
+      const month = isMonthFolder(folder.name) ? folder.name.slice(0, 7) : null;
+      out.moved = dates.filter((d) => !folder.dates.includes(d) && d.slice(0, 7) !== month).length;
+    }
   }
   return out;
 }

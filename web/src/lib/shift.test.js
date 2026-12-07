@@ -84,6 +84,24 @@ test('previewShift', () => {
   assert.equal(previewShift(files, 3600, { dayStartsAt: '', folder, whole: false }).moved, null);
 });
 
+// MYPR-491: a month folder keeps its name, and a partial shift keeps the
+// files that stay in its month (TestShiftPartialMonthFolder).
+test('previewShift of a month folder', () => {
+  const files = [
+    { name: '2024-05-03 10.00.00.JPG', capture_time: '2024-05-03T10:00:00' },
+    { name: '2024-05-30 10.00.00.JPG', capture_time: '2024-05-30T10:00:00' },
+  ];
+  const folder = { name: '2024-05-00', dates: ['2024-05-03', '2024-05-30'] };
+  assert.equal(wholeFolderName('2024-05-00', ['2024-06-02']), '2024-05-00');
+  assert.equal(wholeFolderName('2024-05-00 - Misc', ['2024-05-06']), '2024-05-06 - Misc');
+  const whole = previewShift(files, 3 * 86400, { dayStartsAt: '04:00', folder, whole: true });
+  assert.equal(whole.folderName, '2024-05-00');
+  const part = previewShift(files, 3 * 86400, { dayStartsAt: '04:00', folder, whole: false });
+  assert.equal(part.moved, 1); // 05-06 stays in May; 06-02 leaves
+  const titled = { name: '2024-05-00 - Misc', dates: folder.dates };
+  assert.equal(previewShift(files, 3 * 86400, { dayStartsAt: '04:00', folder: titled, whole: false }).moved, 2);
+});
+
 test('shiftGroups splits by folder and applies the server whole rule', () => {
   const folders = [{ id: 1, name: 'a', files: 2 }, { id: 2, name: 'b', files: 3 }, { id: 3, name: 'c', files: 1 }];
   const files = [{ sha256: 'x', folder_id: 2 }, { sha256: 'y', folder_id: 1 }, { sha256: 'z', folder_id: 1 }];

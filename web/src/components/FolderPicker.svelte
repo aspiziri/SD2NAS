@@ -1,7 +1,8 @@
 <script>
-  // A combobox over the archive's folders (WAI-ARIA combobox pattern): a text
-  // field whose list offers every folder whose name holds what's typed. Picking
-  // one fills the field; typing a name that isn't there is fine too. The list
+  // A combobox over the archive's folders, or staging's (where), in the WAI-ARIA
+  // combobox pattern: a text field whose list offers every folder whose name
+  // holds what's typed. Picking one fills the field; typing a name that isn't
+  // there is fine too, unless allowNew is false. The list
   // is a top-layer popover placed under (or above) the field, so the dialog's
   // scrolling box doesn't clip it.
   //
@@ -17,8 +18,16 @@
   // be listed (they stay null), shown in the chooser. onenter: Enter with no
   // row highlighted (the dialog's submit). input: the text field; on a phone
   // it is the chooser's, so focusing it while the chooser is shut does
-  // nothing and opening the dialog doesn't raise the keyboard.
-  let { id, value = $bindable(''), folders = null, error = '', onenter, input = $bindable(null) } = $props();
+  // nothing and opening the dialog doesn't raise the keyboard. where:
+  // 'archive' (Promote) or 'staging' (Move to…); allowNew: a typed name that
+  // isn't listed may be used (a new folder).
+  let { id, value = $bindable(''), folders = null, error = '', onenter, input = $bindable(null), where = 'archive', allowNew = true } = $props();
+
+  const WORDS = {
+    archive: { title: 'Archive folder', one: 'archive folder', list: "the archive's folders", many: 'archive folders', none: 'The archive has no folders yet.', creates: 'Promoting creates it.', first: 'Promoting creates the first one.' },
+    staging: { title: 'Staging folder', one: 'staging folder', list: 'the staging folders', many: 'staging folders', none: 'There are no other staging folders.', creates: 'Moving creates it.', first: 'Type a name to create one.' },
+  };
+  const w = $derived(WORDS[where]);
 
   const narrow = window.matchMedia('(max-width: 760px)');
   let phone = $state(narrow.matches);
@@ -99,7 +108,7 @@
   let sheet = $state(null);
   let choosing = $state(false);
   let prior = '';
-  const chooser = $derived(folders || error ? chooserRows(folders, value) : { create: null, rows: [], checked: false }); // unlisted: what's typed can still be used
+  const chooser = $derived(folders || error ? chooserRows(folders, value, allowNew) : { create: null, rows: [], checked: false }); // unlisted: what's typed can still be used
   const exactName = $derived(folders ? findFolder(folders, value)?.name : undefined);
 
   function choose() {
@@ -146,7 +155,7 @@
 <dialog class="chooser" bind:this={sheet} aria-labelledby="{id}-title" oncancel={(e) => { e.preventDefault(); close(prior); }}>
   <header>
     <button type="button" class="btn link" onclick={() => close(prior)}>Cancel</button>
-    <h2 id="{id}-title">Archive folder</h2>
+    <h2 id="{id}-title">{w.title}</h2>
   </header>
   <div class="search">
     <svg class="glass" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5L14 14" /></svg>
@@ -166,9 +175,9 @@
       </button>
     {/if}
     {#if folders === null && error}
-      <p class="hint warn">Couldn't list the archive's folders, so this can't show or check them: {error}</p>
+      <p class="hint warn">Couldn't list {w.list}, so this can't show or check them: {error}</p>
     {:else if folders === null}
-      <p class="hint">Loading the archive's folders…</p>
+      <p class="hint">Loading {w.list}…</p>
     {:else if chooser.rows.length}
       <h3>{value.trim() ? `Existing folders · ${chooser.rows.length}` : 'Existing folders, newest first'}</h3>
       {#each chooser.rows as f (f.name)}
@@ -179,9 +188,11 @@
         </button>
       {/each}
     {:else if value.trim()}
-      <p class="hint">No archive folder contains “{value.trim()}”.</p>
-    {:else}
+      <p class="hint">No {w.one} contains “{value.trim()}”.</p>
+    {:else if where === 'archive'}
       <p class="hint">The archive has no folders yet. Type a name to create the first one.</p>
+    {:else}
+      <p class="hint">{w.none}{allowNew ? ` ${w.first}` : ''}</p>
     {/if}
   </div>
 </dialog>
@@ -191,12 +202,12 @@
     aria-activedescendant={visible && st.active >= 0 ? `${id}-o${st.active}` : undefined} spellcheck="false" autocapitalize="off" autocomplete="off"
     oninput={() => (st = { open: true, forced: false, active: -1 })} onfocus={() => (st = { ...st, open: true })}
     onblur={() => (st = { open: false, forced: false, active: -1 })} {onkeydown} />
-  <button class="toggle" type="button" tabindex="-1" aria-label="Show archive folders" onpointerdown={(e) => e.preventDefault()} onclick={toggle}>
+  <button class="toggle" type="button" tabindex="-1" aria-label="Show {w.many}" onpointerdown={(e) => e.preventDefault()} onclick={toggle}>
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
   </button>
   <ul id={listId} class="list" role="listbox" popover="manual" bind:this={list} hidden={!visible}>
     {#if visible && !options.length}
-      <li class="opt empty">{folders.length ? `No archive folders contain “${value.trim()}”. Promoting creates it.` : 'The archive has no folders yet. Promoting creates the first one.'}</li>
+      <li class="opt empty">{folders.length ? `No ${w.many} contain “${value.trim()}”.${allowNew ? ` ${w.creates}` : ''}` : `${w.none}${allowNew ? ` ${w.first}` : ''}`}</li>
     {/if}
     {#each visible ? options : [] as f, i (f.name)}
       {@const [before, hit, after] = matchSplit(f.name, value)}

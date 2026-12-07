@@ -1,14 +1,19 @@
 <script>
-  // What acts on one folder itself: Rename, Promote → and ⋯ (Shift all
-  // times…, Discard folder, and Open folder when href is given). Used by a
-  // Photos view folder header and the Folder page's title row (MYPR-476).
-  // Plain .btn, not .primary: a page of folders would be a column of blue.
-  // On a phone only ⋯ shows, with Rename and Promote in it, so the name
-  // keeps the width. The page owns which menu is open (open, onmenu) and
-  // closes it on Escape or a click outside .more.
+  // What acts on one folder itself (MYPR-491): Rename, Move to…, Move to
+  // month, Promote →, Cull and Shift times…, plus Open folder when href is
+  // given. Used by a Timeline folder header and the Folder page's title row
+  // (MYPR-476). Rename and Promote → are buttons on a desktop, the rest sit in
+  // ⋯; on a phone only ⋯ shows, with everything in it, so the name keeps the
+  // width. Plain .btn, not .primary: a page of folders would be a column of
+  // blue. The page owns which menu is open (open, onmenu) and closes it on
+  // Escape or a click outside .more.
   import { MAX_SHIFT_FILES } from '../lib/shift.js';
+  import { folderDate, isMonthFolder } from '../lib/naming.js';
 
   let { folder: f, open = false, onmenu, onaction, href = '' } = $props();
+
+  // Move to month needs a date to file by, and a month folder is already one.
+  const monthOff = $derived(isMonthFolder(f.name) ? 'This is a month folder already.' : !folderDate(f) ? 'This folder has no date.' : '');
 
   function act(what) {
     onmenu(false);
@@ -23,10 +28,12 @@
   {#if open}
     <div class="menu" role="menu">
       <button class="narrow" role="menuitem" onclick={() => act('rename')}>Rename</button>
+      <button role="menuitem" onclick={() => act('move')}>Move to…</button>
+      <button role="menuitem" onclick={() => act('month')} disabled={!!monthOff} title={monthOff}>Move to month</button>
       <button class="narrow" role="menuitem" onclick={() => act('promote')}>Promote →</button>
+      <button role="menuitem" class="danger" onclick={() => act('discard')}>Cull folder</button>
       <button role="menuitem" onclick={() => act('shift')} disabled={f.files > MAX_SHIFT_FILES}
-        title={f.files > MAX_SHIFT_FILES ? "Folders over 20,000 files can't be shifted whole." : ''}>Shift all times…</button>
-      <button role="menuitem" class="danger" onclick={() => act('discard')}>Discard folder</button>
+        title={f.files > MAX_SHIFT_FILES ? "Folders over 20,000 files can't be shifted whole." : ''}>Shift times…</button>
       {#if href}<a role="menuitem" {href} onclick={() => onmenu(false)}>Open folder</a>{/if}
     </div>
   {/if}

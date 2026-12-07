@@ -16,6 +16,10 @@ export function splitName(name) {
   return m ? { date: m[1], title: m[2] ?? '' } : { date: '', title: name };
 }
 
+// A month folder is named exactly "YYYY-MM-00" (MYPR-491), as IsMonthFolder
+// in names.go; "2024-05-00 - Misc" is an ordinary folder.
+export const isMonthFolder = (name) => /^[0-9]{4}-[0-9]{2}-00$/.test(name);
+
 export function folderName(date, title) {
   if (!date) return title;
   if (!title) return date;
