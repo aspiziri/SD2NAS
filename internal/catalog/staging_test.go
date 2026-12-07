@@ -262,3 +262,28 @@ func TestStagingFolderWithDate(t *testing.T) {
 		t.Errorf("folders = %d, want 3 (the lookup must not create one)", len(all))
 	}
 }
+
+// MYPR-491 §5: a month folder ("YYYY-MM-00") never catches a day, so
+// imports and Shift's re-filing always go to a day folder.
+func TestDayLookupsSkipMonthFolders(t *testing.T) {
+	d := openTest(t)
+	ctx := t.Context()
+	month := insertFolder(t, d, "2024-05-00", `["2024-05-07"]`)
+	titled := insertFolder(t, d, "2024-05-00 - Misc", `["2024-05-08"]`)
+	if f, ok, err := d.StagingFolderWithDate(ctx, "2024-05-07"); err != nil || ok {
+		t.Errorf("with date: %+v, %v, %v; want none", f, ok, err)
+	}
+	if f, ok, err := d.StagingFolderWithDate(ctx, "2024-05-08"); err != nil || !ok || f.ID != titled {
+		t.Errorf("a titled month name is an ordinary folder: %+v, %v, %v; want id %d", f, ok, err, titled)
+	}
+	f, err := d.StagingFolderForDate(ctx, "2024-05-07", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.ID == month || f.Name != "2024-05-07" || !reflect.DeepEqual(f.Dates, []string{"2024-05-07"}) {
+		t.Errorf("import folder = %+v, want a new 2024-05-07", f)
+	}
+	if row, err := d.StagingFolderByID(ctx, month); err != nil || !reflect.DeepEqual(row.Dates, []string{"2024-05-07"}) {
+		t.Errorf("month folder = %+v, %v; want its dates unchanged", row, err)
+	}
+}

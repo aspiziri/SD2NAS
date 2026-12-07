@@ -644,3 +644,52 @@ func TestShiftStopsOnClose(t *testing.T) {
 		t.Errorf("after Close: err = %v, want ErrClosed", err)
 	}
 }
+
+// MYPR-491: a month folder keeps its name when all its files are shifted.
+func TestShiftWholeMonthFolderKeepsName(t *testing.T) {
+	e := newOpsEnv(t)
+	f := e.folder(t, "2024-05-00", "2024-05-03", "2024-05-08")
+	a := e.stage(t, f, "2024-05-03 10.00.00.JPG", "a", wall(t, "2024-05-03T10:00:00"))
+	b := e.stage(t, f, "2024-05-08 10.00.00.JPG", "b", wall(t, "2024-05-08T10:00:00"))
+	res := e.shift(t, 3600, a, b)
+	if res.Folder.Name != "2024-05-00" || res.WantedName != "" || res.Shifted != 2 || res.Moved != 0 {
+		t.Errorf("result = %+v", res)
+	}
+	e.wantFiles(t, "Staging/2024-05-00/2024-05-03 11.00.00.JPG", "Staging/2024-05-00/2024-05-08 11.00.00.JPG")
+	e.wantDates(t, f.ID, "2024-05-03", "2024-05-08")
+	e.lockFree(t, f.ID)
+}
+
+// A partial shift of a month folder keeps the files whose new date is in
+// its month, and re-files the others into a day folder as usual.
+func TestShiftPartialMonthFolder(t *testing.T) {
+	e := newOpsEnv(t)
+	f := e.folder(t, "2024-05-00", "2024-05-03", "2024-05-30")
+	stays := e.stage(t, f, "2024-05-03 10.00.00.JPG", "stays", wall(t, "2024-05-03T10:00:00"))
+	leaves := e.stage(t, f, "2024-05-30 10.00.00.JPG", "leaves", wall(t, "2024-05-30T10:00:00"))
+	e.stage(t, f, "2024-05-30 11.00.00.JPG", "other", wall(t, "2024-05-30T11:00:00"))
+	res := e.shift(t, 3*86400, stays, leaves)
+	if res.Shifted != 2 || res.Moved != 1 || res.Removed || res.Folder.Name != "2024-05-00" {
+		t.Errorf("result = %+v", res)
+	}
+	e.wantAsset(t, stays, "Staging/2024-05-00/2024-05-06 10.00.00.JPG", "2024-05-06T10:00:00")
+	e.wantAsset(t, leaves, "Staging/2024-06-02/2024-06-02 10.00.00.JPG", "2024-06-02T10:00:00")
+	e.wantDates(t, f.ID, "2024-05-03", "2024-05-06", "2024-05-30")
+}
+
+// Re-filing skips a month folder that covers the new date: the file goes
+// to a day folder, as an import would.
+func TestShiftRefileSkipsMonthFolder(t *testing.T) {
+	e := newOpsEnv(t)
+	month := e.folder(t, "2024-05-00", "2024-05-08")
+	f := e.folder(t, "2024-05-07", "2024-05-07")
+	e.stage(t, month, "m.JPG", "m", wall(t, "2024-05-08T09:00:00"))
+	a := e.stage(t, f, "2024-05-07 10.00.00.JPG", "a", wall(t, "2024-05-07T10:00:00"))
+	e.stage(t, f, "2024-05-07 11.00.00.JPG", "b", wall(t, "2024-05-07T11:00:00"))
+	res := e.shift(t, 86400, a)
+	if res.Moved != 1 {
+		t.Errorf("result = %+v", res)
+	}
+	e.wantAsset(t, a, "Staging/2024-05-08/2024-05-08 10.00.00.JPG", "2024-05-08T10:00:00")
+	e.wantDates(t, month.ID, "2024-05-08")
+}

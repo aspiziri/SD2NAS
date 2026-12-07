@@ -128,6 +128,16 @@ func folderDate(f catalog.StagingFolder) string {
 	return ""
 }
 
+var monthRE = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-00$`)
+
+// IsMonthFolder says whether name is a month folder, exactly "YYYY-MM-00"
+// (MYPR-491). "2024-05-00 - Misc" is an ordinary folder.
+func IsMonthFolder(name string) bool { return monthRE.MatchString(name) }
+
+// MonthFolder is the month folder date (YYYY-MM-DD) belongs to: "2024-05-07"
+// goes to "2024-05-00".
+func MonthFolder(date string) string { return date[:7] + "-00" }
+
 var tokenRE = regexp.MustCompile(`\{[^{}]*\}`)
 
 // ExpandPattern returns the folder below Archive/ that f is promoted to, as
