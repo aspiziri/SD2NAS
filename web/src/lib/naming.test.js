@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isMonthFolder, splitName, folderName, folderDate, earliestDate, nameProblem, checkFolderName, checkTarget, mergeName, promoteTarget, promoteStart, rememberPattern, rememberedPattern, hasToken, MAX_NAME_BYTES } from './naming.js';
+import { isMonthFolder, splitName, folderName, folderDate, earliestDate, nameProblem, checkFolderName, checkTarget, mergeName, promoteTarget, promoteStart, rememberedPattern, hasToken, MAX_NAME_BYTES } from './naming.js';
 
 test('splitName reads the archive convention as text', () => {
   assert.deepEqual(splitName('2025-05-30 - Trip'), { date: '2025-05-30', title: 'Trip' });
@@ -81,27 +81,21 @@ test('mergeName is what the Merge dialog suggests', () => {
   assert.equal(mergeName([f(1, 'Holiday', ['2026-11-20'])]), '2026-11-20 - Holiday');
 });
 
-// The promote dialog, as Staging runs it: open → promote → open again.
+// The promote dialog, as Staging runs it: open → promote → open again. A
+// promote leaves the saved default alone (only Settings writes it), so
+// whatever the dialog sent never reaches the next open.
 const openPromote = (chosen, saved) => promoteStart(chosen, saved);
-const promote = (saved, separate, pattern) => rememberPattern(separate, pattern) ?? saved;
 
-test('promote: each open starts from the folder being promoted, after promoting another into a named folder', () => {
+test('promote: each open starts from the folder being promoted, under the default pattern', () => {
   const park = { id: 1, name: '2026-11-02 - Park', dates: ['2026-11-02'] };
   const peps = { id: 2, name: '2026-11-03 - First PEPS with Nathan', dates: ['2026-11-03'] };
-  let saved = null; // nothing stored yet
-  assert.equal(openPromote([park], saved).target, '2026-11-02 - Park');
-  saved = promote(saved, false, openPromote([park], saved).pattern); // one folder, picked "2026-11-00" in the picker
-  assert.equal(openPromote([peps], saved).target, '2026-11-03 - First PEPS with Nathan');
-  // Several folders as separate folders, with a folder name typed as the pattern.
+  assert.equal(openPromote([park], null).target, '2026-11-02 - Park');
+  assert.equal(openPromote([peps], null).target, '2026-11-03 - First PEPS with Nathan');
+  // A default set in Settings still gives each folder its own target.
   const a = { id: 3, name: '2026-11-01', dates: ['2026-11-01'] };
   const b = { id: 4, name: '2026-11-04', dates: ['2026-11-04'] };
-  saved = promote(saved, true, '2026-11-00');
-  assert.equal(saved, null, 'a pattern without a token is not remembered');
-  assert.deepEqual(openPromote([peps], saved), { pattern: '{name}', target: '2026-11-03 - First PEPS with Nathan' });
-  // A real pattern is remembered and still gives each folder its own target.
-  saved = promote(saved, true, '{year}/{name}');
-  assert.deepEqual(openPromote([peps], saved), { pattern: '{year}/{name}', target: '2026/2026-11-03 - First PEPS with Nathan' });
-  assert.equal(openPromote([a, b], saved).target, '2026/2026-11-01'); // several: the name Merge would make
+  assert.deepEqual(openPromote([peps], '{year}/{name}'), { pattern: '{year}/{name}', target: '2026/2026-11-03 - First PEPS with Nathan' });
+  assert.equal(openPromote([a, b], '{year}/{name}').target, '2026/2026-11-01'); // several: the name Merge would make
 });
 
 test('promote: a folder name saved by an earlier version no longer prefills every promote', () => {
@@ -114,8 +108,6 @@ test('rememberedPattern and hasToken: only a pattern with a token is a pattern',
   for (const p of ['{name}', '{year}/{name}', 'Trips/{year}', '{month}']) assert.equal(rememberedPattern(p), p, p);
   for (const p of [null, '', '2026-11-00', 'Trips', '{day}', '{Name}']) assert.equal(rememberedPattern(p), '{name}', String(p));
   assert.equal(hasToken('2026-11-00'), false);
-  assert.equal(rememberPattern(false, '{year}/{name}'), null, 'one folder or one target: nothing to remember');
-  assert.equal(rememberPattern(true, '{year}/{name}'), '{year}/{name}');
 });
 
 test('isMonthFolder is the exact YYYY-MM-00 name', () => {

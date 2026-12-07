@@ -13,8 +13,8 @@
   import { live } from '../lib/live.svelte.js';
   import { formatBytes } from '../lib/format.js';
   import { loadPromoteQueue } from '../lib/views.js';
-  import { loadPref, savePref, PATTERN_KEY } from '../lib/prefs.js';
-  import { splitName, folderName, folderDate, earliestDate, checkFolderName, checkTarget, promoteTarget, promoteStart, rememberPattern, DEFAULT_PATTERN } from '../lib/naming.js';
+  import { loadPref, PATTERN_KEY } from '../lib/prefs.js';
+  import { splitName, folderName, folderDate, earliestDate, checkFolderName, checkTarget, promoteTarget, promoteStart, DEFAULT_PATTERN } from '../lib/naming.js';
   import { findFolder, archiveMatch, folderDepth } from '../lib/picker.js';
   import { describeError, plural, promoteToast, promoteStates } from '../lib/messages.js';
   import { toast } from '../lib/toast.svelte.js';
@@ -69,7 +69,8 @@
       nameRaw = editable(earliestDate(chosen), mergeSorted.map(titleOf).find(Boolean) ?? '');
     } else if (kind === 'promote') {
       promoteMode = 'separate';
-      // Each promote starts from the chosen folders, never the last target.
+      // Each promote starts from the chosen folders and Settings' default
+      // pattern, never the last promote's target or pattern.
       ({ pattern, target: targetRaw } = promoteStart(chosen, loadPref(PATTERN_KEY, null, null)));
       archive = {};
       archiveError = '';
@@ -229,11 +230,9 @@
     const p = pattern.trim() || DEFAULT_PATTERN;
     // A case-only match is the existing folder (SMB): send its real name.
     const body = picking ? { ids: chosen.map((f) => f.id), target: targetHit?.name ?? target.name } : { ids: chosen.map((f) => f.id), pattern: p };
-    const remember = rememberPattern(!picking, p); // now: once the promote is queued, the selection can change
     run(async () => {
       const before = live.promote; // the queue as it was, to tell whether anything is ahead
       const res = await api('/api/staging/promote', { method: 'POST', body });
-      if (remember) savePref(PATTERN_KEY, remember); // a failure only means the next promote starts from the default
       toast(promoteToast(res.job, before));
       // Show the queue now; promote.progress events take over.
       await loadPromoteQueue(live, () => api('/api/staging/promote'));

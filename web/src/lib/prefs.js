@@ -1,7 +1,11 @@
 // Per-device preferences in localStorage. Storage can be missing or throw
 // (private mode, blocked site data): reads fall back, writes report false.
 
-export const PATTERN_KEY = 'sd2nas.promotePattern';
+// The default promote pattern, written only by Settings. Promotes used to
+// save their pattern under sd2nas.promotePattern, so a one-off such as
+// "{name} - Halloween" opened every later promote; that key is no longer
+// read, which drops what was saved there (MYPR-492).
+export const PATTERN_KEY = 'sd2nas.defaultPattern';
 export const STAGING_VIEW_KEY = 'sd2nas.stagingView';
 export const FOLDER_VIEW_KEY = 'sd2nas.folderView';
 

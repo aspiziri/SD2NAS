@@ -99,22 +99,17 @@ export function hasToken(pattern) {
 }
 
 // promoteStart is how the promote dialog opens for the chosen folders,
-// given the saved pattern (null: none): the pattern for separate folders,
-// and the picker's archive folder, which is the remembered pattern applied
-// to the one folder, or for several to the name Merge would make (their
-// own name when the pattern doesn't fit them).
+// given the device's default pattern from Settings (null: none): the
+// pattern for separate folders, and the picker's archive folder, which is
+// that pattern applied to the one folder, or for several to the name Merge
+// would make (their own name when the pattern doesn't fit them). A promote
+// never changes the default: what is typed in the dialog, such as
+// "{name} - Halloween" for one batch, ends with it (MYPR-492).
 export function promoteStart(chosen, saved) {
   const pattern = rememberedPattern(saved);
   const one = chosen.length === 1 ? chosen[0] : { name: mergeName(chosen), dates: chosen.flatMap((f) => f.dates ?? []).sort() };
   const t = promoteTarget(one, pattern);
   return { pattern, target: t.error ? one.name : t.path };
-}
-
-// rememberPattern is what a finished promote saves as the device's pattern:
-// only a separate-folders promote's, and only a real pattern (hasToken),
-// else null (keep what's saved).
-export function rememberPattern(separate, pattern) {
-  return separate && hasToken(pattern) ? pattern : null;
 }
 
 export function promoteTarget(folder, pattern) {
