@@ -12,8 +12,10 @@
 
   let { folder: f, open = false, onmenu, onaction, href = '' } = $props();
 
-  // Move to month needs a date to file by, and a month folder is already one.
-  const monthOff = $derived(isMonthFolder(f.name) ? 'This is a month folder already.' : !folderDate(f) ? 'This folder has no date.' : '');
+  // Move to month needs a date to file by, and a month folder is already one;
+  // like Shift times…, it takes at most 20,000 files at once.
+  const monthOff = $derived(isMonthFolder(f.name) ? 'This is a month folder already.' : !folderDate(f) ? 'This folder has no date.'
+    : f.files > MAX_SHIFT_FILES ? "Folders over 20,000 files can't be moved to month at once." : '');
 
   function act(what) {
     onmenu(false);

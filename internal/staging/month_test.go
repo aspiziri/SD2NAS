@@ -254,3 +254,42 @@ func TestImportAfterMoveToMonthMakesDayFolder(t *testing.T) {
 	}
 	e.wantDates(t, month.ID, "2024-05-07")
 }
+
+// A month folder's "YYYY-MM-00" is never recorded as a day: not when a
+// rescan adopts one, and not when a file with no capture time leaves one.
+func TestMonthFolderNameIsNoDate(t *testing.T) {
+	e := newOpsEnv(t)
+	e.write(t, "Staging/2024-05-00/IMG_1.JPG", jpeg(t, "2024:05:02 10:00:00"))
+	if r := e.reconcile(t); r.AdoptedFolders != 1 || r.AddedFiles != 1 {
+		t.Fatalf("rescan = %+v", r)
+	}
+	month := e.folderNamed(t, "2024-05-00")
+	e.wantDates(t, month.ID, "2024-05-02")
+
+	scan := e.stage(t, month, "scan.JPG", "scan", time.Time{})
+	day := e.folder(t, "2024-05-09", "2024-05-09")
+	if _, err := e.svc.Move(t.Context(), MoveRequest{SHAs: []string{scan}, ToID: day.ID}); err != nil {
+		t.Fatal(err)
+	}
+	e.wantDates(t, day.ID, "2024-05-09")
+
+	// Move to month: back in May it is in place; from a titled
+	// "2024-05-00 - Misc" it goes to May and adds no day.
+	kept := e.stage(t, month, "kept.JPG", "kept", time.Time{})
+	misc := e.folder(t, "2024-05-00 - Misc")
+	old := e.stage(t, misc, "old.JPG", "old", time.Time{})
+	plan, err := e.svc.PreviewMonth(t.Context(), MonthRequest{SHAs: []string{kept, old}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Moving != 1 || plan.InPlace != 1 || plan.Skipped != 0 {
+		t.Errorf("plan = %+v", plan)
+	}
+	res := e.toMonth(t, MonthRequest{SHAs: []string{kept, old}})
+	if res.Moved != 1 || !slices.Equal(res.Removed, []int64{misc.ID}) {
+		t.Fatalf("result = %+v", res)
+	}
+	e.wantAsset(t, old, "Staging/2024-05-00/old.JPG", "")
+	e.wantAsset(t, kept, "Staging/2024-05-00/kept.JPG", "")
+	e.wantDates(t, month.ID, "2024-05-02")
+}

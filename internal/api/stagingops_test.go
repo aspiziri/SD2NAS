@@ -386,7 +386,6 @@ func TestStagingMoveAndCullAPI(t *testing.T) {
 	wantCode(t, send(t, f.s, http.MethodPost, "/api/staging/cull", huge), http.StatusBadRequest, "")
 }
 
-// Every handler-level 400 is a plain sentence: capitalised, ending with a full stop.
 func TestStagingMoveToMonthAPI(t *testing.T) {
 	f := newFullServer(t)
 	a := ingested(t, f)
@@ -446,6 +445,7 @@ func TestStagingMoveToMonthAPI(t *testing.T) {
 	wantCode(t, send(t, f.s, http.MethodPost, "/api/staging/move-to-month", `{"folderIds":[999]}`), http.StatusNotFound, "")
 }
 
+// Every handler-level 400 is a plain sentence: capitalised, ending with a full stop.
 func TestStagingBadRequestSentences(t *testing.T) {
 	f := newFullServer(t)
 	for _, c := range []struct{ method, url, body, want string }{

@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/aspiziri/SD2NAS/internal/catalog"
@@ -55,7 +56,7 @@ type MonthResult struct {
 // monthMove is a file Move to month moves.
 type monthMove struct {
 	located
-	date  string // the folder date it adds to its month folder (moveDate)
+	date  string // the folder date it adds to its month folder (moveDate); "" adds none
 	month string // its month folder's name
 }
 
@@ -126,11 +127,16 @@ func (s *Service) planMonths(ctx context.Context, files []located, cutoff time.D
 	p := monthPlan{existing: map[string]int64{}}
 	for _, f := range files {
 		date := moveDate(f.asset, f.folder, cutoff)
-		if date == "" {
+		var month string
+		switch d := folderDate(f.folder); {
+		case date != "":
+			month = MonthFolder(date)
+		case strings.HasSuffix(d, "-00"):
+			month = MonthFolder(d) // no capture time, in "2024-05-00 - Misc": May, but no day to add
+		default:
 			p.skipped++
 			continue
 		}
-		month := MonthFolder(date)
 		if f.folder.Name == month {
 			p.inPlace++
 			continue
@@ -301,7 +307,9 @@ func (s *Service) MoveToMonth(ctx context.Context, req MonthRequest) (MonthResul
 			break
 		}
 		res.Moved++
-		added[target.ID] = append(added[target.ID], m.date)
+		if m.date != "" {
+			added[target.ID] = append(added[target.ID], m.date)
+		}
 		if err != nil {
 			moveErr = fmt.Errorf("moved %d of %d files: %w", res.Moved, len(p.moves), err)
 			break

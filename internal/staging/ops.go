@@ -617,12 +617,17 @@ func (s *Service) dropIfEmpty(ctx context.Context, row catalog.StagingFolder, to
 }
 
 // moveDate is the folder date a moved file adds to its destination: its
-// capture date with today's day cutoff, else its source folder's date.
+// capture date with today's day cutoff, else its source folder's date. A
+// month folder's "YYYY-MM-00" is no day, so a file with no capture time
+// from one adds none ("").
 func moveDate(a catalog.Asset, src catalog.StagingFolder, cutoff time.Duration) string {
 	if !a.CaptureTime.IsZero() {
 		return media.FolderDate(a.CaptureTime, cutoff)
 	}
-	return folderDate(src)
+	if d := folderDate(src); !strings.HasSuffix(d, "-00") {
+		return d
+	}
+	return ""
 }
 
 // Move moves staged files into an existing folder or a new one (§8 "Move
