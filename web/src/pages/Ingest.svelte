@@ -111,7 +111,7 @@
                 <td class="num" style="color:var(--ok)">{formatCount(i.counts.new)}</td>
                 <td class="num">{formatCount(i.counts.in_archive + i.counts.in_staging)}</td>
                 <td class="num">{formatCount(i.counts.seen_before)}</td>
-                <td><span class="pill {statusClass(i)}" title={i.message}>{statusLabel(i.status)}</span>{#if i.forgotten_at}<span class="pill" title="Forgotten {formatWhen(i.forgotten_at)}">Forgotten</span>{/if}</td>
+                <td><span class="pill {statusClass(i)}" title={i.message}>{statusLabel(i.status)}</span>{#if i.forgotten_at}{' '}<span class="pill" title="Forgotten {formatWhen(i.forgotten_at)}">Forgotten</span>{/if}</td>
               </tr>
             {/each}
           </tbody>
