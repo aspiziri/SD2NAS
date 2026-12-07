@@ -15,7 +15,9 @@ function svelteFiles(dir) {
 // trimmed lists the text Svelte 5 would drop spaces from: a space at the very
 // start or end of any fragment (an element's content, an {#if} or {#each} body,
 // a component's children) is removed, so `Archive<span> index</span>` renders
-// "Archiveindex". Line breaks are layout, so only same-line spaces count.
+// "Archiveindex". That holds when the space is a text node of its own, too:
+// `{name}<span> {size}</span>` renders "name409 GB". Line breaks are layout,
+// so only same-line spaces count.
 function trimmed(file) {
   const found = [];
   const walk = (node, where) => {
@@ -31,8 +33,8 @@ function trimmed(file) {
     }
     if (node.type === 'Fragment') {
       const first = node.nodes[0], last = node.nodes[node.nodes.length - 1];
-      if (first?.type === 'Text' && /^[ \t]+\S/.test(first.data)) found.push(`${where} starts ${JSON.stringify(first.data)}`);
-      if (last?.type === 'Text' && /\S[ \t]+$/.test(last.data)) found.push(`${where} ends ${JSON.stringify(last.data)}`);
+      if (first?.type === 'Text' && /^[ \t]+(\S|$)/.test(first.data)) found.push(`${where} starts ${JSON.stringify(first.data)}`);
+      if (last?.type === 'Text' && /(^|\S)[ \t]+$/.test(last.data)) found.push(`${where} ends ${JSON.stringify(last.data)}`);
     }
     for (const [k, v] of Object.entries(node)) if (k !== 'metadata') walk(v, where);
   };
