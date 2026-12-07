@@ -2,10 +2,13 @@ name: Release image
 
 # main → ghcr.io/aspiziri/sd2nas:edge
 # tag vX.Y.Z → :X.Y.Z, :X.Y and :latest
+# Run workflow on main or a tag tags the image the same way; on another
+# branch there is no tag to push, so it fails before publishing.
 on:
   push:
     branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
