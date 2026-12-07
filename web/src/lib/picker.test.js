@@ -69,6 +69,11 @@ test('chooserRows lists matches newest first and offers what is typed as a new f
   assert.deepEqual(chooserRows(ARCHIVE, '  '), { create: null, rows: [...ARCHIVE].reverse(), checked: true });
 });
 
+test('chooserRows offers no new folder when allowNew is false (Move to… a staging folder)', () => {
+  assert.deepEqual(chooserRows(ARCHIVE, 'zzz', false), { create: null, rows: [], checked: true });
+  assert.deepEqual(chooserRows(null, 'zzz', false), { create: null, rows: [], checked: false });
+});
+
 test('chooserRows puts folders whose name starts with a date first, by that date, then the others in name order', () => {
   const archive = [ // the server's order: by name
     { name: '2019-07-04 Fireworks', files: 1 },

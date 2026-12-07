@@ -1,23 +1,28 @@
 <script>
-  // What a file selection can do: Move to…, Shift times… and Cull, with their
-  // dialogs. Used by the Folder page (one folder) and Staging's Photos view
-  // (files from many). The page calls move(files), shift(files) or cull(files)
-  // through bind:this; files carry folder_id, and folders are the summaries
-  // they come from. Move and Cull are one request; Shift is one per folder
-  // (the server shifts one folder at a time) and stops at the first failure.
-  // ondone(removed) follows a success (removed: the ids of folders left empty
-  // and removed); onfailed(shifted) follows a failure, after which the page
-  // reloads. shifted holds the hashes of files a Shift that stopped partway
+  // What a file selection can do: Move to…, Move to month, Shift times… and
+  // Cull, with their dialogs. Used by the Folder page (one folder) and
+  // Staging's Timeline view (files from many). The page calls move(files),
+  // month(files), shift(files) or cull(files) through bind:this; files carry
+  // folder_id, and folders are the summaries they come from. Move, Move to
+  // month and Cull are one request; Shift is one per folder (the server
+  // shifts one folder at a time) and stops at the first failure.
+  // ondone(removed, dests) follows a success (removed: the ids of folders left
+  // empty and removed; dests: the ids of the folders the files went to, for
+  // Move and Move to month); onfailed(shifted) follows a failure, after which
+  // the page reloads. shifted holds the hashes of files a Shift that stopped partway
   // already shifted: the page must unselect them, or a retry of the same
   // selection shifts them a second time (a shift keeps each file's hash).
   import { tick } from 'svelte';
   import { api } from '../lib/api.js';
   import { formatCapture } from '../lib/format.js';
   import { folderName, earliestDate, checkFolderName } from '../lib/naming.js';
+  import { findFolder } from '../lib/picker.js';
   import { describeError, plural, shiftSummary } from '../lib/messages.js';
   import { parseAmount, secondsBetween, shiftGroups, shiftOrder, previewShiftGroups, MAX_SHIFT } from '../lib/shift.js';
   import { toast } from '../lib/toast.svelte.js';
   import Dialog from './Dialog.svelte';
+  import FolderPicker from './FolderPicker.svelte';
+  import MoveToMonth from './MoveToMonth.svelte';
 
   let { folders, ondone, onfailed } = $props();
 
@@ -26,7 +31,9 @@
   let dialogError = $state('');
   let picked = $state([]); // the files the open dialog acts on
 
-  export const isOpen = () => dialog !== '';
+  let monthDialog = $state(null); // MoveToMonth
+
+  export const isOpen = () => dialog !== '' || !!monthDialog?.isOpen();
 
   // The folders the picked files come from, in the order of folders.
   const sources = $derived.by(() => {
@@ -35,37 +42,29 @@
   });
   const pickedInArchive = $derived(picked.filter((x) => x.in_archive).length);
 
-  // Move
-  let others = $state(null); // where the files can go: the other staging folders
-  let dest = $state('new'); // 'new' or a folder id as a string
-  let nameRaw = $state(''); // the new folder's whole name, as typed
-  let nameInput = $state(null);
+  // Move: to a staging folder picked from the list, or to a new folder by
+  // the name typed (MYPR-491: the Promote dialog's picker over staging).
+  let others = $state(null); // where the files can go: the other staging folders; null while loading
+  let othersError = $state('');
+  let destRaw = $state(''); // the destination as typed
+  let destInput = $state(null);
   const prefix = $derived(earliestDate(sources));
-  const nameCheck = $derived(checkFolderName(nameRaw));
-  // The prefill alone ("date - ") would make a date-only folder by accident,
-  // so Move waits for an edit. A new folder can't take a source folder's
-  // name either (the server would say it's taken).
-  const untouched = $derived(nameRaw.trim() === (prefix ? `${prefix} -` : ''));
-  const moveReady = $derived(
-    dest === 'new' ? !untouched && !!nameCheck.name && !nameCheck.error && !sources.some((f) => f.name === nameCheck.name) : dest !== '',
-  );
-
-  // The new folder's name starts as "date - " with the caret at the end.
-  async function focusName() {
-    await tick();
-    if (dialog !== 'move' || dest !== 'new' || !nameInput) return;
-    nameInput.focus();
-    nameInput.setSelectionRange(nameRaw.length, nameRaw.length);
-  }
+  const destHit = $derived(others && destRaw.trim() ? findFolder(others, destRaw) : null);
+  const nameCheck = $derived(checkFolderName(destRaw));
+  // A new folder can't take a source folder's name (the server would say
+  // it's taken); files from one folder can't go back into it either. Until
+  // the list loads, a typed name can't be told from an existing folder's.
+  const inSource = $derived(!destHit && !!nameCheck.name && sources.some((f) => f.name.toLowerCase() === nameCheck.name.toLowerCase()));
+  const moveReady = $derived(!!destHit || ((others !== null || !!othersError) && !!nameCheck.name && !nameCheck.error && !inSource));
 
   export async function move(files) {
     picked = files;
     dialogError = '';
-    nameRaw = prefix ? `${prefix} - ` : '';
-    dest = 'new';
+    destRaw = '';
     others = null;
+    othersError = '';
     dialog = 'move';
-    focusName();
+    tick().then(() => dialog === 'move' && destInput?.focus());
     // Files from one folder can't go to that folder; files from several can
     // go to any of them (the ones already there stay).
     const only = sources.length === 1 ? sources[0].id : 0;
@@ -73,20 +72,25 @@
       const res = await api('/api/staging');
       others = res.folders.filter((f) => f.id !== only);
     } catch (err) {
-      others = [];
-      dialogError = `Couldn't list the other folders: ${describeError(err)}`;
+      othersError = describeError(err);
     }
   }
 
+  // Move to month: MoveToMonth asks the server and confirms.
+  export function month(files) {
+    monthDialog.open({ fileShas: files.map((x) => x.sha256) });
+  }
+
   async function doMove() {
-    const body = dest === 'new' ? { fileShas: picked.map((x) => x.sha256), newName: nameCheck.name } : { fileShas: picked.map((x) => x.sha256), toId: Number(dest) };
+    const shas = picked.map((x) => x.sha256);
+    const body = destHit ? { fileShas: shas, toId: destHit.id } : { fileShas: shas, newName: nameCheck.name };
     busy = true;
     dialogError = '';
     try {
       const res = await api('/api/staging/move', { method: 'POST', body });
       toast(`Moved ${plural(res.moved, 'file', 'files')} to “${res.folder.name}”`);
       dialog = '';
-      ondone(res.removed);
+      ondone(res.removed, [res.folder.id]);
     } catch (err) {
       dialogError = describeError(err);
       onfailed([]);
@@ -109,7 +113,7 @@
       const res = await api('/api/staging/cull', { method: 'POST', body: { fileShas: picked.map((x) => x.sha256) } });
       toast(`Culled ${plural(res.culled, 'file', 'files')}`);
       dialog = '';
-      ondone(res.removed);
+      ondone(res.removed, []);
     } catch (err) {
       dialogError = describeError(err);
       onfailed([]);
@@ -200,7 +204,7 @@
       }
       toast(shiftSummary(done));
       dialog = '';
-      ondone(done.filter((r) => r.removed).map((r) => r.id));
+      ondone(done.filter((r) => r.removed).map((r) => r.id), []);
     } catch (err) {
       if (done.length === 0 && err.status >= 400 && err.status < 500) dialogError = describeError(err);
       else {
@@ -216,29 +220,27 @@
 </script>
 
 <Dialog open={dialog === 'move'} title="Move {plural(picked.length, 'file', 'files')}" onclose={() => !busy && (dialog = '')} {busy}>
-  <div class="dests" role="radiogroup" aria-label="Destination">
-    <label class="dest"><input type="radio" bind:group={dest} value="new" /> <span>New folder…</span></label>
-    {#if dest === 'new'}
-      <div class="newfolder">
-        <input type="text" bind:this={nameInput} bind:value={nameRaw} placeholder={folderName(prefix, 'Picks')} aria-label="New folder name"
-          onkeydown={(e) => e.key === 'Enter' && !busy && moveReady && doMove()} />
-        {#if nameCheck.error}<div class="field-error">{nameCheck.error}</div>{/if}
-        {#if !untouched && nameCheck.name && nameCheck.name !== nameRaw.trim()}<p class="small" style="margin:6px 0 0">New folder: <span class="mono">{nameCheck.name}</span></p>{/if}
-      </div>
-    {/if}
-    {#if others === null}
-      <p class="muted small">Loading folders…</p>
+  <label class="f" for="move-dest">Move to</label>
+  <FolderPicker id="move-dest" where="staging" bind:value={destRaw} bind:input={destInput} folders={others} error={othersError}
+    onenter={() => !busy && moveReady && doMove()} />
+  <div class="status" aria-live="polite">
+    {#if !destRaw.trim()}
+      <span>Pick a folder, or type a new folder's name such as <span class="mono">{folderName(prefix, 'Picks')}</span>.</span>
+    {:else if destHit}
+      <span class="pill acc">Existing folder</span><span>{plural(destHit.files, 'file', 'files')} there.</span>
+    {:else if nameCheck.error}
+      <span class="field-error">{nameCheck.error}</span>
+    {:else if inSource}
+      <span class="field-error">{sources.length === 1 ? 'The files are already in that folder.' : 'That is one of the folders the files come from; pick it from the list.'}</span>
     {:else}
-      {#each others as o (o.id)}
-        <label class="dest"><input type="radio" bind:group={dest} value={String(o.id)} /> <span>{o.name} <span class="muted small">({plural(o.files, 'file', 'files')})</span></span></label>
-      {/each}
+      <span class="pill">New folder</span><span class="mono">{nameCheck.name}</span>
     {/if}
   </div>
   <p class="muted small">Files keep their names and their <span class="mono">Capture/</span> or <span class="mono">Videos/</span> subfolder; a clash gets a -1 suffix.</p>
   {#if dialogError}<div class="note bad" role="alert">{dialogError}</div>{/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (dialog = '')} disabled={busy}>Cancel</button>
-    <button class="btn primary" onclick={doMove} disabled={busy || !moveReady}>{busy ? 'Moving…' : 'Move'}</button>
+    <button class="btn primary" onclick={doMove} disabled={busy || !moveReady}>{busy ? 'Moving…' : destHit || !nameCheck.name ? 'Move' : 'Move to new folder'}</button>
   {/snippet}
 </Dialog>
 
@@ -314,7 +316,12 @@
   {/snippet}
 </Dialog>
 
+<MoveToMonth bind:this={monthDialog} ondone={(res) => ondone(res.removed, res.folders.map((f) => f.id))} onfailed={() => onfailed([])} />
+
 <style>
+  .status { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--muted); min-height: 18px; }
+  .status .pill { flex: none; }
+  .status .field-error { margin: 0; }
   .amount { display: grid; grid-template-columns: auto repeat(4, minmax(0, 1fr)); gap: 8px; align-items: end; margin: 0 0 8px 28px; }
   .amount.target { display: block; }
   .amount.target > p { margin-bottom: 8px; }
@@ -327,7 +334,6 @@
   .preview div { overflow-wrap: anywhere; }
   .dests { display: grid; gap: 2px; max-height: 50dvh; overflow: auto; margin: 0 -4px; padding: 0 4px; }
   .dest { display: flex; gap: 10px; align-items: center; min-height: var(--hit); cursor: pointer; overflow-wrap: anywhere; }
-  .newfolder { margin: 0 0 8px 28px; }
   @media (max-width: 760px) {
     .amount { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-left: 0; }
     .sign { grid-column: 1 / -1; }

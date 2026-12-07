@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { splitName, folderName, folderDate, earliestDate, nameProblem, checkFolderName, checkTarget, mergeName, promoteTarget, promoteStart, rememberPattern, rememberedPattern, hasToken, MAX_NAME_BYTES } from './naming.js';
+import { isMonthFolder, splitName, folderName, folderDate, earliestDate, nameProblem, checkFolderName, checkTarget, mergeName, promoteTarget, promoteStart, rememberPattern, rememberedPattern, hasToken, MAX_NAME_BYTES } from './naming.js';
 
 test('splitName reads the archive convention as text', () => {
   assert.deepEqual(splitName('2025-05-30 - Trip'), { date: '2025-05-30', title: 'Trip' });
@@ -116,4 +116,9 @@ test('rememberedPattern and hasToken: only a pattern with a token is a pattern',
   assert.equal(hasToken('2026-11-00'), false);
   assert.equal(rememberPattern(false, '{year}/{name}'), null, 'one folder or one target: nothing to remember');
   assert.equal(rememberPattern(true, '{year}/{name}'), '{year}/{name}');
+});
+
+test('isMonthFolder is the exact YYYY-MM-00 name', () => {
+  assert.equal(isMonthFolder('2024-05-00'), true);
+  for (const n of ['2024-05-07', '2024-05-00 - Misc', '2024-5-00', 'Misc', '']) assert.equal(isMonthFolder(n), false, n);
 });

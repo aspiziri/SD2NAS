@@ -57,14 +57,14 @@ export function pickerOptions(folders, typed, forced) {
 
 // chooserRows is what the phone's full-screen folder chooser lists:
 // `create`, the typed name to offer as a new folder (null when nothing is
-// typed or a folder already has that name), and `rows`, the matching
-// folders newest first (newestFirst). folders null means they couldn't be
-// listed: no rows, and `checked` false, since nothing says whether `create`
-// exists.
-export function chooserRows(folders, typed) {
+// typed, a folder already has that name, or allowNew is false), and `rows`,
+// the matching folders newest first (newestFirst). folders null means they
+// couldn't be listed: no rows, and `checked` false, since nothing says
+// whether `create` exists.
+export function chooserRows(folders, typed, allowNew = true) {
   const name = typed.trim();
   return {
-    create: name && !(folders && findFolder(folders, name)) ? name : null,
+    create: allowNew && name && !(folders && findFolder(folders, name)) ? name : null,
     rows: folders ? newestFirst(matchFolders(folders, typed)) : [],
     checked: !!folders,
   };

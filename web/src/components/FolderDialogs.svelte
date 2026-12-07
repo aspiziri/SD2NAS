@@ -1,11 +1,13 @@
 <script>
-  // What acts on whole staging folders, with its dialogs: Rename, Merge,
-  // Discard and Promote. Used by Staging (the selected folders, or one
-  // Photos view folder header) and the Folder page (the folder shown,
-  // MYPR-476). The page calls open(kind, folderIds) through bind:this;
-  // folders are the summaries those ids are found in, so the dialogs follow
-  // a reload. ondone(kind, res) follows a success (discard: { removed: ids }),
-  // onchanged() every attempt, after which the page reloads.
+  // What acts on whole staging folders, with its dialogs: Rename, Merge, Move
+  // to… (one folder into another), Move to month, Cull (kind 'discard') and
+  // Promote. Used by Staging (the selected folders, or one Timeline folder
+  // header) and the Folder page (the folder shown, MYPR-476). The page calls
+  // open(kind, folderIds) through bind:this; folders are the summaries those
+  // ids are found in, so the dialogs follow a reload. ondone(kind, res)
+  // follows a success (discard: { removed: ids }; move: merge's { folder };
+  // month: move-to-month's answer), onchanged() every attempt, after which
+  // the page reloads.
   import { untrack, tick } from 'svelte';
   import { api } from '../lib/api.js';
   import { live } from '../lib/live.svelte.js';
@@ -14,17 +16,18 @@
   import { loadPref, savePref, PATTERN_KEY } from '../lib/prefs.js';
   import { splitName, folderName, folderDate, earliestDate, checkFolderName, checkTarget, promoteTarget, promoteStart, rememberPattern, DEFAULT_PATTERN } from '../lib/naming.js';
   import { findFolder, archiveMatch, folderDepth } from '../lib/picker.js';
-  import { describeError, plural, promoteToast } from '../lib/messages.js';
+  import { describeError, plural, promoteToast, promoteStates } from '../lib/messages.js';
   import { toast } from '../lib/toast.svelte.js';
   import Dialog from './Dialog.svelte';
   import ViewSwitch from './ViewSwitch.svelte';
   import FolderPicker from './FolderPicker.svelte';
+  import MoveToMonth from './MoveToMonth.svelte';
 
   const PROMOTE_MODES = [{ value: 'separate', label: 'Separate folders' }, { value: 'one', label: 'One folder' }];
 
   let { folders, ondone, onchanged } = $props();
 
-  let dialog = $state(''); // '' | 'rename' | 'merge' | 'discard' | 'promote'
+  let dialog = $state(''); // '' | 'rename' | 'merge' | 'move' | 'discard' | 'promote' (Move to month: MoveToMonth)
   let ids = $state([]); // the folders the open dialog acts on
   let busy = $state(false);
   let dialogError = $state('');
@@ -38,8 +41,13 @@
   let archive = $state({}); // depth → GET /api/archive/folders' list, loaded once per promote dialog
   let archiveError = $state('');
   let archiveLoading = new Set();
+  let moveRaw = $state(''); // Move to…'s destination, as typed
+  let moveInput = $state(null);
+  let moveFolders = $state(null); // the staging folders it can go to, loaded once per dialog
+  let moveError = $state('');
+  let month = $state(null); // MoveToMonth
 
-  export const isOpen = () => dialog !== '';
+  export const isOpen = () => dialog !== '' || !!month?.isOpen();
   const queue = $derived(live.promote);
   const chosen = $derived(folders.filter((f) => ids.includes(f.id)));
 
@@ -47,6 +55,10 @@
   export function open(kind, folderIds) {
     ids = folderIds;
     dialogError = '';
+    if (kind === 'month') {
+      month.open({ folderIds });
+      return;
+    }
     // Rename and merge edit one whole name: the date, then the title (or an
     // empty title after " - "), with the caret at the end to type it.
     const titleOf = (f) => (splitName(f.name).date ? splitName(f.name).title : f.name);
@@ -62,12 +74,15 @@
       archive = {};
       archiveError = '';
       archiveLoading = new Set();
+    } else if (kind === 'move') {
+      moveRaw = '';
+      loadMoveFolders(chosen[0]);
     }
     dialog = kind;
-    if (kind === 'rename' || kind === 'merge' || (kind === 'promote' && chosen.length === 1)) {
+    if (kind === 'rename' || kind === 'merge' || kind === 'move' || (kind === 'promote' && chosen.length === 1)) {
       tick().then(() => {
-        const el = kind === 'rename' ? renameInput : kind === 'merge' ? mergeInput : targetInput;
-        const text = kind === 'promote' ? targetRaw : nameRaw;
+        const el = { rename: renameInput, merge: mergeInput, move: moveInput, promote: targetInput }[kind];
+        const text = kind === 'promote' ? targetRaw : kind === 'move' ? moveRaw : nameRaw;
         if (dialog !== kind || !el) return;
         el.focus();
         el.setSelectionRange(text.length, text.length);
@@ -122,7 +137,33 @@
     });
   }
 
-  // Discard (one request per folder; stops at the first failure)
+  // Move to…: one folder into another staging folder, which keeps its name
+  // and row: a merge under the destination's own name (mergeTarget). Only
+  // existing folders, and not one a promote holds (the server would say busy).
+  const moving = $derived(chosen.length === 1 ? chosen[0] : null);
+  const moveHit = $derived(moveFolders && moveRaw.trim() ? findFolder(moveFolders, moveRaw) : null);
+  async function loadMoveFolders(src) {
+    moveFolders = null;
+    moveError = '';
+    try {
+      const res = await api('/api/staging');
+      const held = promoteStates(live.promote);
+      moveFolders = res.folders.filter((f) => f.id !== src.id && !held.has(f.id));
+    } catch (err) {
+      moveError = describeError(err);
+    }
+  }
+  function doMove() {
+    const f = moving;
+    const to = moveHit;
+    run(async () => {
+      const res = await api('/api/staging/merge', { method: 'POST', body: { ids: [f.id, to.id], name: to.name } });
+      toast(`Moved “${f.name}” into “${res.folder.name}”`);
+      return res;
+    });
+  }
+
+  // Cull (kind 'discard'; one request per folder; stops at the first failure)
   function doDiscard() {
     const list = [...chosen];
     run(async () => {
@@ -137,8 +178,8 @@
           else kept.push(`“${f.name}” (${res.kept.join(', ')})`);
         }
       } finally {
-        if (removed.length || files) toast(`Discarded ${plural(removed.length, 'folder', 'folders')} (${plural(files, 'file', 'files')})`);
-        if (kept.length) toast(`Kept ${kept.join('; ')}: SD2NAS doesn't track those files. Rescan, then discard again.`, 'warn', 9000);
+        if (removed.length || files) toast(`Culled ${plural(removed.length, 'folder', 'folders')} (${plural(files, 'file', 'files')})`);
+        if (kept.length) toast(`Kept ${kept.join('; ')}: SD2NAS doesn't track those files. Rescan, then cull again.`, 'warn', 9000);
       }
       return { removed };
     });
@@ -235,13 +276,37 @@
   {/snippet}
 </Dialog>
 
-<Dialog open={dialog === 'discard'} title="Discard {plural(chosen.length, 'folder', 'folders')}?" onclose={closeDialog} {busy} danger>
+<Dialog open={dialog === 'move'} title="Move folder" onclose={closeDialog} {busy}>
+  {#if moving}
+    <label class="f" for="move-target">Move “{moving.name}” into</label>
+    <FolderPicker id="move-target" where="staging" allowNew={false} bind:value={moveRaw} bind:input={moveInput} folders={moveFolders} error={moveError}
+      onenter={() => !busy && moveHit && doMove()} />
+    <div class="status" aria-live="polite">
+      {#if !moveRaw.trim()}
+        <span>Pick a staging folder.</span>
+      {:else if moveHit}
+        <span class="pill acc">Existing folder</span><span>{plural(moveHit.files, 'file', 'files')} there; it keeps its name.</span>
+      {:else if moveFolders}
+        <span class="field-error">No staging folder is named “{moveRaw.trim()}”.</span>
+      {/if}
+    </div>
+    {#if moveError}<div class="note warn">Couldn't list the staging folders: {moveError}</div>{/if}
+    <div class="note">{plural(moving.files, 'file moves', 'files move')} into {moveHit ? `“${moveHit.name}”` : 'that folder'} and “{moving.name}” is removed. Files keep their <span class="mono">Capture/</span> or <span class="mono">Videos/</span> subfolder; if two names clash, the second gets a -1 suffix.</div>
+  {/if}
+  {#if dialogError}<div class="note bad" role="alert">{dialogError}</div>{/if}
+  {#snippet actions()}
+    <button class="btn" onclick={closeDialog} disabled={busy}>Cancel</button>
+    <button class="btn primary" onclick={doMove} disabled={busy || !moveHit}>{busy ? 'Moving…' : 'Move'}</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={dialog === 'discard'} title={chosen.length === 1 ? 'Cull folder?' : `Cull ${chosen.length} folders?`} onclose={closeDialog} {busy} danger>
   <p class="muted">{plural(mergeFiles, 'file is', 'files are')} deleted from staging: {chosen.map((f) => f.name).join(', ')}.</p>
   <div class="note warn">These files stay in the ingest history and won't be re-imported from the card. To get them back, use “Re-import anyway” on that import's page.</div>
   {#if dialogError}<div class="note bad" role="alert">{dialogError}</div>{/if}
   {#snippet actions()}
     <button class="btn" onclick={closeDialog} disabled={busy}>Cancel</button>
-    <button class="btn bad" onclick={doDiscard} disabled={busy}>{busy ? 'Discarding…' : `Discard ${plural(mergeFiles, 'file', 'files')}`}</button>
+    <button class="btn bad" onclick={doDiscard} disabled={busy}>{busy ? 'Culling…' : chosen.length === 1 ? 'Cull folder' : `Cull ${chosen.length} folders`}</button>
   {/snippet}
 </Dialog>
 
@@ -314,6 +379,8 @@
     <button class="btn primary" onclick={doPromote} disabled={busy || !canPromote}>{busy ? 'Queueing…' : promoteLabel}</button>
   {/snippet}
 </Dialog>
+
+<MoveToMonth bind:this={month} ondone={(res) => { ondone('month', res); onchanged(); }} onfailed={onchanged} />
 
 <style>
   .list { margin: 0; padding-left: 18px; }

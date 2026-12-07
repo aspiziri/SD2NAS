@@ -104,6 +104,24 @@ export function shiftSummary(results) {
   return `${msg}. ${wanted.map((r) => `${r.folder.name} kept its name; it wanted ${r.wanted_name}`).join('. ')}. Merge them if they belong together.`;
 }
 
+// monthSummary is the toast after Move to month: res is the answer of
+// POST /api/staging/move-to-month ({moved, skipped, folders}).
+export function monthSummary(res) {
+  const to = res.folders.length === 1 ? res.folders[0].name : `${res.folders.length} month folders`;
+  let msg = `Moved ${plural(res.moved, 'file', 'files')} to ${to}`;
+  if (res.skipped) msg += `; ${plural(res.skipped, 'file has', 'files have')} no date and stayed`;
+  return msg;
+}
+
+// lostTitles warns about the titled folders Move to month empties
+// (emptied: the preview's [{name, title}]); '' when none has a title.
+export function lostTitles(emptied) {
+  const titled = emptied.filter((f) => f.title);
+  if (titled.length === 0) return '';
+  const names = joinList(titled.map((f) => `“${f.name}”`));
+  return titled.length === 1 ? `${names} will be removed; its title isn't kept.` : `${names} will be removed; their titles aren't kept.`;
+}
+
 // The same sentence the server writes for an import, but with thousands grouped.
 export const missingCopies = (n) =>
   n === 1 ? "1 file's archive copy is missing" : `${formatCount(n)} files' archive copies are missing`;

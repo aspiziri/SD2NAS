@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { plural, joinList, describeError, rescanSummary, promoteSummary, promoteToast, promoteStates, missingCopies, waitingText, copyDetail, shiftSummary } from './messages.js';
+import { plural, joinList, describeError, rescanSummary, promoteSummary, promoteToast, promoteStates, missingCopies, waitingText, copyDetail, shiftSummary, monthSummary, lostTitles } from './messages.js';
 import { ApiError } from './api.js';
 
 const scan = (o) => ({ adopted_folders: 0, added_files: 0, moved_files: 0, restored_files: 0, culled_files: 0, removed_folders: 0,
@@ -120,4 +120,18 @@ test('shiftSummary', () => {
     'Shifted 2 files. The folder kept its name 2025-05-30; it wanted 2025-05-31. Merge them if they belong together.');
   assert.equal(shiftSummary([r(2, 1, 0, 'a'), r(3, 0, 1, 'b')]), 'Shifted 5 files in 2 folders; 1 file moved to other folders; 1 file had no capture time');
   assert.equal(shiftSummary([r(2, 0, 0, 'a', 'x'), r(3, 0, 0, 'b')]), 'Shifted 5 files in 2 folders. a kept its name; it wanted x. Merge them if they belong together.');
+});
+
+test('monthSummary', () => {
+  assert.equal(monthSummary({ moved: 3, skipped: 0, folders: [{ name: '2024-05-00' }] }), 'Moved 3 files to 2024-05-00');
+  assert.equal(monthSummary({ moved: 1, skipped: 2, folders: [{ name: '2024-05-00' }, { name: '2024-06-00' }] }),
+    'Moved 1 file to 2 month folders; 2 files have no date and stayed');
+});
+
+test('lostTitles names the titled folders Move to month empties', () => {
+  assert.equal(lostTitles([{ name: '2024-05-07', title: '' }]), '');
+  assert.equal(lostTitles([{ name: '2024-05-07 - Birthday', title: 'Birthday' }, { name: '2024-05-08', title: '' }]),
+    "“2024-05-07 - Birthday” will be removed; its title isn't kept.");
+  assert.equal(lostTitles([{ name: '2024-05-07 - A', title: 'A' }, { name: 'Scans', title: 'Scans' }]),
+    "“2024-05-07 - A” and “Scans” will be removed; their titles aren't kept.");
 });

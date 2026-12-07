@@ -386,6 +386,65 @@ func TestStagingMoveAndCullAPI(t *testing.T) {
 	wantCode(t, send(t, f.s, http.MethodPost, "/api/staging/cull", huge), http.StatusBadRequest, "")
 }
 
+func TestStagingMoveToMonthAPI(t *testing.T) {
+	f := newFullServer(t)
+	a := ingested(t, f)
+	month := staging.MonthFolder(a.Date)
+	body := fmt.Sprintf(`{"folderIds":[%d]}`, a.ID)
+
+	// An untracked directory with the month folder's name: 409 name_taken.
+	dir := filepath.Join(f.photos, staging.Dir, month)
+	if err := os.Mkdir(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, send(t, f.s, http.MethodPost, "/api/staging/move-to-month", body), http.StatusConflict, "name_taken")
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := send(t, f.s, http.MethodPost, "/api/staging/move-to-month/preview", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview: status %d, body %s", rec.Code, rec.Body)
+	}
+	var plan staging.MonthPlan
+	decodeInto(t, rec, &plan)
+	if plan.Moving != a.Files || len(plan.Targets) != 1 || plan.Targets[0].Name != month || !plan.Targets[0].New ||
+		len(plan.Emptied) != 1 || plan.Emptied[0].ID != a.ID {
+		t.Errorf("plan %+v", plan)
+	}
+	if l := listing(t, f); len(l.Folders) != 1 || l.Folders[0].ID != a.ID {
+		t.Errorf("the preview changed staging: %+v", l.Folders)
+	}
+
+	rec = send(t, f.s, http.MethodPost, "/api/staging/move-to-month", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("move to month: status %d, body %s", rec.Code, rec.Body)
+	}
+	var res staging.MonthResult
+	decodeInto(t, rec, &res)
+	if res.Moved != a.Files || len(res.Folders) != 1 || res.Folders[0].Name != month || len(res.Removed) != 1 || res.Removed[0] != a.ID {
+		t.Errorf("result %+v", res)
+	}
+	if l := listing(t, f); len(l.Folders) != 1 || l.Folders[0].Name != month || l.Folders[0].Files != a.Files {
+		t.Errorf("listing %+v", l.Folders)
+	}
+
+	for _, c := range []struct{ body, want string }{
+		{`{}`, "Give exactly one of fileShas and folderIds."},
+		{`{"fileShas":[],"folderIds":[]}`, "Give exactly one of fileShas and folderIds."},
+		{`{"folderIds":[0]}`, "Folder ids must be positive whole numbers."},
+		{`{"folderIds":[]}`, "Give either files or folders to move."},
+		{`{"fileShas":["nope"]}`, `"nope" is not a file hash.`},
+	} {
+		for _, url := range []string{"/api/staging/move-to-month", "/api/staging/move-to-month/preview"} {
+			if e := wantCode(t, send(t, f.s, http.MethodPost, url, c.body), http.StatusBadRequest, ""); e.Error != c.want {
+				t.Errorf("%s %s: error %q, want %q", url, c.body, e.Error, c.want)
+			}
+		}
+	}
+	wantCode(t, send(t, f.s, http.MethodPost, "/api/staging/move-to-month", `{"folderIds":[999]}`), http.StatusNotFound, "")
+}
+
 // Every handler-level 400 is a plain sentence: capitalised, ending with a full stop.
 func TestStagingBadRequestSentences(t *testing.T) {
 	f := newFullServer(t)

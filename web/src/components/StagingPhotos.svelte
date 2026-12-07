@@ -1,10 +1,11 @@
 <script>
-  // Staging's Photos view: the timeline with every file of every folder, to
-  // triage photos without going in and out of folders (MYPR-474). A selection
-  // holds files only, so the selection bar has the file actions (FileActions);
-  // what acts on a folder itself sits in its header: Rename, Promote →, and
-  // ⋯ (Shift all times…, Discard folder, Open folder). Promoting several
-  // folders at once stays in Cards, List and Timeline.
+  // Staging's Timeline view (once "Photos"): every file of every folder by
+  // month, to triage photos without going in and out of folders (MYPR-474).
+  // A selection holds files only, so the selection bar has the file actions
+  // (FileActions); what acts on a folder itself sits in its header
+  // (FolderMenu: Rename, Move to…, Move to month, Promote →, Cull, Shift
+  // times…, Open folder). Selecting whole folders, to merge them or promote
+  // several at once, stays in the List view (MYPR-491).
   import { onMount, untrack } from 'svelte';
   import { formatBytes, dateRange, kindChips } from '../lib/format.js';
   import { photoSections } from '../lib/views.js';
@@ -194,6 +195,7 @@
   {#if selecting}
     <SelectionBar count={selected.size} total={order.length} note={plural(selFolders, 'folder', 'folders')} onclear={clear} onall={selectAll}>
       <button class="btn" onclick={() => actions.move(picked())}>Move to…</button>
+      <button class="btn" onclick={() => actions.month(picked())}>Move to month</button>
       <button class="btn" onclick={() => actions.shift(picked())}>Shift times…</button>
       <button class="btn danger" onclick={() => actions.cull(picked())}>Cull</button>
     </SelectionBar>
@@ -274,7 +276,7 @@
 
 <style>
   .bars { display: contents; }
-  /* As Timeline: a heading per month, a rule down the side, a dot per folder. */
+  /* A heading per month, a rule down the side, a dot per folder. */
   .month h2 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); font-weight: 600; }
   .month:first-child h2 { margin-top: 0; }
   .tl { border-left: 2px solid var(--line); margin-left: 8px; padding-left: 16px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }

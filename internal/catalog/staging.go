@@ -43,16 +43,28 @@ func scanStagingFolder(s scanner) (StagingFolder, error) {
 	return f, nil
 }
 
+// MonthFolderGlob matches the name of a month folder, "YYYY-MM-00" exactly
+// (MYPR-491): Move to month gathers a month's odd shots there. A titled
+// "2024-05-00 - Misc" is an ordinary folder.
+const MonthFolderGlob = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-00"
+
+// coveringFolder finds the folder whose dates contain a date, lowest id
+// first. Month folders don't count: the days moved into one keep importing
+// into day folders.
+const coveringFolder = "SELECT " + stagingCols + ` FROM staging_folders f
+	WHERE EXISTS (SELECT 1 FROM json_each(f.dates) WHERE json_each.value = ?)
+	AND f.name NOT GLOB '` + MonthFolderGlob + `' ORDER BY id LIMIT 1`
+
 // StagingFolderForDate returns the folder ingest files a capture on date
-// (YYYY-MM-DD) into, creating or extending a row as Decision 12 says.
+// (YYYY-MM-DD) into, creating or extending a row as Decision 12 says. A
+// month folder is never the covering folder (coveringFolder).
 func (d *DB) StagingFolderForDate(ctx context.Context, date string, at time.Time) (StagingFolder, error) {
 	if !dateRE.MatchString(date) {
 		return StagingFolder{}, fmt.Errorf("staging folder: bad date %q", date)
 	}
 	var out StagingFolder
 	err := d.tx(ctx, func(tx *sql.Tx) error {
-		f, err := scanStagingFolder(tx.QueryRowContext(ctx, "SELECT "+stagingCols+` FROM staging_folders f
-			WHERE EXISTS (SELECT 1 FROM json_each(f.dates) WHERE json_each.value = ?) ORDER BY id LIMIT 1`, date))
+		f, err := scanStagingFolder(tx.QueryRowContext(ctx, coveringFolder, date))
 		if err == nil {
 			out = f
 			return nil
@@ -96,16 +108,15 @@ func (d *DB) StagingFolderForDate(ctx context.Context, date string, at time.Time
 }
 
 // StagingFolderWithDate is StagingFolderForDate's two lookups without
-// writing: the folder whose dates contain date (lowest id), else the folder
-// named exactly date, returned with its dates unchanged (the caller adds
-// date). false when neither exists.
+// writing: the folder whose dates contain date (lowest id, not a month
+// folder), else the folder named exactly date, returned with its dates
+// unchanged (the caller adds date). false when neither exists.
 func (d *DB) StagingFolderWithDate(ctx context.Context, date string) (StagingFolder, bool, error) {
 	if !dateRE.MatchString(date) {
 		return StagingFolder{}, false, fmt.Errorf("staging folder: bad date %q", date)
 	}
 	for _, q := range []string{
-		"SELECT " + stagingCols + ` FROM staging_folders f
-			WHERE EXISTS (SELECT 1 FROM json_each(f.dates) WHERE json_each.value = ?) ORDER BY id LIMIT 1`,
+		coveringFolder,
 		"SELECT " + stagingCols + " FROM staging_folders WHERE name = ?",
 	} {
 		f, err := scanStagingFolder(d.db.QueryRowContext(ctx, q, date))

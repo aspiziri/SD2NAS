@@ -145,7 +145,7 @@ func (s *Service) reconcile(ctx context.Context, r *RescanResult) error {
 			return err
 		}
 		var dates []string
-		if d, _ := SplitName(name); d != "" {
+		if d, _ := SplitName(name); d != "" && !IsMonthFolder(name) { // "YYYY-MM-00" is no day: its files' dates follow
 			dates = []string{d}
 		}
 		row, err := s.db.CreateStagingFolder(ctx, name, dates, s.now())

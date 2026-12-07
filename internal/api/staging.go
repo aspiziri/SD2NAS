@@ -23,7 +23,7 @@ type stagingHandlers struct {
 
 const (
 	smallBody = 64 << 10 // rename, merge, promote, forget
-	largeBody = 4 << 20  // move, cull, shift: up to staging.MaxFiles hashes
+	largeBody = 4 << 20  // move, cull, shift, move to month: up to staging.MaxFiles hashes
 )
 
 // MountStaging registers the staging endpoints and the staging.changed
@@ -39,6 +39,8 @@ func (s *Server) MountStaging(svc *staging.Service) {
 	s.mux.HandleFunc("POST /api/staging/move", h.move)
 	s.mux.HandleFunc("POST /api/staging/cull", h.cull)
 	s.mux.HandleFunc("POST /api/staging/shift", h.shift)
+	s.mux.HandleFunc("POST /api/staging/move-to-month", h.moveToMonth)
+	s.mux.HandleFunc("POST /api/staging/move-to-month/preview", h.previewMonth)
 	s.mux.HandleFunc("POST /api/staging/promote", h.promote)
 	s.mux.HandleFunc("GET /api/staging/promote", h.promoteStatus)
 	s.mux.HandleFunc("DELETE /api/staging/promote/{jobId}", h.cancelPromote) // no clash: DELETE /api/staging/{id} has one segment fewer
@@ -318,6 +320,55 @@ func (h *stagingHandlers) shift(w http.ResponseWriter, r *http.Request) {
 	res, err := h.svc.Shift(opContext(r), staging.ShiftRequest{SHAs: body.FileShas, Seconds: body.Seconds})
 	if err != nil {
 		writeOpError(w, h.log, "folder", "shift staged files", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// monthBody reads Move to month's body: fileShas or folderIds, exactly one.
+func monthBody(w http.ResponseWriter, r *http.Request) (staging.MonthRequest, bool) {
+	var body struct {
+		FileShas  []string `json:"fileShas"`
+		FolderIDs []int64  `json:"folderIds"`
+	}
+	if err := decodeBody(w, r, &body, largeBody); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return staging.MonthRequest{}, false
+	}
+	if (body.FileShas != nil) == (body.FolderIDs != nil) {
+		writeError(w, http.StatusBadRequest, "Give exactly one of fileShas and folderIds.")
+		return staging.MonthRequest{}, false
+	}
+	for _, id := range body.FolderIDs {
+		if id <= 0 {
+			writeError(w, http.StatusBadRequest, "Folder ids must be positive whole numbers.")
+			return staging.MonthRequest{}, false
+		}
+	}
+	return staging.MonthRequest{SHAs: body.FileShas, FolderIDs: body.FolderIDs}, true
+}
+
+func (h *stagingHandlers) previewMonth(w http.ResponseWriter, r *http.Request) {
+	req, ok := monthBody(w, r)
+	if !ok {
+		return
+	}
+	plan, err := h.svc.PreviewMonth(r.Context(), req)
+	if err != nil {
+		writeOpError(w, h.log, "folder", "preview move to month", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, plan)
+}
+
+func (h *stagingHandlers) moveToMonth(w http.ResponseWriter, r *http.Request) {
+	req, ok := monthBody(w, r)
+	if !ok {
+		return
+	}
+	res, err := h.svc.MoveToMonth(opContext(r), req)
+	if err != nil {
+		writeOpError(w, h.log, "folder", "move staged files to month folders", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

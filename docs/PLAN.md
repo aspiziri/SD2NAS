@@ -453,14 +453,16 @@ GET    /api/ingests                      history
 GET    /api/ingests/{id}                 summary + skipped-file breakdown + clock warnings
 
 GET    /api/staging                      folders with counts, sizes, sample thumbs, warnings
-GET    /api/staging/files                ?kind=raw|jpg|video  the listing plus every staged file with its folder_id (Photos view)
+GET    /api/staging/files                ?kind=raw|jpg|video  the listing plus every staged file with its folder_id (Timeline view)
 GET    /api/staging/{id}/files           ?kind=raw|jpg|video
 PATCH  /api/staging/{id}                 {name | title}  (name: the whole folder name; title: keeps the date)
 POST   /api/staging/merge                {ids[], name | title}  (name: the whole folder name; title: earliest date + title)
 POST   /api/staging/move                 {fileShas[], toId | newTitle | newName}  (newName: the new folder's whole name)
 POST   /api/staging/cull                 {fileShas[]}
 POST   /api/staging/shift                {fileShas[], seconds}  shift capture times, one folder (M7)
-DELETE /api/staging/{id}                 discard folder
+POST   /api/staging/move-to-month        {fileShas[] | folderIds[]}  each file into the YYYY-MM-00 folder of its date (MYPR-491)
+POST   /api/staging/move-to-month/preview {fileShas[] | folderIds[]}  what move-to-month would do; changes nothing
+DELETE /api/staging/{id}                 cull folder (the UI's "Cull folder", once Discard)
 POST   /api/staging/promote              {ids[], pattern | target} → 202, queues a job (target: one archive folder for all, taken literally)
 GET    /api/staging/promote              the running job, the queue and the last finished job
 DELETE /api/staging/promote/{jobId}     cancel a queued promote

@@ -41,10 +41,11 @@ func shiftedName(base string, old, new time.Time) (string, bool) {
 
 // wholeFolderName is the name a folder takes when all its files are
 // shifted and now cover dates: a name starting with a date takes the
-// earliest of them, title kept; any other name stays (M7 Decision 19).
+// earliest of them, title kept; any other name stays (M7 Decision 19), and
+// so does a month folder's (MYPR-491).
 func wholeFolderName(name string, dates []string) string {
 	date, title := SplitName(name)
-	if date == "" || len(dates) == 0 {
+	if date == "" || len(dates) == 0 || IsMonthFolder(name) {
 		return name
 	}
 	return FolderName(slices.Min(dates), title)
@@ -132,6 +133,9 @@ func (s *Service) planShift(ctx context.Context, files []located, d time.Duratio
 		if slices.Contains(p.src.Dates, f.date) || p.targets[f.date] != 0 || slices.Contains(p.fresh, f.date) {
 			continue
 		}
+		if IsMonthFolder(p.src.Name) && MonthFolder(f.date) == p.src.Name {
+			continue // a month folder keeps the files that stay in its month
+		}
 		row, ok, err := s.db.StagingFolderWithDate(ctx, f.date)
 		switch {
 		case err != nil:
@@ -150,7 +154,13 @@ func (s *Service) planShift(ctx context.Context, files []located, d time.Duratio
 // directory first, as Move creates a new folder, and locks it. The release
 // gives back its name and its row.
 func (s *Service) newDateFolder(ctx context.Context, date string, createdAt time.Time) (catalog.StagingFolder, func(), error) {
-	releaseName, err := s.lockName(date)
+	return s.newFolder(ctx, date, []string{date}, createdAt)
+}
+
+// newFolder is newDateFolder for any name and dates: Move to month creates
+// its month folders with it.
+func (s *Service) newFolder(ctx context.Context, name string, dates []string, createdAt time.Time) (catalog.StagingFolder, func(), error) {
+	releaseName, err := s.lockName(name)
 	if err != nil {
 		return catalog.StagingFolder{}, nil, err
 	}
@@ -158,15 +168,15 @@ func (s *Service) newDateFolder(ctx context.Context, date string, createdAt time
 		releaseName()
 		return catalog.StagingFolder{}, nil, err
 	}
-	if err := s.nameFree(ctx, date); err != nil {
+	if err := s.nameFree(ctx, name); err != nil {
 		return fail(err)
 	}
-	if err := os.MkdirAll(s.folderDir(date), 0o777); err != nil {
+	if err := os.MkdirAll(s.folderDir(name), 0o777); err != nil {
 		return fail(err)
 	}
-	row, err := s.db.CreateStagingFolder(ctx, date, []string{date}, createdAt)
+	row, err := s.db.CreateStagingFolder(ctx, name, dates, createdAt)
 	if err != nil {
-		if rmErr := os.Remove(s.folderDir(date)); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		if rmErr := os.Remove(s.folderDir(name)); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 			err = errors.Join(err, rmErr)
 		}
 		return fail(err)

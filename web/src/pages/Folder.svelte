@@ -42,10 +42,10 @@
   let anchor = null;
   let drag = null; // { base, anchor, adding } while a finger drag-selects
 
-  let actions = $state(null); // FileActions: Move to…, Shift times…, Cull
-  let dialogs = $state(null); // FolderDialogs: this folder's Rename, Discard, Promote
+  let actions = $state(null); // FileActions: Move to…, Move to month, Shift times…, Cull
+  let dialogs = $state(null); // FolderDialogs: this folder's Rename, Move to…, Move to month, Cull, Promote
   let menu = $state(false); // the title row's ⋯ menu is open
-  let leaving = false; // this folder is gone (discarded, promoted): don't reload it
+  let leaving = false; // this folder is gone (culled, moved, promoted): don't reload it
 
   async function load(k) {
     if (!isId(id)) {
@@ -199,10 +199,16 @@
 
   // After a change: leave when this folder is gone, else show what's left.
   // id, not data: a refetch may clear data while the request runs (pre-flight D13).
-  function done(removed) {
+  function done(removed, dests = []) {
     clear();
-    if (removed.includes(Number(id))) navigate('/staging', { replace: true });
+    if (removed.includes(Number(id))) leave(dests);
     else load(shownKind);
+  }
+  // leave goes where this folder's files went when that is one folder
+  // (Move to, Move to month), else back to Staging.
+  function leave(dests) {
+    leaving = true;
+    navigate(dests.length === 1 ? `/staging/${dests[0]}` : '/staging', { replace: true });
   }
 
   // The title row acts on this folder itself (MYPR-476), as a Photos view
@@ -214,13 +220,13 @@
     if (what === 'shift') actions.shift(withFolder(files), data.folder);
     else dialogs.open(what, [data.folder.id]);
   }
-  // Discarded, or queued to promote: this folder is going, and Staging shows
-  // the promote's progress.
+  // Culled, moved, or queued to promote: this folder is going. A move goes
+  // to where its files are now; the others go to Staging, which shows a
+  // promote's progress.
   function folderDone(kind, res) {
-    if ((kind === 'discard' && res.removed.includes(Number(id))) || kind === 'promote') {
-      leaving = true;
-      navigate('/staging', { replace: true });
-    }
+    if (kind === 'move') leave([res.folder.id]);
+    else if (kind === 'month' && res.removed.includes(Number(id))) leave(res.folders.map((f) => f.id));
+    else if ((kind === 'discard' && res.removed.includes(Number(id))) || kind === 'promote') leave([]);
   }
   function onwindowclick(e) {
     if (menu && !e.target.closest?.('.more')) menu = false;
@@ -234,7 +240,7 @@
 <p><a href="/staging" class="btn">← Staging</a></p>
 
 {#if gone}
-  <div class="note warn">This folder no longer exists: it was merged, promoted or discarded. <a href="/staging">Back to staging</a></div>
+  <div class="note warn">This folder no longer exists: it was merged, moved, promoted or culled. <a href="/staging">Back to staging</a></div>
 {:else if error && !data}
   <div class="note bad">{error}</div>
 {:else if !data}
@@ -261,6 +267,7 @@
   {#if selecting}
     <SelectionBar count={selected.size} total={files.length} onclear={clear} onall={selectAll}>
       <button class="btn" onclick={() => actions.move(picked())}>Move to…</button>
+      <button class="btn" onclick={() => actions.month(picked())}>Move to month</button>
       <button class="btn" onclick={() => actions.shift(picked())}>Shift times…</button>
       <button class="btn danger" onclick={() => actions.cull(picked())}>Cull</button>
     </SelectionBar>
