@@ -18,10 +18,12 @@ import (
 	"github.com/aspiziri/SD2NAS/internal/api"
 	"github.com/aspiziri/SD2NAS/internal/cardwatch"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
+	"github.com/aspiziri/SD2NAS/internal/checks"
 	"github.com/aspiziri/SD2NAS/internal/config"
 	"github.com/aspiziri/SD2NAS/internal/indexer"
 	"github.com/aspiziri/SD2NAS/internal/ingest"
 	"github.com/aspiziri/SD2NAS/internal/lockfile"
+	"github.com/aspiziri/SD2NAS/internal/media"
 	"github.com/aspiziri/SD2NAS/internal/notices"
 	"github.com/aspiziri/SD2NAS/internal/staging"
 	"github.com/aspiziri/SD2NAS/internal/thumbs"
@@ -199,11 +201,40 @@ func run(log *slog.Logger) error {
 		srv.MountIngest(mgr, db, api.DefaultMaxWait)
 		srv.MountStaging(svc) // srv.Close closes svc
 		srv.MountForget(mgr, db, svc)
-		idx, idxErr := indexer.New(indexer.Config{DB: db, PhotosRoot: cfg.Photos, Locks: locks, Log: log,
-			Busy: func() bool { // Decision 13: imports and promotes go first
-				running, queued := mgr.Current()
-				return running != nil || len(queued) > 0 || svc.Promotes().Running != nil
-			}})
+		busy := func() bool { // Decision 13: imports and promotes go first
+			running, queued := mgr.Current()
+			return running != nil || len(queued) > 0 || svc.Promotes().Running != nil
+		}
+		// M8: the archive checks. Quarantine moves take the archive folders'
+		// name locks, so a promote and a move never share a folder.
+		ccfg := checks.Config{DB: db, PhotosRoot: cfg.Photos, Busy: busy, Log: log,
+			Lock: func(names []string) (func(), error) {
+				return locks.TryLockSet(staging.HolderChecks, staging.LockSet{Names: names})
+			},
+			Held: locks.NameHeld,
+			Removed: func(shas []string) {
+				if cacheErr != nil {
+					return
+				}
+				for _, sha := range shas {
+					if err := cache.Remove(sha); err != nil {
+						log.Warn("could not remove cached thumbnails", "sha", sha, "err", err)
+					}
+				}
+			}}
+		if cacheErr == nil {
+			ccfg.Thumbs = thumbnailer{cache} // HEIC/JPG compares the pairs' thumbnails
+		}
+		chk, chkErr := checks.New(ccfg)
+		if chkErr != nil {
+			log.Error("archive checks unavailable", "err", chkErr)
+			srv.AddProblem("archive checks: " + chkErr.Error())
+		}
+		icfg := indexer.Config{DB: db, PhotosRoot: cfg.Photos, Locks: locks, Log: log, Busy: busy}
+		if chkErr == nil {
+			icfg.AfterNightly = chk.AfterNightly // nightly checks run after the nightly pass
+		}
+		idx, idxErr := indexer.New(icfg)
 		if idxErr != nil {
 			log.Error("archive indexer unavailable", "err", idxErr)
 			srv.AddProblem("archive indexer: " + idxErr.Error())
@@ -211,6 +242,9 @@ func run(log *slog.Logger) error {
 			srv.MountArchive(idx) // srv.Close closes idx (after the staging service)
 			srv.MountSettings(db, idx, cfg.Photos)
 			idx.Start() // nightly backup and rescan; nothing runs at startup (Decision 14)
+		}
+		if chkErr == nil {
+			srv.MountChecks(chk) // srv.Close closes chk
 		}
 		ncfg := notices.Config{DB: db, Staging: svc.List, Log: log,
 			StagingReady: func() bool { st := svc.Status(); return !st.Rescanning && st.LastRescan != nil }} // PF21
@@ -300,4 +334,11 @@ func tokenWarning(token string) string {
 		return "SD2NAS_TOKEN is shorter than 16 characters: pick a longer, random one"
 	}
 	return ""
+}
+
+// thumbnailer renders small thumbnails for the archive checks (M8).
+type thumbnailer struct{ cache *thumbs.Cache }
+
+func (t thumbnailer) Thumb(ctx context.Context, sha, path string, kind media.Kind) (string, error) {
+	return t.cache.Get(ctx, thumbs.Source{SHA256: sha, Path: path, Kind: kind}, thumbs.ThumbSize)
 }

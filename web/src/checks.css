@@ -1,0 +1,149 @@
+/* Archive → Checks (M8), from the Designer's approved checks.css. Every value
+   is an existing token or one a component already uses; the only new element
+   is the .verdict tag, which reuses FileTile's "In archive" tag shape. Shared
+   by ChecksCard, Checks, CheckReview and Quarantine, so it is global. */
+
+/* The page header: back link, title, page action (Folder.svelte / Staging.svelte). */
+.back { margin: 0 0 10px; }
+.titlerow { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.titlerow h1 { flex: 1; min-width: 0; margin: 0; }
+
+/* Archive page: the Checks summary card. Rows reuse ul.plain; each row is a link. */
+.ctitle { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.ctitle h2 { margin: 0; flex: 1; }
+ul.plain.sum li { padding: 0; }
+.sum a { display: flex; align-items: center; gap: 10px; min-height: var(--hit); color: var(--text); text-decoration: none; }
+.sum a:hover .n { color: var(--accent); }
+.sum .n { flex: 1; min-width: 0; }
+.sum .c { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sum .chev { color: var(--muted); }
+.c.warn { color: var(--warn); } .c.bad { color: var(--bad); } .c.ok { color: var(--ok); } .c.acc { color: var(--accent); }
+.sumfoot { margin-top: 8px; display: grid; gap: 2px; }
+
+/* Checks list: one card per check. */
+.chk h2 { margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.chk-head { display: flex; gap: 10px 16px; align-items: flex-start; }
+.chk-title { flex: 1; min-width: 0; }
+.chk-title p { margin: 4px 0 0; }
+.chk-acts { display: flex; gap: 10px; flex: none; }
+.chk-foot { display: flex; align-items: center; gap: 4px 16px; flex-wrap: wrap; margin-top: 10px; padding-top: 4px; border-top: 1px solid var(--line); }
+.nightly { display: inline-flex; align-items: center; gap: 10px; min-height: var(--hit); cursor: pointer; }
+.chk-foot .spacer { flex: 1; }
+details.set { background: none; padding: 0; margin: 0; }
+details.set > summary { color: var(--accent); font-size: 13px; list-style: none; padding: 12px 0; }
+details.set > summary::-webkit-details-marker { display: none; }
+details.set > summary { width: max-content; margin-left: auto; }
+details.set[open] { flex-basis: 100%; margin-top: calc(-1 * var(--hit) + 7px); }
+.chk-foot details.set:not([open]) summary { margin: -10px 0; }
+.setbox { background: var(--panel2); border-radius: 8px; padding: 4px 12px 12px; margin-top: 4px; }
+.setbox label.opt { display: flex; align-items: center; gap: 10px; min-height: var(--hit); }
+.setbox select { width: auto; }
+.run { margin-top: 12px; }
+.run .line { overflow-wrap: anywhere; }
+.quar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.quar b { font-size: 15px; }
+
+/* Review pages */
+.filters { margin: 0 0 12px; }
+.group { margin-bottom: 18px; }
+.group .head select { width: auto; min-width: 0; }
+.headact { flex: none; }
+
+/* HEIC/JPG pair card: the list row's selected treatment (Folder.svelte .lrow.sel)
+   on a card holding two Thumbs. */
+.pairs { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: var(--tile-gap); }
+.pair { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 0 10px 2px; min-width: 0; }
+.pair.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.ptop { display: flex; align-items: center; gap: 6px; min-height: var(--hit); margin-left: -10px; }
+.ptop .lpick { min-height: var(--hit); }
+.pname { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.twins { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.twins figure { margin: 0; min-width: 0; }
+.twins figcaption { font-size: 11px; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pfoot { display: flex; align-items: center; gap: 8px; min-height: var(--hit); }
+.pfoot .why { flex: 1; min-width: 0; }
+/* Keep / Remove: FileTile's "In archive" tag (top-right on the thumbnail), coloured by its border. */
+.twins figure { position: relative; }
+.verdict { position: absolute; top: 4px; right: 4px; font-size: 10px; font-weight: 600; line-height: 1;
+  padding: 3px 6px; border-radius: 999px; background: rgba(0,0,0,.6); color: #fff; border: 1px solid var(--ok); }
+.verdict.rm { border-color: var(--bad); }
+.pair:not(.sel) .verdict.rm { border-color: var(--muted); }
+
+/* Exact duplicates: list rows with the copies under the name. */
+.copies { display: grid; margin-top: 2px; }
+.copy { display: flex; align-items: center; gap: 10px; min-height: var(--hit); min-width: 0; }
+.copy .p { min-width: 0; overflow-wrap: anywhere; flex: 1; }
+.copy .pill { flex: none; width: 58px; text-align: center; }
+
+/* Folder/date mismatch */
+.mm { align-items: flex-start; }
+.mm .lpick { min-height: var(--hit); }
+.strip { display: grid; grid-template-columns: repeat(5, 64px); gap: 4px; margin: 6px 0 2px; }
+.mbar { height: 8px; background: var(--panel2); border-radius: 99px; overflow: hidden; margin: 6px 0 2px; max-width: 360px; }
+.mbar > i { display: block; height: 100%; background: var(--warn); }
+.sugg { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* Quarantine */
+.batch .tiles { margin-top: 12px; }
+.bhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bhead h2 { margin: 0; }
+.bhead .t { flex: 1; min-width: 0; }
+.bacts { display: flex; gap: 10px; }
+.cell .orig { display: block; font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@media (max-width: 760px) {
+  .chk-head { flex-direction: column; }
+  .chk-acts { width: 100%; flex-direction: column-reverse; }
+  .chk-acts .btn { width: 100%; justify-content: center; }
+  .chk-foot .spacer { display: none; }
+  .pairs { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .bacts { width: 100%; }
+  .bacts .btn { flex: 1; justify-content: center; }
+  .strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .strip > :nth-child(5) { display: none; }
+  .headact .label-long { display: none; }
+  details.set[open] { margin-top: 0; }
+  details.set > summary { margin-left: 0; }
+}
+
+/* Exact duplicates: the thumbnail lines up with the file name, the tick with it. */
+.lrow.dup { align-items: flex-start; }
+.lrow.dup .lpick { min-height: 0; height: 64px; align-self: flex-start; }
+.lrow.dup .lbody { align-items: flex-start; }
+.lrow.dup .lthumb { margin-top: 10px; }
+.mm .lpick { align-self: flex-start; min-height: 0; height: 52px; }
+
+/* Review pages: Folder.svelte's list rows and Staging's folder headers, for the checks' lists. */
+.review .rows { display: flex; flex-direction: column; gap: 4px; }
+.review .lrow { display: flex; align-items: center; min-height: var(--row-h); min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.review .lrow.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.review .lpick { flex: none; width: var(--hit); align-self: stretch; min-height: var(--row-h); padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; color: inherit; }
+.review .lpick:disabled { cursor: default; opacity: .5; }
+.review .box { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; border: 2px solid var(--muted); color: transparent; }
+.review .box.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.review .lbody { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 0; }
+.review .lthumb { flex: none; width: 84px; }
+.review .linfo { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.review .lname { overflow-wrap: anywhere; }
+.review .lmeta { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: center; }
+.review .head { display: flex; align-items: center; gap: 6px; min-height: var(--row-h); background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--r); padding: 4px 8px 4px 2px; margin-bottom: 8px; }
+.review .head.all { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.review .head .check { display: grid; place-items: center; width: var(--hit); height: var(--hit); flex: none; cursor: pointer; }
+.review .head .title { flex: 1; min-width: 0; padding: 4px 0; }
+.review .head .name { font-weight: 600; overflow-wrap: anywhere; }
+.review .head .line { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; }
+.pair .lpick { flex: none; width: var(--hit); padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; color: inherit; }
+.pair .lpick .box { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; border: 2px solid var(--muted); color: transparent; }
+.pair .lpick .box.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pair .dims { margin-left: auto; font-size: 11px; color: var(--muted); }
+.copy input { flex: none; }
+.dup .lbody { align-items: flex-start; }
+.cell.q { position: relative; min-width: 0; }
+.cell.q .tile { display: block; width: 100%; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 6px; }
+.cell.q.sel .thumb { outline: var(--sel-ring); outline-offset: 1px; }
+.cell.q .fn { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px; }
+.cell.q .pick { position: absolute; top: 0; left: 0; width: var(--hit); height: var(--hit); display: grid; place-items: center; pointer-events: none; }
+.cell.q .pick span { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700;
+  background: var(--accent); border: 2px solid var(--accent); color: #fff; }
+.review .lead { margin: 0 0 12px; }

@@ -1,0 +1,153 @@
+<script>
+  // Archive → Checks (screen 02): the quarantine, then one card per check
+  // with Run now, Review, Run nightly, its settings and the running check's
+  // progress.
+  import { api } from '../lib/api.js';
+  import { live } from '../lib/live.svelte.js';
+  import { formatBytes } from '../lib/format.js';
+  import { describeError, plural } from '../lib/messages.js';
+  import { toast } from '../lib/toast.svelte.js';
+  import { CHECKS, checkTitle, checkState, statusPill, runLine, runProblem, phaseSteps, progressPercent, progressLine } from '../lib/checks.js';
+  import CheckOptions from '../components/CheckOptions.svelte';
+
+  let loaded = $state(null);
+  let error = $state('');
+  let busy = $state(''); // the check a request is running for
+
+  async function load() {
+    try {
+      loaded = await api('/api/checks');
+      error = '';
+    } catch (err) {
+      error = describeError(err);
+    }
+  }
+  $effect(() => {
+    load();
+  });
+  const st = $derived(live.checks.version !== 0 ? live.checks : loaded);
+  // No check that reads file headers has run yet: the first one reads every file.
+  const firstHeaders = $derived(!(st?.checks ?? []).some((c) => CHECKS[c.id]?.headers && c.last));
+  const nightlyAt = $derived(live.indexer.next_scan ? live.indexer.next_scan.slice(11, 16) : '03:00');
+
+  async function call(id, path, method = 'POST', body = undefined) {
+    busy = id;
+    try {
+      return await api(path, { method, body });
+    } catch (err) {
+      toast(describeError(err), 'warn', 6000);
+      load();
+      return null;
+    } finally {
+      busy = '';
+    }
+  }
+
+  async function runNow(id) {
+    const res = await call(id, `/api/checks/${id}/run`);
+    if (res && !res.queued) toast(`${checkTitle(id)} is already queued or running.`, 'warn');
+  }
+  const cancel = (id) => call(id, `/api/checks/${id}/run`, 'DELETE');
+  const pause = (id) => call(id, '/api/checks/pause');
+  const resume = (id) => call(id, '/api/checks/resume');
+
+  async function setNightly(c, on) {
+    const res = await call(c.id, `/api/checks/${c.id}`, 'PUT', { nightly: on });
+    if (res) toast(on ? `${checkTitle(c.id)} runs after the nightly archive scan.` : `${checkTitle(c.id)} no longer runs nightly.`, 'ok');
+  }
+
+  async function setOption(c, key, value) {
+    await call(c.id, `/api/checks/${c.id}`, 'PUT', { options: { [key]: value } });
+  }
+</script>
+
+<div class="back"><a class="btn" href="/archive">← Archive</a></div>
+<h1>Archive checks</h1>
+<p class="sub">Each check looks for one kind of problem. Nothing is deleted until you purge it from Quarantine.</p>
+
+{#if error && !st}
+  <div class="note bad" role="alert">Couldn't load the checks: {error}</div>
+{:else if !st}
+  <p class="muted">Loading…</p>
+{:else}
+  {#if error}<div class="note bad" role="alert">Couldn't refresh the checks: {error}</div>{/if}
+  <div class="card quar">
+    <div><b>Quarantine</b>
+      <span class="muted">
+        {#if st.quarantine.files}{' '}· {plural(st.quarantine.files, 'file', 'files')} · {formatBytes(st.quarantine.bytes)}, waiting for you to purge{:else}{' '}· empty{/if}
+      </span>
+    </div>
+    <span class="spacer"></span>
+    <a class="btn" href="/archive/checks/quarantine">Open quarantine →</a>
+  </div>
+
+  {#each st.checks as c (c.id)}
+    {@const state = checkState(st, c.id)}
+    {@const pill = statusPill(st, c)}
+    {@const meta = CHECKS[c.id] ?? {}}
+    {@const run = st.running && st.running.check === c.id ? st.running : null}
+    {@const problem = runProblem(c)}
+    <section class="card chk">
+      <div class="chk-head">
+        <div class="chk-title">
+          <h2>{checkTitle(c.id)}{#if pill}<span class="pill {pill.cls}">{pill.text}</span>{/if}</h2>
+          <p class="muted small">{meta.blurb ?? ''}</p>
+        </div>
+        <div class="chk-acts">
+          {#if state === 'running'}
+            <button class="btn" disabled={busy === c.id} onclick={() => pause(c.id)}>Pause</button>
+            <button class="btn" disabled={busy === c.id} onclick={() => cancel(c.id)}>Stop</button>
+          {:else if state === 'paused'}
+            {#if run?.paused_by === 'user'}
+              <button class="btn primary" disabled={busy === c.id} onclick={() => resume(c.id)}>Resume</button>
+            {/if}
+            <button class="btn" disabled={busy === c.id} onclick={() => cancel(c.id)}>Stop</button>
+          {:else if state === 'queued'}
+            <button class="btn" disabled={busy === c.id} onclick={() => cancel(c.id)}>Cancel</button>
+          {:else}
+            <button class="btn" class:primary={!c.last} disabled={busy === c.id} onclick={() => runNow(c.id)}>Run now</button>
+            {#if c.open + c.dismissed > 0 || c.last}
+              <a class="btn" class:primary={c.open > 0} href="/archive/checks/{c.id}">{c.open > 0 ? `Review ${c.open.toLocaleString('en-US')} →` : 'Review →'}</a>
+            {/if}
+          {/if}
+        </div>
+      </div>
+
+      {#if run}
+        <div class="run">
+          <div class="phases">
+            {#each phaseSteps(run) as s (s.label)}
+              <span class="phase" class:current={s.state === 'current'} class:done={s.state === 'done'}>{s.state === 'done' ? '✓ ' : ''}{s.label}</span>
+            {/each}
+          </div>
+          <div class="bar" role="progressbar" aria-label="{checkTitle(c.id)} progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={progressPercent(run) ?? undefined}>
+            <i style:width={progressPercent(run) === null ? '0%' : `${progressPercent(run)}%`}></i>
+          </div>
+          <div class="line">{progressLine(run)}</div>
+          {#if run.phase === 'headers'}<div class="muted small">The first run reads every file's header once. Later runs only read new files.</div>{/if}
+          {#if run.current}<div class="mono muted">{run.current}</div>{/if}
+        </div>
+      {:else if !c.last && meta.headers && firstHeaders}
+        <div class="note">The first check that needs file details reads every archive file's header once. For about 150,000 files that's likely under an hour. Imports and promotes still go first.</div>
+      {/if}
+      {#if problem}<div class="note bad">{problem}</div>{/if}
+
+      <div class="chk-foot">
+        <label class="nightly">
+          <input type="checkbox" checked={c.nightly} disabled={busy === c.id} onchange={(e) => setNightly(c, e.currentTarget.checked)} />
+          Run nightly
+        </label>
+        <span class="muted small">{state === 'queued' && run === null ? 'Waiting for the check before it.' : runLine(c, nightlyAt)}</span>
+        <span class="spacer"></span>
+        {#if meta.options?.length}
+          <details class="set">
+            <summary>Settings</summary>
+            <div class="setbox">
+              <CheckOptions options={meta.options} values={c.options} disabled={busy === c.id} onchange={(k, v) => setOption(c, k, v)} />
+            </div>
+          </details>
+        {/if}
+      </div>
+    </section>
+  {/each}
+{/if}

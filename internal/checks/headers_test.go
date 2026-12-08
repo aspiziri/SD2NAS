@@ -1,0 +1,150 @@
+package checks
+
+import (
+	"bytes"
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/aspiziri/SD2NAS/internal/catalog"
+	"github.com/aspiziri/SD2NAS/internal/media/mediatest"
+)
+
+func testJPEG(t *testing.T) []byte {
+	t.Helper()
+	b, err := mediatest.JPEG(mediatest.ExifSpec{Make: "Apple", Model: "iPhone 12", DateTimeOriginal: "2017:06:18 10:00:00"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func testMP4(t *testing.T) []byte {
+	t.Helper()
+	b, err := mediatest.MP4(mediatest.VideoSpec{Timescale: 1000, Duration: 2000, Width: 64, Height: 48, MediaTimescale: 30, SampleCount: 60, SampleDelta: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func testHEIC(t *testing.T) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "heic", "20261204_032517000_iOS.heic"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// box is an ISO media box.
+func box(typ string, body []byte) []byte {
+	b := make([]byte, 8, 8+len(body))
+	binary.BigEndian.PutUint32(b, uint32(8+len(body)))
+	copy(b[4:], typ)
+	return append(b, body...)
+}
+
+// tiffWithStrip is a little-endian TIFF whose IFD0 has one strip at off, n bytes long, in a file of size bytes.
+func tiffWithStrip(off, n uint32, size int) []byte {
+	b := make([]byte, size)
+	copy(b, "II*\x00")
+	binary.LittleEndian.PutUint32(b[4:], 8)
+	binary.LittleEndian.PutUint16(b[8:], 2)
+	e := b[10:]
+	binary.LittleEndian.PutUint16(e[0:], 0x111) // StripOffsets
+	binary.LittleEndian.PutUint16(e[2:], 4)
+	binary.LittleEndian.PutUint32(e[4:], 1)
+	binary.LittleEndian.PutUint32(e[8:], off)
+	binary.LittleEndian.PutUint16(e[12:], 0x117) // StripByteCounts
+	binary.LittleEndian.PutUint16(e[14:], 4)
+	binary.LittleEndian.PutUint32(e[16:], 1)
+	binary.LittleEndian.PutUint32(e[20:], n)
+	return b
+}
+
+func png(end string) []byte {
+	b := append([]byte{}, pngSig...)
+	b = append(b, 0, 0, 0, 13)
+	b = append(b, "IHDR"...)
+	b = append(b, make([]byte, 17)...)
+	b = append(b, 0, 0, 0, 0)
+	b = append(b, end...)
+	return append(b, 0xAE, 0x42, 0x60, 0x82)
+}
+
+func TestReadHeader(t *testing.T) {
+	jpg := testJPEG(t)
+	mp4 := testMP4(t)
+	heic := testHEIC(t)
+	noisy := bytes.Repeat([]byte{1, 2, 3, 4}, 64<<10)
+	zeroTail := append(append(append([]byte{}, jpg[:len(jpg)-2]...), noisy...), make([]byte, 80<<10)...)
+	zeroTail = append(zeroTail, 0xFF, 0xD9)
+	copy(zeroTail[len(zeroTail)-(70<<10):], make([]byte, 70<<10)) // the end marker is gone under the zeros too
+	motion := append(append(append([]byte{}, jpg...), noisy...), box("ftyp", []byte("mp42"))...)
+	riff := func(declared uint32, size int) []byte {
+		b := make([]byte, size)
+		copy(b, "RIFF")
+		binary.LittleEndian.PutUint32(b[4:], declared)
+		copy(b[8:], "AVI ")
+		return b
+	}
+	cases := []struct {
+		name, file string
+		data       []byte
+		want       string
+		expected   int64
+	}{
+		{"empty", "a.jpg", nil, catalog.ProblemEmpty, 0},
+		{"jpeg", "a.JPG", jpg, "", 0},
+		{"jpeg cut", "a.jpg", jpg[:len(jpg)-2], catalog.ProblemTruncated, 0},
+		{"jpeg cut in its header", "a.jpg", jpg[:30], catalog.ProblemTruncated, -1},
+		{"jpeg without SOI", "a.jpg", append([]byte{0, 0}, jpg...), catalog.ProblemUnreadable, 0},
+		{"motion photo", "a.jpg", motion, "", 0},
+		{"zero tail", "a.jpg", zeroTail, catalog.ProblemTruncated, 0},
+		{"mp4", "a.mp4", mp4, "", 0},
+		{"mp4 with media", "a.MOV", append(append([]byte{}, mp4...), box("mdat", noisy[:4096])...), "", 0},
+		{"mp4 cut in mdat", "a.mp4", append(append([]byte{}, mp4...), box("mdat", noisy[:4096])...)[:len(mp4)+100], catalog.ProblemTruncated, int64(len(mp4) + 8 + 4096)},
+		{"mp4 ending in zeros", "a.mp4", append(append([]byte{}, mp4...), box("mdat", append(append([]byte{}, noisy[:200<<10]...), make([]byte, 70<<10)...))...), catalog.ProblemTruncated, 0},
+		{"mov without moov", "a.mov", append(box("ftyp", []byte("qt  ")), box("mdat", noisy[:100])...), catalog.ProblemUnreadable, 0},
+		{"mov cut before moov", "a.mov", append(box("ftyp", []byte("qt  ")), box("mdat", noisy[:4096])...)[:300], catalog.ProblemTruncated, 12 + 8 + 4096},
+		{"not a video", "a.mp4", []byte("hello world, not a video at all"), catalog.ProblemUnreadable, 0},
+		{"heic", "a.HEIC", heic, "", 0},
+		{"heic cut", "a.heic", heic[:len(heic)-200], catalog.ProblemTruncated, int64(len(heic))},
+		{"heic that is a jpeg", "a.heic", jpg, catalog.ProblemUnreadable, 0},
+		{"png", "a.png", png("IEND"), "", 0},
+		{"png cut", "a.png", png("IDAT"), catalog.ProblemTruncated, 0},
+		{"gif", "a.gif", []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00\x3B"), "", 0},
+		{"gif cut", "a.gif", []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00\x00"), catalog.ProblemTruncated, 0},
+		{"tiff", "a.ARW", tiffWithStrip(64, 100, 164), "", 0},
+		{"tiff cut", "a.nef", tiffWithStrip(64, 1000, 164), catalog.ProblemTruncated, 1064},
+		{"tiff without header", "a.dng", jpg, catalog.ProblemUnreadable, 0},
+		{"exif-only arw", "a.arw", mediatest.ARW(mediatest.ExifSpec{Make: "SONY", Model: "ILCE-7M4"}), "", 0},
+		{"avi", "a.avi", riff(100, 108), "", 0},
+		{"avi cut", "a.avi", riff(1000, 108), catalog.ProblemTruncated, 1008},
+		{"unknown format", "a.cr3", heic[:0:0], catalog.ProblemEmpty, 0},
+	}
+	dir := t.TempDir()
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := filepath.Join(dir, string(rune('a'+i))+c.file)
+			if err := os.WriteFile(p, c.data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			h, err := readHeader(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if h.Problem != c.want || (c.expected >= 0 && h.Expected != c.expected) || (c.expected < 0 && h.Expected <= 0) {
+				t.Fatalf("readHeader = %+v; want problem %q, expected size %d", h, c.want, c.expected)
+			}
+			if h.Problem != "" && h.Detail == "" {
+				t.Fatal("a problem without a detail")
+			}
+		})
+	}
+	if _, err := readHeader(filepath.Join(dir, "gone.jpg")); err != errGone {
+		t.Fatalf("a missing file: %v, want errGone", err)
+	}
+}

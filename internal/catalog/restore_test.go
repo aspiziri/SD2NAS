@@ -34,8 +34,8 @@ func TestMigrateV4ToV5(t *testing.T) {
 	}
 	defer d.Close()
 	ctx := t.Context()
-	if v, err := d.Version(ctx); err != nil || v != SchemaVersion || SchemaVersion != 5 {
-		t.Fatalf("version = %d, %v; want 5", v, err)
+	if v, err := d.Version(ctx); err != nil || v != SchemaVersion || SchemaVersion < 5 {
+		t.Fatalf("version = %d, %v; want %d", v, err, SchemaVersion)
 	}
 	if a, err := d.AssetBySHA(ctx, hexN(1)); err != nil || a.State != StateMissing {
 		t.Fatalf("asset = %+v, %v; want it kept, missing", a, err)

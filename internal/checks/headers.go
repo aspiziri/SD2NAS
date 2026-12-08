@@ -1,0 +1,485 @@
+package checks
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/aspiziri/SD2NAS/internal/catalog"
+)
+
+// headerReader is the version of what the header pass learns; asset_meta
+// rows from an older reader are read again. 2: also the EXIF or video
+// header (readMeta).
+const headerReader = 2
+
+// tailSize is how much of a file's end is read: the JPEG end marker, PNG's
+// IEND, a zero-filled tail.
+const tailSize = 64 << 10
+
+// header is what readHeader learned about one file.
+type header struct {
+	Problem  string // catalog.Problem*
+	Detail   string // a sentence for the owner
+	Expected int64  // truncated: the size the layout asks for; 0 = unknown
+}
+
+// errGone: the file wasn't there to read (the indexer's business, not a broken file).
+var errGone = errors.New("checks: the file is gone")
+
+// readHeader reads the start, the layout and the end of the file at p and
+// says whether it looks broken: empty, cut short, or not readable as the
+// format its extension names. It reads a few KB per file, plus the whole
+// entropy-coded data of a JPEG whose last 64 KB hold no end marker.
+func readHeader(p string) (header, error) {
+	f, err := os.Open(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return header{}, errGone
+	}
+	if err != nil {
+		return unreadable("It can't be opened: %v", err), nil
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return unreadable("It can't be read: %v", err), nil
+	}
+	size := fi.Size()
+	if size == 0 {
+		return header{Problem: catalog.ProblemEmpty, Detail: "The file is empty (0 bytes)."}, nil
+	}
+	h, err := readFormat(f, size, strings.ToLower(strings.TrimPrefix(filepath.Ext(p), ".")))
+	if err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+			return header{Problem: catalog.ProblemTruncated, Detail: "The file ends inside its own header."}, nil
+		}
+		return unreadable("It can't be read: %v", err), nil
+	}
+	if h.Problem != "" {
+		return h, nil
+	}
+	if size > 2*tailSize {
+		tail := make([]byte, tailSize)
+		if _, err := f.ReadAt(tail, size-tailSize); err != nil {
+			return unreadable("It can't be read: %v", err), nil
+		}
+		if allZero(tail) {
+			return header{Problem: catalog.ProblemTruncated, Detail: "The last 64 KB are all zeros: the copy probably stopped part way."}, nil
+		}
+	}
+	return h, nil
+}
+
+func unreadable(format string, args ...any) header {
+	return header{Problem: catalog.ProblemUnreadable, Detail: fmt.Sprintf(format, args...)}
+}
+
+func allZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// readFormat dispatches on the extension. An error is a read failure.
+func readFormat(r io.ReaderAt, size int64, ext string) (header, error) {
+	switch ext {
+	case "jpg", "jpeg":
+		return readJPEG(r, size)
+	case "heic", "heif", "hif":
+		return readBMFF(r, size, "meta", "image")
+	case "mp4", "mov", "cr3":
+		return readBMFF(r, size, "moov", "video")
+	case "png":
+		return readPNG(r, size)
+	case "gif":
+		return readGIF(r, size)
+	case "tif", "arw", "cr2", "nef", "dng":
+		return readTIFF(r, size)
+	case "avi":
+		return readAVI(r, size)
+	}
+	return header{}, nil
+}
+
+func readAt(r io.ReaderAt, off int64, n int) ([]byte, error) {
+	b := make([]byte, n)
+	if _, err := r.ReadAt(b, off); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// readJPEG walks the segments up to the first scan, then looks for the end
+// marker: in the last 64 KB, else (a file with data after its image, such
+// as a motion photo) anywhere after the scan.
+func readJPEG(r io.ReaderAt, size int64) (header, error) {
+	if size < 4 {
+		return header{Problem: catalog.ProblemTruncated, Detail: "The file is too short to be a JPEG."}, nil
+	}
+	b, err := readAt(r, 0, 2)
+	if err != nil {
+		return header{}, err
+	}
+	if b[0] != 0xFF || b[1] != 0xD8 {
+		return unreadable("It isn't a JPEG: it has no start marker."), nil
+	}
+	off := int64(2)
+	scan := int64(-1)
+	for i := 0; i < 1000 && scan < 0; i++ {
+		m, err := readAt(r, off, 2)
+		if err != nil {
+			return header{}, err
+		}
+		if m[0] != 0xFF {
+			return unreadable("Its JPEG header is damaged."), nil
+		}
+		if m[1] == 0xFF { // fill byte
+			off++
+			continue
+		}
+		marker := m[1]
+		off += 2
+		if marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+			continue // no length
+		}
+		if marker == 0xD9 {
+			return unreadable("It has no image data: the JPEG ends before its first scan."), nil
+		}
+		l, err := readAt(r, off, 2)
+		if err != nil {
+			return header{}, err
+		}
+		n := int64(binary.BigEndian.Uint16(l))
+		if n < 2 {
+			return unreadable("Its JPEG header is damaged."), nil
+		}
+		if off+n > size {
+			return header{Problem: catalog.ProblemTruncated, Detail: "The file ends inside its JPEG header.", Expected: off + n}, nil
+		}
+		off += n
+		if marker == 0xDA {
+			scan = off
+		}
+	}
+	if scan < 0 {
+		return unreadable("Its JPEG header is damaged."), nil
+	}
+	from := max(scan, size-tailSize)
+	ok, err := findEOI(r, from, size)
+	if err != nil || ok {
+		return header{}, err
+	}
+	if from > scan {
+		if ok, err = findEOI(r, scan, from+1); err != nil || ok {
+			return header{}, err
+		}
+	}
+	return header{Problem: catalog.ProblemTruncated, Detail: "The picture is cut off: the JPEG has no end marker."}, nil
+}
+
+// findEOI reports whether FF D9 occurs in [from, to). Inside entropy-coded
+// data FF is always followed by 00 or a restart marker, so FF D9 after the
+// scan is the end of the image.
+func findEOI(r io.ReaderAt, from, to int64) (bool, error) {
+	const chunk = 1 << 20
+	buf := make([]byte, chunk+1)
+	for off := from; off < to; off += chunk {
+		n := min(int64(chunk+1), to-off)
+		b := buf[:n]
+		if _, err := r.ReadAt(b, off); err != nil && !errors.Is(err, io.EOF) {
+			return false, err
+		}
+		if bytes.Contains(b, []byte{0xFF, 0xD9}) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// readBMFF walks the top-level boxes of an ISO media file (HEIF, MP4, MOV,
+// CR3): a box running past the end is a file cut short; need is the box
+// the format can't do without (meta for HEIF, moov for video).
+func readBMFF(r io.ReaderAt, size int64, need, what string) (header, error) {
+	off := int64(0)
+	seen := map[string]bool{}
+	for i := 0; off < size && i < 10000; i++ {
+		if size-off < 8 {
+			return header{Problem: catalog.ProblemTruncated, Detail: "The file ends inside a box header."}, nil
+		}
+		b, err := readAt(r, off, 8)
+		if err != nil {
+			return header{}, err
+		}
+		n := int64(binary.BigEndian.Uint32(b[:4]))
+		typ := string(b[4:8])
+		if !printable(typ) {
+			if i == 0 {
+				return unreadable("It isn't an ISO media file (%s): it has no box header.", what), nil
+			}
+			return unreadable("Its box layout is damaged at byte %d.", off), nil
+		}
+		if i == 0 && typ != "ftyp" && (need == "meta" || !firstBoxes[typ]) {
+			return unreadable("It isn't an ISO media file (%s): it doesn't start with ftyp.", what), nil
+		}
+		hdr := int64(8)
+		switch n {
+		case 0: // to the end of the file
+			n = size - off
+		case 1:
+			l, err := readAt(r, off+8, 8)
+			if err != nil {
+				return header{}, err
+			}
+			n = int64(binary.BigEndian.Uint64(l))
+			hdr = 16
+		}
+		if n < hdr {
+			return unreadable("Its box layout is damaged at byte %d.", off), nil
+		}
+		seen[typ] = true
+		if off+n > size {
+			if !seen[need] && typ != need {
+				return header{Problem: catalog.ProblemTruncated, Detail: fmt.Sprintf("The file is cut short, and its %s header (%s) is missing.", what, need), Expected: off + n}, nil
+			}
+			return header{Problem: catalog.ProblemTruncated, Detail: fmt.Sprintf("The file is cut short: its %s box runs past the end.", typ), Expected: off + n}, nil
+		}
+		off += n
+	}
+	if !seen[need] {
+		if need == "moov" {
+			return unreadable("No video header (moov) found: the recording probably never finished."), nil
+		}
+		return unreadable("No image header (%s) found.", need), nil
+	}
+	return header{}, nil
+}
+
+// firstBoxes are the boxes an old QuickTime file may start with instead of ftyp.
+var firstBoxes = map[string]bool{"ftyp": true, "moov": true, "mdat": true, "wide": true, "free": true, "skip": true, "pnot": true, "uuid": true}
+
+func printable(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7E {
+			if s[i] != 0xA9 { // QuickTime's © atoms
+				return false
+			}
+		}
+	}
+	return true
+}
+
+var pngSig = []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}
+
+func readPNG(r io.ReaderAt, size int64) (header, error) {
+	if size < int64(len(pngSig))+12 {
+		return header{Problem: catalog.ProblemTruncated, Detail: "The file is too short to be a PNG."}, nil
+	}
+	b, err := readAt(r, 0, len(pngSig))
+	if err != nil {
+		return header{}, err
+	}
+	if !bytes.Equal(b, pngSig) {
+		return unreadable("It isn't a PNG: it has no PNG signature."), nil
+	}
+	t, err := readAt(r, size-12, 12)
+	if err != nil {
+		return header{}, err
+	}
+	if string(t[4:8]) != "IEND" {
+		return header{Problem: catalog.ProblemTruncated, Detail: "The picture is cut off: the PNG has no end chunk."}, nil
+	}
+	return header{}, nil
+}
+
+func readGIF(r io.ReaderAt, size int64) (header, error) {
+	if size < 14 {
+		return header{Problem: catalog.ProblemTruncated, Detail: "The file is too short to be a GIF."}, nil
+	}
+	b, err := readAt(r, 0, 6)
+	if err != nil {
+		return header{}, err
+	}
+	if string(b) != "GIF87a" && string(b) != "GIF89a" {
+		return unreadable("It isn't a GIF: it has no GIF signature."), nil
+	}
+	t, err := readAt(r, size-1, 1)
+	if err != nil {
+		return header{}, err
+	}
+	if t[0] != 0x3B {
+		return header{Problem: catalog.ProblemTruncated, Detail: "The picture is cut off: the GIF has no end marker."}, nil
+	}
+	return header{}, nil
+}
+
+func readAVI(r io.ReaderAt, size int64) (header, error) {
+	if size < 12 {
+		return header{Problem: catalog.ProblemTruncated, Detail: "The file is too short to be an AVI."}, nil
+	}
+	b, err := readAt(r, 0, 12)
+	if err != nil {
+		return header{}, err
+	}
+	if string(b[:4]) != "RIFF" || string(b[8:12]) != "AVI " {
+		return unreadable("It isn't an AVI: it has no RIFF header."), nil
+	}
+	want := int64(binary.LittleEndian.Uint32(b[4:8])) + 8
+	if want > size {
+		return header{Problem: catalog.ProblemTruncated, Detail: "The video is cut short.", Expected: want}, nil
+	}
+	return header{}, nil
+}
+
+// TIFF tags that point at image data, as offset/length pairs.
+var tiffData = [][2]uint16{{0x111, 0x117}, {0x144, 0x145}, {0x201, 0x202}}
+
+const (
+	tagSubIFDs  = 0x14A
+	maxIFDs     = 16
+	maxIFDCount = 4096
+)
+
+// readTIFF reads a TIFF-based file (TIFF and the TIFF-shaped RAWs: ARW,
+// CR2, NEF, DNG): the header, then IFD0, its SubIFDs and the next IFDs,
+// and checks that every strip, tile and embedded preview they point at
+// lies inside the file.
+func readTIFF(r io.ReaderAt, size int64) (header, error) {
+	if size < 8 {
+		return header{Problem: catalog.ProblemTruncated, Detail: "The file is too short to be a TIFF or RAW."}, nil
+	}
+	b, err := readAt(r, 0, 8)
+	if err != nil {
+		return header{}, err
+	}
+	var bo binary.ByteOrder
+	switch {
+	case string(b[:4]) == "II*\x00":
+		bo = binary.LittleEndian
+	case string(b[:4]) == "MM\x00*":
+		bo = binary.BigEndian
+	default:
+		return unreadable("It isn't a TIFF or RAW file: it has no TIFF header."), nil
+	}
+	t := &tiffWalk{r: r, size: size, bo: bo, seen: map[int64]bool{}}
+	t.queue = append(t.queue, int64(bo.Uint32(b[4:8])))
+	for len(t.queue) > 0 && len(t.seen) < maxIFDs {
+		off := t.queue[0]
+		t.queue = t.queue[1:]
+		if off == 0 || t.seen[off] {
+			continue
+		}
+		t.seen[off] = true
+		if h, err := t.ifd(off); err != nil || h.Problem != "" {
+			return h, err
+		}
+	}
+	if t.end > size {
+		return header{Problem: catalog.ProblemTruncated, Detail: "The image data runs past the end of the file.", Expected: t.end}, nil
+	}
+	return header{}, nil
+}
+
+type tiffWalk struct {
+	r     io.ReaderAt
+	size  int64
+	bo    binary.ByteOrder
+	queue []int64
+	seen  map[int64]bool
+	end   int64 // the furthest byte any image data needs
+}
+
+var tiffTypeSize = map[uint16]int64{1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4}
+
+func (t *tiffWalk) ifd(off int64) (header, error) {
+	if off < 8 || off+2 > t.size {
+		return header{Problem: catalog.ProblemTruncated, Detail: "The file ends before its image directory.", Expected: off + 2}, nil
+	}
+	c, err := readAt(t.r, off, 2)
+	if err != nil {
+		return header{}, err
+	}
+	n := int64(t.bo.Uint16(c))
+	if n > maxIFDCount {
+		return unreadable("Its image directory is damaged."), nil
+	}
+	end := off + 2 + 12*n + 4
+	if end > t.size {
+		return header{Problem: catalog.ProblemTruncated, Detail: "The file ends inside its image directory.", Expected: end}, nil
+	}
+	raw, err := readAt(t.r, off+2, int(12*n+4))
+	if err != nil {
+		return header{}, err
+	}
+	vals := map[uint16][]int64{}
+	for i := int64(0); i < n; i++ {
+		e := raw[12*i : 12*i+12]
+		tag, typ, count := t.bo.Uint16(e[0:2]), t.bo.Uint16(e[2:4]), int64(t.bo.Uint32(e[4:8]))
+		if tag != tagSubIFDs && !isDataTag(tag) {
+			continue
+		}
+		if (typ != 3 && typ != 4 && typ != 13) || count == 0 || count > maxIFDCount {
+			continue
+		}
+		vs, err := t.values(e[8:12], typ, count)
+		if err != nil {
+			return header{}, err
+		}
+		if vs == nil {
+			return header{Problem: catalog.ProblemTruncated, Detail: "The file ends inside its image directory."}, nil
+		}
+		vals[tag] = vs
+	}
+	for _, p := range tiffData {
+		offs, lens := vals[p[0]], vals[p[1]]
+		for i := 0; i < len(offs) && i < len(lens); i++ {
+			t.end = max(t.end, offs[i]+lens[i])
+		}
+	}
+	t.queue = append(t.queue, vals[tagSubIFDs]...)
+	t.queue = append(t.queue, int64(t.bo.Uint32(raw[12*n:])))
+	return header{}, nil
+}
+
+func isDataTag(tag uint16) bool {
+	for _, p := range tiffData {
+		if tag == p[0] || tag == p[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// values reads an entry's SHORT or LONG values: inline when they fit in 4
+// bytes, else at the offset given. nil: they lie past the end.
+func (t *tiffWalk) values(inline []byte, typ uint16, count int64) ([]int64, error) {
+	sz := tiffTypeSize[typ]
+	b := inline
+	if sz*count > 4 {
+		off := int64(t.bo.Uint32(inline))
+		if off+sz*count > t.size {
+			return nil, nil
+		}
+		var err error
+		if b, err = readAt(t.r, off, int(sz*count)); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]int64, count)
+	for i := range count {
+		if sz == 2 {
+			out[i] = int64(t.bo.Uint16(b[2*i:]))
+		} else {
+			out[i] = int64(t.bo.Uint32(b[4*i:]))
+		}
+	}
+	return out, nil
+}

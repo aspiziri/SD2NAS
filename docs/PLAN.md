@@ -268,7 +268,7 @@ identical first and last 64 KB is a safe match for camera files. A
 path, new hash), it stores the new hash and keeps the old one in `aliases` and
 the old fingerprint in `fingerprints`. The untouched original on the card still
 matches.
-Schema version 3 adds the `missing` ingest outcome (`ingests.missing`), `archive_copies` (other archive paths holding an asset's content), `archive_changes` ("changed since indexed"), `archive_scans` (the indexer's passes and backups), and `assets.checked_at` / `promoted_at`. A change in place moves the old fingerprints (their values are kept), aliases and ingest history to the new hash. Schema version 4 adds `notifications` (the notices queue: unique key, taken_at). Schema version 5 adds `restore_requests` (the owner's "re-import missing files" requests, §10).
+Schema version 3 adds the `missing` ingest outcome (`ingests.missing`), `archive_copies` (other archive paths holding an asset's content), `archive_changes` ("changed since indexed"), `archive_scans` (the indexer's passes and backups), and `assets.checked_at` / `promoted_at`. A change in place moves the old fingerprints (their values are kept), aliases and ingest history to the new hash. Schema version 4 adds `notifications` (the notices queue: unique key, taken_at). Schema version 5 adds `restore_requests` (the owner's "re-import missing files" requests, §10). Schema version 6 (M8) adds the archive checks' `check_config`, `check_runs`, `check_findings`, `asset_meta` (what the checks' header pass read from each content hash) and `quarantine`; version 7 adds the metadata columns to `asset_meta` (capture time, camera, size, Software, duration, dHash).
 
 **Culled stays remembered:** culling or discarding deletes the file and sets
 `state = culled`, `rel_path = NULL`. The row and fingerprint stay, so it's
@@ -481,6 +481,18 @@ GET    /api/archive/folders              ?depth=N  archive folders N levels down
 POST   /api/archive/changed/accept
 POST   /api/archive/missing/ignore   {sha256}  a missing file deleted on purpose: culled, keeping its path
 POST   /api/archive/missing/unignore {sha256}  missing again
+
+GET    /api/checks                       the archive checks' status (M8); event checks.progress
+PUT    /api/checks/{id}                  {nightly?, options?}
+POST   /api/checks/{id}/run              queue a run; DELETE cancels it (or stops it while it runs)
+POST   /api/checks/pause | resume
+GET    /api/checks/{id}/findings         ?state=open|dismissed
+POST   /api/checks/{id}/dismiss | undismiss   {ids[]}
+POST   /api/checks/{id}/quarantine       {items: [{id, remove[]}]}
+GET    /api/quarantine
+POST   /api/quarantine/restore           {ids[]}
+POST   /api/quarantine/purge/preview     {ids[]}  what a purge would do; changes nothing
+POST   /api/quarantine/purge             {ids[]}
 
 GET    /api/settings
 PUT    /api/settings
@@ -967,3 +979,13 @@ Implementation plan: `docs/plans/m7-polish.md`.
 3. Optional: the password, as the README says (the template's **Password (SD2NAS_TOKEN)** variable and `SD2NAS_TOKEN` in `sd2nas.cfg`); then insert a card and check the notice still arrives (the script sends the token).
 4. Open Settings; set "Daily notice at" if 09:00 doesn't suit.
 5. With a real card: Shift times on a staged folder (+1 h, then −1 h back), and the List/Timeline views on the phone.
+
+### M8: Archive checks
+- [x] Checks framework: queue, Run now, Run nightly (off by default, after the nightly archive pass), pause and stop, a header pass that reads each new file once
+- [x] Quarantine under `Management/SD2NAS/Quarantine/<day>/`, restore and purge, with the folder lock, the size and modified-time re-check and never the last copy
+- [x] Exact duplicates and broken files
+- [x] Metadata pass and HEIC/JPG twins (same folder and name, confirmed by thumbnail dHash, HEIC kept)
+- [x] Bad capture dates and folder/date mismatch
+- [ ] First run against the real archive (the owner's): note how long the first header pass takes for ~150k files
+
+Implementation plan: `docs/plans/m8-archive-checks.md`. The checks live under Archive → Checks (`/archive/checks`), with a summary card on the Archive page; the Archive tab's badge adds open broken files. SD2NAS never edits or renames anything in `Archive/`: quarantining is a rename out of it, and bad dates and folder mismatches only say where to fix them.

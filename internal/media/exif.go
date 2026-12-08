@@ -20,6 +20,9 @@ type ExifData struct {
 	Camera     string    // "Make Model" when both are present
 	OffsetTime string    // OffsetTimeOriginal as written (e.g. "+02:00"); "" when absent
 	GPSTime    time.Time // GPSDateStamp + GPSTimeStamp in UTC; zero when absent or malformed
+	Software   string    // the Software tag (the editor or converter that last wrote the file); "" when absent
+	Width      int       // PixelXDimension/PixelYDimension; 0 when absent
+	Height     int
 	// Warning holds problems that did not stop the read but that a caller
 	// may want to report: goexif's non-critical decode error (a broken
 	// sub-IFD, partial data was used), a DateTime[Original] string that is
@@ -79,6 +82,12 @@ func ReadExif(path string) (_ *ExifData, err error) {
 	if okMake && okModel {
 		d.Camera = mk + " " + md
 	}
+	d.Software, _ = strTag(x, exif.Software)
+	w, okW := intTag(x, exif.PixelXDimension)
+	h, okH := intTag(x, exif.PixelYDimension)
+	if okW && okH && w > 0 && h > 0 {
+		d.Width, d.Height = w, h
+	}
 	// OffsetTimeOriginal is an advisory time-zone hint: a failure to read it
 	// is a warning, not a failed read.
 	if d.OffsetTime, err = offsetTimeOriginal(x); err != nil {
@@ -114,6 +123,18 @@ func strTag(x *exif.Exif, name exif.FieldName) (string, bool) {
 		return "", false
 	}
 	return strings.TrimSpace(s), true
+}
+
+func intTag(x *exif.Exif, name exif.FieldName) (int, bool) {
+	t, err := x.Get(name)
+	if err != nil {
+		return 0, false
+	}
+	n, err := t.Int(0)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 const tagOffsetTimeOriginal = 0x9011

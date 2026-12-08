@@ -35,6 +35,10 @@ type Config struct {
 	Busy       func() bool      // an import is running or queued, or a promote runs: wait between files; nil: never
 	Now        func() time.Time // nil: time.Now
 	Log        *slog.Logger     // nil: slog.Default()
+	// AfterNightly runs once the nightly pass has ended (or was skipped
+	// because a pass was already running): the archive checks set to run
+	// nightly go then (M8). nil: nothing.
+	AfterNightly func()
 }
 
 const (
@@ -129,13 +133,14 @@ const msgInterrupted = "SD2NAS stopped before this scan finished"
 
 // Service is the archive indexer.
 type Service struct {
-	db         *catalog.DB
-	photosRoot string
-	locks      Locks
-	busy       func() bool
-	now        func() time.Time
-	log        *slog.Logger
-	rules      media.Rules
+	db           *catalog.DB
+	photosRoot   string
+	locks        Locks
+	busy         func() bool
+	now          func() time.Time
+	log          *slog.Logger
+	rules        media.Rules
+	afterNightly func() // Config.AfterNightly
 
 	// Seams for tests; a blocking hook must also select on its ctx.
 	readDir       func(string) ([]os.DirEntry, error)
@@ -178,7 +183,7 @@ func New(cfg Config) (*Service, error) {
 	}
 	s := &Service{
 		db: cfg.DB, photosRoot: cfg.PhotosRoot, locks: cfg.Locks, busy: cfg.Busy,
-		now: cfg.Now, log: cfg.Log, rules: media.DefaultRules(),
+		now: cfg.Now, log: cfg.Log, rules: media.DefaultRules(), afterNightly: cfg.AfterNightly,
 		readDir:     os.ReadDir,
 		fingerprint: media.QuickFingerprint,
 		wake:        make(chan struct{}, 1),
@@ -368,6 +373,9 @@ func (s *Service) startPass(trigger string, full bool) bool {
 		defer s.pass.Unlock()
 		if _, err := s.runPass(s.bgCtx, trigger, full); err != nil {
 			s.log.Error("archive scan failed", "trigger", trigger, "err", err)
+		}
+		if trigger == TriggerNightly && s.afterNightly != nil && s.bgCtx.Err() == nil {
+			s.afterNightly()
 		}
 	}()
 	return true

@@ -13,6 +13,9 @@
   import Staging from './pages/Staging.svelte';
   import Folder from './pages/Folder.svelte';
   import Archive from './pages/Archive.svelte';
+  import Checks from './pages/Checks.svelte';
+  import CheckReview from './pages/CheckReview.svelte';
+  import Quarantine from './pages/Quarantine.svelte';
   import Settings from './pages/Settings.svelte';
   import Login from './pages/Login.svelte';
 
@@ -69,6 +72,10 @@
     m = match('/staging/:id', p);
     if (m) return { tab: 'staging', view: 'folder', id: m.id };
     if (p === '/archive') return { tab: 'archive', view: 'archive' };
+    if (p === '/archive/checks') return { tab: 'archive', view: 'checks' };
+    if (p === '/archive/checks/quarantine') return { tab: 'archive', view: 'quarantine' };
+    m = match('/archive/checks/:id', p);
+    if (m) return { tab: 'archive', view: 'check', id: m.id };
     if (p === '/settings') return { tab: 'settings', view: 'settings' };
     return { tab: '', view: 'not-found' };
   });
@@ -95,6 +102,12 @@
       {#key page.id}<Folder id={page.id} />{/key}
     {:else if page.view === 'archive'}
       <Archive />
+    {:else if page.view === 'checks'}
+      <Checks />
+    {:else if page.view === 'quarantine'}
+      <Quarantine />
+    {:else if page.view === 'check'}
+      {#key page.id}<CheckReview id={page.id} />{/key}
     {:else if page.view === 'settings'}
       <Settings />
     {:else}

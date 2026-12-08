@@ -1,0 +1,51 @@
+<script>
+  // Bad capture dates (screen 07): photos grouped by folder, with their date
+  // and why it looks wrong. Dismiss folder dismisses a whole group.
+  import Thumb from '../Thumb.svelte';
+  import { plural } from '../../lib/messages.js';
+  import { pickState, toggleAll } from '../../lib/selection.js';
+  import { leaf, bare, fileName, extOf, dateReason, captureLabel } from '../../lib/checks.js';
+
+  let { groups, selected, ontoggle, onselect, ondismiss = null } = $props();
+
+  function indeterminate(node, on) {
+    node.indeterminate = on;
+    return { update: (v) => (node.indeterminate = v) };
+  }
+</script>
+
+{#each groups as g (g.folder)}
+  {@const ids = g.findings.map((f) => f.id)}
+  {@const pick = pickState(selected, ids)}
+  <div class="group">
+    <div class="head" class:all={pick.state === 'all'}>
+      <label class="check">
+        <input type="checkbox" checked={pick.state === 'all'} use:indeterminate={pick.state === 'some'}
+          onchange={() => onselect(toggleAll(selected, ids))} aria-label="Select every photo in {leaf(g.folder)}" />
+      </label>
+      <div class="title">
+        <div class="name">{leaf(g.folder)}</div>
+        <div class="line small muted"><span class="mono">{bare(g.folder)}/</span><span>{plural(g.findings.length, 'photo', 'photos')}</span></div>
+      </div>
+      {#if ondismiss}<button class="btn link headact" onclick={() => ondismiss(ids)}>Dismiss folder</button>{/if}
+    </div>
+    <div class="rows">
+      {#each g.findings as f (f.id)}
+        {@const on = selected.has(f.id)}
+        {@const m = f.members[0]}
+        <div class="lrow" class:sel={on}>
+          <button class="lpick" onclick={() => ontoggle(f.id)} aria-pressed={on} aria-label="{on ? 'Unselect' : 'Select'} {fileName(m.rel_path)}">
+            <span class="box" class:on>✓</span>
+          </button>
+          <div class="lbody">
+            <span class="lthumb"><Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} /></span>
+            <div class="linfo">
+              <span class="lname">{fileName(m.rel_path)}</span>
+              <span class="lmeta"><span class:mono={!!m.capture_time}>{captureLabel(m)}</span><span class="pill warn">{dateReason(f)}</span></span>
+            </div>
+          </div>
+        </div>
+      {/each}
+    </div>
+  </div>
+{/each}

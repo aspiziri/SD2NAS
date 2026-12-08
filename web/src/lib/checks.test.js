@@ -1,0 +1,142 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  countLabel, countClass, checkState, statusPill, runProblem, phaseSteps, progressPercent, progressLine,
+  groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, removals, removalBytes, removalCount,
+  brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, brokenOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine,
+} from './checks.js';
+
+const last = { finished_at: '2026-12-08T03:21:00Z', found: 1 };
+
+test('countLabel and countClass', () => {
+  assert.equal(countLabel({ id: 'duplicates', open: 0 }), 'Not run yet');
+  assert.equal(countLabel({ id: 'duplicates', open: 0, last }), 'Nothing found');
+  assert.equal(countLabel({ id: 'duplicates', open: 48, last }), '48 groups');
+  assert.equal(countLabel({ id: 'broken', open: 1, last }), '1 file');
+  assert.equal(countClass({ id: 'broken', open: 3, last }), 'bad');
+  assert.equal(countClass({ id: 'duplicates', open: 3, last }), 'warn');
+  assert.equal(countClass({ id: 'duplicates', open: 0, last }), 'muted');
+});
+
+test('checkState and statusPill', () => {
+  const st = { running: { check: 'broken', paused_by: '' }, queued: ['duplicates'] };
+  assert.equal(checkState(st, 'broken'), 'running');
+  assert.equal(checkState(st, 'duplicates'), 'queued');
+  assert.equal(checkState({ running: { check: 'broken', paused_by: 'busy' }, queued: [] }, 'broken'), 'paused');
+  assert.equal(checkState(st, 'other'), 'idle');
+  assert.deepEqual(statusPill(st, { id: 'broken' }), { text: 'Running', cls: 'acc' });
+  assert.deepEqual(statusPill({ queued: [] }, { id: 'x', open: 0 }), { text: 'Not run yet', cls: '' });
+  assert.deepEqual(statusPill({ queued: [] }, { id: 'duplicates', open: 1200, last }), { text: '1,200 open', cls: 'warn' });
+  assert.deepEqual(statusPill({ queued: [] }, { id: 'broken', open: 0, last }), { text: '✓ Nothing found', cls: 'ok' });
+});
+
+test('runProblem says whether the list is from the run before', () => {
+  assert.equal(runProblem({ last }), '');
+  assert.match(runProblem({ open: 9, dismissed: 0, last: { ...last, error: "Archive/ isn't there." } }), /failed at .*Archive\/ isn't there\. The list is from the run before\.$/);
+  assert.match(runProblem({ open: 0, dismissed: 0, last: { ...last, stopped: true, error: 'x' } }), /was stopped at [^.]*\.$/);
+});
+
+test('phases and progress', () => {
+  const p = { phases: ['index', 'headers', 'checking'], phase: 'headers', done: 61204, total: 152418, paused_by: '' };
+  assert.deepEqual(phaseSteps(p).map((s) => s.state), ['done', 'current', 'todo']);
+  assert.equal(phaseSteps(p)[1].label, 'Reading file headers');
+  assert.equal(progressPercent(p), 40);
+  assert.equal(progressPercent({ ...p, total: 0 }), null);
+  assert.equal(progressLine(p), '61,204 of 152,418 files');
+  assert.equal(progressLine({ ...p, paused_by: 'busy' }), 'Waiting for an import or promote to finish. It carries on by itself.');
+  assert.equal(progressLine({ ...p, paused_by: 'user' }), 'Paused. Press Resume to carry on.');
+  assert.equal(progressLine({ ...p, phase: 'index', total: 0 }), 'Reading the index…');
+});
+
+const dup = (id, folder, paths) => ({
+  id, folder, members: paths.map((p, i) => ({ rel_path: p, size: 10 * (i + 1), keep: i === 0 })),
+});
+
+test('duplicates: groups, labels and keeps', () => {
+  const a = dup(1, 'Archive/2019-08 - misc\nArchive/2019-08-10 - Lake', ['Archive/2019-08-10 - Lake/a.NEF', 'Archive/2019-08 - misc/a.NEF']);
+  const b = dup(2, 'Archive/2019-08 - misc\nArchive/2019-08-10 - Lake', ['Archive/2019-08 - misc/b.NEF', 'Archive/2019-08-10 - Lake/b.NEF']);
+  const c = dup(3, 'Archive/x\nArchive/y\nArchive/z', ['Archive/x/Selects/c.jpg', 'Archive/y/c.jpg', 'Archive/z/c.jpg']);
+  const groups = groupByFolder([a, b, c]);
+  assert.equal(groups.length, 2);
+  assert.equal(folderPairLabel(groups[0].folder), '2019-08 - misc ⇄ 2019-08-10 - Lake');
+  assert.equal(folderPairLabel(groups[1].folder), 'Copies in 3 folders');
+  assert.equal(sessionOf('Archive/x/Selects/c.jpg'), 'Archive/x');
+  assert.equal(sessionOf('Archive/2019/2019-08-10 - Lake/a.NEF'), 'Archive/2019/2019-08-10 - Lake');
+  let keep = defaultKeep([a, b, c]);
+  assert.deepEqual(keep, { 1: 'Archive/2019-08-10 - Lake/a.NEF', 2: 'Archive/2019-08 - misc/b.NEF', 3: 'Archive/x/Selects/c.jpg' });
+  assert.equal(keptFolder(keep, [a, b]), '');
+  keep = keepIn(keep, [a, b], 'Archive/2019-08-10 - Lake');
+  assert.equal(keptFolder(keep, [a, b]), 'Archive/2019-08-10 - Lake');
+  const items = removals([a, b, c], new Set([1, 2]), keep);
+  assert.deepEqual(items, [{ id: 1, remove: ['Archive/2019-08 - misc/a.NEF'] }, { id: 2, remove: ['Archive/2019-08 - misc/b.NEF'] }]);
+  assert.equal(removalBytes([a, b, c], items), 20 + 10);
+  assert.equal(removalCount(items), 2);
+  // Without a keep map the suggestion (keep: true) stays.
+  assert.deepEqual(removals([c], new Set([3])), [{ id: 3, remove: ['Archive/y/c.jpg', 'Archive/z/c.jpg'] }]);
+});
+
+test('broken file labels', () => {
+  const f = (reason, size, expected) => ({ reason, expected_size: expected, members: [{ size }] });
+  assert.equal(brokenLabel(f('empty', 0, 0)), 'Empty · 0 bytes');
+  assert.equal(brokenLabel(f('truncated', 1_200_000, 4_800_000)), 'Cut short · 1.2 of 4.8 MB');
+  assert.equal(brokenLabel(f('truncated', 1_200_000, 0)), 'Cut short');
+  assert.equal(brokenLabel(f('unreadable', 5, 0)), "Can't be read");
+  assert.equal(ingestLine({}), 'Indexed before SD2NAS: no import to get it from.');
+  assert.match(ingestLine({ ingest: { card: 'EOS_DIGITAL', at: '2025-04-03T10:00:00Z' } }), /^Imported 2025-04-0\d from card EOS_DIGITAL\.$/);
+});
+
+test('purge dialog wording', () => {
+  assert.equal(purgeTitle({ purgeable: 298 }), 'Purge 298 files?');
+  assert.deepEqual(purgeNotes({ purgeable: 3, kept_gone: [], missing: 0 }).map((n) => n.cls), ['ok']);
+  const gone = purgeNotes({ purgeable: 296, kept_gone: [{}, {}], missing: 1 });
+  assert.equal(gone[0].cls, 'bad');
+  assert.match(gone[0].text, /^The copy kept for 2 of these files isn't in the archive any more\. Those are left out/);
+  assert.equal(gone[1].cls, 'warn');
+});
+
+test('action toasts', () => {
+  assert.deepEqual(actionToast('Quarantined', { done: 3, left: [] }), { text: 'Quarantined 3 files.', kind: 'ok' });
+  const t = actionToast('Quarantined', { done: 295, left: [{ reason: 'It changed.' }, { reason: 'It changed.' }, { reason: 'It changed.' }] }, ['JPG', 'JPGs']);
+  assert.equal(t.text, 'Quarantined 295 JPGs. 3 JPGs were left in place: It changed.');
+  assert.equal(t.kind, 'warn');
+  assert.equal(actionToast('Restored', { done: 0, left: [{ reason: 'x' }] }).kind, 'bad');
+});
+
+test('footers, badge and paths', () => {
+  assert.equal(nightlyLine([{ id: 'duplicates', nightly: true }, { id: 'broken', nightly: false }]), 'Nightly: Exact duplicates.');
+  assert.equal(nightlyLine([{ id: 'broken', nightly: false }]), 'No check runs nightly.');
+  assert.equal(brokenOpen({ checks: [{ id: 'broken', open: 3 }] }), 3);
+  assert.equal(brokenOpen(null), 0);
+  assert.equal(badgeText(150), '99+');
+  assert.equal(badgeText(12), '12');
+  assert.equal(dirOf('Archive/2012/2012-03-03 - Snow/IMG_0931.JPG'), '2012/2012-03-03 - Snow/');
+  assert.equal(leaf('Archive/2019/2019-08-10 - Lake'), '2019-08-10 - Lake');
+});
+
+test('localDay', () => {
+  assert.equal(localDay(new Date(2026, 11, 7, 23, 30)), '2026-12-07');
+});
+
+test('HEIC/JPG helpers', () => {
+  const f = { members: [{ rel_path: 'Archive/a/IMG_4012.HEIC', width: 4032, height: 3024 }, { rel_path: 'Archive/a/IMG_4012.jpg' }] };
+  assert.equal(stem(f.members[0].rel_path), 'IMG_4012');
+  assert.equal(extOf(f.members[0].rel_path), 'HEIC');
+  assert.equal(swapped(f, 'Archive/a/IMG_4012.HEIC'), 'Archive/a/IMG_4012.jpg');
+  assert.equal(dims(f.members[0]), '4032×3024');
+  assert.equal(dims(f.members[1]), '');
+  const noun = CHECKS.heic_jpg.nounFor;
+  assert.deepEqual(noun([{ remove: ['a/x.jpg'] }, { remove: ['b/y.JPEG'] }]), ['JPG', 'JPGs']);
+  assert.deepEqual(noun([{ remove: ['a/x.jpg'] }, { remove: ['b/y.HEIC'] }]), ['file', 'files']);
+  assert.equal(CHECKS.heic_jpg.summary({ open: 3 }, [{ folder: 'a' }, { folder: 'a' }, { folder: 'b' }]), '3 pairs in 2 folders');
+});
+
+test('date check wording', () => {
+  assert.equal(dateReason({ reason: 'reset' }), 'Camera reset date');
+  assert.equal(captureLabel({ capture_time: '2000-01-01T00:00:14' }), '2000-01-01 00:00:14');
+  assert.equal(captureLabel({}), 'No date in the file');
+  const f = { outside: 41, total: 52, from: '2015-07-04', to: '2015-07-05', folder_date: '2014-07-04' };
+  assert.equal(mismatchLine(f), "41 of 52 photos were taken 2015-07-04 – 2015-07-05, a year after the folder's date.");
+  assert.equal(mismatchLine({ outside: 118, total: 187, from: '2021-01-02', to: '2021-01-30', folder_date: '2020-12' }), '118 of 187 photos were taken in 2021-01.');
+  assert.equal(mismatchLine({ outside: 5, total: 9, from: '2018-03-01', to: '2018-03-01', folder_date: '2014-07-04' }), "5 of 9 photos were taken 2018-03-01, about 4 years after the folder's date.");
+  assert.equal(mismatchLine({ outside: 6, total: 8, from: '2014-03-01', to: '2014-03-09', folder_date: '2014-07-04' }), "6 of 8 photos were taken 2014-03-01 – 2014-03-09, 4 months before the folder's date.");
+});

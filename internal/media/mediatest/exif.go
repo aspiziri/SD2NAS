@@ -18,6 +18,8 @@ type ExifSpec struct {
 	OffsetTimeOriginal string       // "+02:00"
 	GPSDate            string       // "2006:01:02"; "" omits the whole GPS IFD
 	GPSTime            [3][2]uint32 // hour, minute, second as {numerator, denominator}
+	Software           string       // IFD0 Software; "" omits
+	Width, Height      uint32       // Exif PixelXDimension/PixelYDimension; 0 omits
 }
 
 type entry struct {
@@ -43,11 +45,20 @@ func TIFF(order binary.ByteOrder, s ExifSpec) []byte {
 	if s.Model != "" {
 		ifd0 = append(ifd0, ascii(0x0110, s.Model))
 	}
+	if s.Software != "" {
+		ifd0 = append(ifd0, ascii(0x0131, s.Software))
+	}
 	if s.DateTimeOriginal != "" {
 		exifIFD = append(exifIFD, ascii(0x9003, s.DateTimeOriginal))
 	}
 	if s.OffsetTimeOriginal != "" {
 		exifIFD = append(exifIFD, ascii(0x9011, s.OffsetTimeOriginal))
+	}
+	if s.Width != 0 && s.Height != 0 {
+		w, h := make([]byte, 4), make([]byte, 4)
+		order.PutUint32(w, s.Width)
+		order.PutUint32(h, s.Height)
+		exifIFD = append(exifIFD, entry{0xA002, 4, 1, w}, entry{0xA003, 4, 1, h})
 	}
 	if s.GPSDate != "" {
 		rats := make([]byte, 24)

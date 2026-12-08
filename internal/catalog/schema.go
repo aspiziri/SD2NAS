@@ -2,7 +2,7 @@ package catalog
 
 // migrations[i] upgrades a database from user_version i to i+1. Append only;
 // never edit a migration that has shipped.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8}
 
 const schemaV1 = `
 CREATE TABLE ingests (
@@ -203,4 +203,96 @@ CREATE TABLE restore_requests (
   sha256       BLOB PRIMARY KEY CHECK (length(sha256) = 32),
   requested_at TEXT NOT NULL
 );
+`
+
+// schemaV6 (M8): archive checks. A check lists findings for the owner to
+// review; acting on one moves files into a quarantine folder outside
+// Archive/ until the owner restores or purges them. asset_meta caches what
+// the checks' header pass read from each content hash, so later runs only
+// read new content. JSON columns are owned by internal/checks.
+const schemaV6 = `
+CREATE TABLE check_config (
+  check_id TEXT PRIMARY KEY,
+  nightly  INTEGER NOT NULL DEFAULT 0,   -- run after the nightly archive pass
+  options  TEXT NOT NULL DEFAULT ''      -- JSON; '' = the check's defaults
+);
+
+-- A run with NULL finished_at is running (or the process died).
+CREATE TABLE check_runs (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  check_id    TEXT NOT NULL,
+  trigger     TEXT NOT NULL CHECK (trigger IN ('manual','nightly')),
+  started_at  TEXT NOT NULL,
+  finished_at TEXT,
+  result      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX check_runs_check ON check_runs(check_id, id);
+
+-- key is stable across runs, so a dismissed finding stays dismissed.
+CREATE TABLE check_findings (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  check_id   TEXT NOT NULL,
+  key        TEXT NOT NULL,
+  state      TEXT NOT NULL CHECK (state IN ('open','dismissed','resolved')),
+  possible   INTEGER NOT NULL DEFAULT 0,  -- the check is less sure: never preselected
+  folder     TEXT NOT NULL DEFAULT '',    -- what the review page groups by
+  data       TEXT NOT NULL,
+  found_at   TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (check_id, key)
+);
+CREATE INDEX check_findings_state ON check_findings(check_id, state);
+
+-- What the header pass read from one content hash; reader is the version of
+-- the reader that wrote the row (an older one is read again).
+CREATE TABLE asset_meta (
+  sha256        BLOB PRIMARY KEY CHECK (length(sha256) = 32),
+  reader        INTEGER NOT NULL,
+  read_at       TEXT NOT NULL,
+  problem       TEXT NOT NULL DEFAULT '' CHECK (problem IN ('','empty','truncated','unreadable')),
+  detail        TEXT NOT NULL DEFAULT '',
+  expected_size INTEGER NOT NULL DEFAULT 0   -- truncated: the size the file's own layout asks for; 0 = unknown
+);
+
+-- Files a check moved out of Archive/, until restored or purged. qpath is
+-- relative to the photos root. kept_* is the copy the file was removed in
+-- favour of (NULL when none); asset_culled: the move culled the asset (no
+-- other archive copy), so a restore makes it archived again.
+CREATE TABLE quarantine (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  check_id       TEXT NOT NULL,
+  day            TEXT NOT NULL,             -- YYYY-MM-DD, the folder under Quarantine/
+  sha256         BLOB NOT NULL CHECK (length(sha256) = 32),
+  rel_path       TEXT NOT NULL,
+  qpath          TEXT NOT NULL UNIQUE,
+  size           INTEGER NOT NULL,
+  mtime          INTEGER NOT NULL,
+  kept_sha256    BLOB,
+  kept_rel_path  TEXT,
+  asset_culled   INTEGER NOT NULL DEFAULT 0,
+  quarantined_at TEXT NOT NULL
+);
+CREATE INDEX quarantine_sha256 ON quarantine(sha256);
+`
+
+// schemaV7 (M8): the metadata pass. The header pass also reads the EXIF or
+// video header: capture time, camera, pixel size, the Software tag and a
+// video's duration, and the HEIC/JPG check stores each picture's dHash.
+// Rows written before (reader 1) are read again.
+const schemaV7 = `
+ALTER TABLE asset_meta ADD COLUMN capture_time   TEXT;                       -- EXIF or mvhd wall clock, 2006-01-02T15:04:05; NULL = none
+ALTER TABLE asset_meta ADD COLUMN capture_source TEXT NOT NULL DEFAULT '';   -- exif | mvhd | ''
+ALTER TABLE asset_meta ADD COLUMN camera         TEXT NOT NULL DEFAULT '';
+ALTER TABLE asset_meta ADD COLUMN width          INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE asset_meta ADD COLUMN height         INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE asset_meta ADD COLUMN software       TEXT NOT NULL DEFAULT '';
+ALTER TABLE asset_meta ADD COLUMN duration       REAL NOT NULL DEFAULT 0;    -- seconds (video)
+ALTER TABLE asset_meta ADD COLUMN dhash          TEXT NOT NULL DEFAULT '';   -- 16 hex digits; '' = not computed
+`
+
+// schemaV8 (M8 review): a quarantine row is written as pending before its
+// file is moved and confirmed after, so a stop between the two leaves a
+// trace: at startup the checks move a pending row's file back.
+const schemaV8 = `
+ALTER TABLE quarantine ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
 `

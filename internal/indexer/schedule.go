@@ -91,5 +91,8 @@ func (s *Service) nightly() {
 	}
 	if !s.startPass(TriggerNightly, false) {
 		s.log.Info("nightly rescan skipped: a scan is already running")
+		if s.afterNightly != nil {
+			s.afterNightly()
+		}
 	}
 }

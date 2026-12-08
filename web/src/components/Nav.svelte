@@ -1,8 +1,11 @@
 <script>
   import { live } from '../lib/live.svelte.js';
+  import { brokenOpen, badgeText } from '../lib/checks.js';
 
   let { tab, version } = $props();
   const importing = $derived(live.current.running !== null || live.current.queued.length > 0);
+  // Changed since indexed, plus open broken files (M8: the one check that may mean a lost photo).
+  const archiveBadge = $derived((live.indexer.changed ?? 0) + brokenOpen(live.checks));
 </script>
 
 <nav class="nav" aria-label="Main">
@@ -19,7 +22,7 @@
   <a href="/archive" class="tab" class:active={tab === 'archive'} aria-current={tab === 'archive' ? 'page' : undefined}>
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8" /><path d="M10 12h4" /></svg>
     <span class="label">Archive</span>
-    {#if live.indexer.changed}<span class="pill warn">{live.indexer.changed}</span>{/if}
+    {#if archiveBadge}<span class="pill warn" title="Changed since indexed, and broken files">{badgeText(archiveBadge)}</span>{/if}
   </a>
   <a href="/settings" class="tab" class:active={tab === 'settings'} aria-current={tab === 'settings' ? 'page' : undefined}>
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" /></svg>
