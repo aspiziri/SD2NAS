@@ -69,10 +69,10 @@ func TestReplaceFindingsKeepsStates(t *testing.T) {
 	at := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
 	if err := d.ReplaceFindings(ctx, "broken", []FindingInput{
 		{Key: "a", Data: "1", Folder: "Archive/x"}, {Key: "b", Data: "2"}, {Key: "c", Data: "3", Possible: true},
-	}, at); err != nil {
+	}, at, at); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.ReplaceFindings(ctx, "other", []FindingInput{{Key: "a", Data: "x"}}, at); err != nil {
+	if err := d.ReplaceFindings(ctx, "other", []FindingInput{{Key: "a", Data: "x"}}, at, at); err != nil {
 		t.Fatal(err)
 	}
 	open, total, err := d.Findings(ctx, "broken", FindingOpen, 10)
@@ -102,7 +102,7 @@ func TestReplaceFindingsKeepsStates(t *testing.T) {
 
 	// The next run finds a (dismissed: stays), b (resolved: open again) and d; c is gone.
 	later := at.Add(time.Hour)
-	if err := d.ReplaceFindings(ctx, "broken", []FindingInput{{Key: "a", Data: "1b"}, {Key: "b", Data: "2b"}, {Key: "d", Data: "4"}}, later); err != nil {
+	if err := d.ReplaceFindings(ctx, "broken", []FindingInput{{Key: "a", Data: "1b"}, {Key: "b", Data: "2b"}, {Key: "d", Data: "4"}}, later, later); err != nil {
 		t.Fatal(err)
 	}
 	byID, err := d.FindingsByID(ctx, "broken", []int64{ids["a"], ids["b"], ids["c"]})
@@ -128,13 +128,43 @@ func TestReplaceFindingsKeepsStates(t *testing.T) {
 	if c := counts["other"]; c != (FindingCount{Open: 1}) {
 		t.Fatalf("the other check = %+v", c)
 	}
-	if err := d.ReplaceFindings(ctx, "broken", nil, later); err != nil {
+	if err := d.ReplaceFindings(ctx, "broken", nil, later, later); err != nil {
 		t.Fatal(err)
 	}
 	if _, total, err := d.Findings(ctx, "broken", FindingDismissed, 10); err != nil || total != 0 {
 		t.Fatalf("after an empty run: %d dismissed, %v", total, err)
 	}
-	if err := d.ReplaceFindings(ctx, "broken", []FindingInput{{Data: "no key"}}, later); err == nil {
+	if err := d.ReplaceFindings(ctx, "broken", []FindingInput{{Data: "no key"}}, later, later); err == nil {
 		t.Fatal("a finding without a key was stored")
+	}
+}
+
+// A run that started before a quarantine doesn't reopen what it resolved (review #5).
+func TestReplaceFindingsKeepsResolvedAfterTheRunStarted(t *testing.T) {
+	d := openTest(t)
+	ctx := t.Context()
+	t1 := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+	if err := d.ReplaceFindings(ctx, "broken", []FindingInput{{Key: "a", Data: "1"}, {Key: "b", Data: "2"}}, t1, t1); err != nil {
+		t.Fatal(err)
+	}
+	open, _, _ := d.Findings(ctx, "broken", FindingOpen, 10)
+	ids := map[string]int64{}
+	for _, f := range open {
+		ids[f.Key] = f.ID
+	}
+	// a is resolved before the next run starts, b while it runs.
+	if _, err := d.SetFindingState(ctx, "broken", []int64{ids["a"]}, []string{FindingOpen}, FindingResolved, t1.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	start := t1.Add(2 * time.Minute)
+	if _, err := d.SetFindingState(ctx, "broken", []int64{ids["b"]}, []string{FindingOpen}, FindingResolved, start.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ReplaceFindings(ctx, "broken", []FindingInput{{Key: "a", Data: "1"}, {Key: "b", Data: "2"}}, start, start.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := d.FindingsByID(ctx, "broken", []int64{ids["a"], ids["b"]})
+	if got[ids["a"]].State != FindingOpen || got[ids["b"]].State != FindingResolved {
+		t.Fatalf("a %s, b %s; want a open again (resolved before the run), b still resolved", got[ids["a"]].State, got[ids["b"]].State)
 	}
 }

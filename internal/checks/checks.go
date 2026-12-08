@@ -666,7 +666,7 @@ func (s *Service) execute(ctx context.Context, c *check, trigger string) {
 			in = append(in, catalog.FindingInput{Key: f.Key, Possible: f.Possible, Folder: f.Folder, Data: string(b)})
 		}
 		if err == nil {
-			err = s.db.ReplaceFindings(dbctx, c.id, in, res.FinishedAt)
+			err = s.db.ReplaceFindings(dbctx, c.id, in, res.StartedAt, res.FinishedAt)
 		}
 		if err != nil {
 			res.Error = err.Error()

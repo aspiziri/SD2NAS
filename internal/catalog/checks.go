@@ -193,12 +193,15 @@ func (d *DB) UnfinishedCheckRuns(ctx context.Context) ([]CheckRun, error) {
 		" FROM check_runs WHERE finished_at IS NULL ORDER BY id")
 }
 
-// ReplaceFindings stores what a run of checkID found: a key found before
-// keeps its id and state (a dismissal stays) and gets the new data; a
-// resolved one that is found again is open again; a new key is open; every
-// earlier finding not found again is deleted.
-func (d *DB) ReplaceFindings(ctx context.Context, checkID string, found []FindingInput, at time.Time) error {
+// ReplaceFindings stores what a run of checkID that started at started
+// found: a key found before keeps its id and state (a dismissal stays) and
+// gets the new data; a resolved one found again is open again, unless it
+// was resolved after the run started (the run read the files before they
+// moved); a new key is open; every earlier finding not found again is
+// deleted.
+func (d *DB) ReplaceFindings(ctx context.Context, checkID string, found []FindingInput, started, at time.Time) error {
 	now := formatTime(at)
+	since := formatTime(started)
 	return d.tx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "CREATE TEMP TABLE IF NOT EXISTS found_keys (key TEXT PRIMARY KEY)"); err != nil {
 			return fmt.Errorf("replace findings %s: %w", checkID, err)
@@ -217,8 +220,8 @@ func (d *DB) ReplaceFindings(ctx context.Context, checkID string, found []Findin
 				VALUES (?,?,'open',?,?,?,?,?)
 				ON CONFLICT(check_id, key) DO UPDATE SET possible = excluded.possible, folder = excluded.folder,
 				data = excluded.data, updated_at = excluded.updated_at,
-				state = CASE WHEN check_findings.state = 'resolved' THEN 'open' ELSE check_findings.state END`,
-				checkID, f.Key, f.Possible, f.Folder, f.Data, now, now)
+				state = CASE WHEN check_findings.state = 'resolved' AND check_findings.updated_at <= ? THEN 'open' ELSE check_findings.state END`,
+				checkID, f.Key, f.Possible, f.Folder, f.Data, now, now, since)
 			if err != nil {
 				return fmt.Errorf("replace findings %s: %w", checkID, err)
 			}
