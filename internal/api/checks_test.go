@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/aspiziri/SD2NAS/internal/checks"
 	"github.com/aspiziri/SD2NAS/internal/indexer"
 	"github.com/aspiziri/SD2NAS/internal/media/mediatest"
+	"github.com/aspiziri/SD2NAS/internal/staging"
 )
 
 func TestChecksArchiveDirMatches(t *testing.T) {
@@ -210,5 +212,59 @@ func TestThumbOfQuarantinedFile(t *testing.T) {
 	rec := send(t, f.s, http.MethodGet, "/api/thumbs/"+sha, "")
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/jpeg" {
 		t.Fatalf("thumb of a quarantined file: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A quarantine holds the lock of every folder above the file, so a promote
+// into a target three levels down (Archive/{year}/{month}/{name}) is refused
+// while the move runs (review #1).
+func TestQuarantineLocksNestedPromoteTargets(t *testing.T) {
+	f := newFullServer(t)
+	pic, err := mediatest.JPEG(mediatest.ExifSpec{DateTimeOriginal: "2019:08:10 12:00:00"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	putArchive(t, f, "2019/08/2019-08-10 - Lake/IMG_1.JPG", string(pic))
+	putArchive(t, f, "2019/08/2019-08 - misc/IMG_1.JPG", string(pic))
+	if _, err := f.idx.Rescan(t.Context(), indexer.TriggerManual, false); err != nil {
+		t.Fatal(err)
+	}
+	var promoteErr error
+	tried := false
+	chk, err := checks.New(checks.Config{DB: f.db, PhotosRoot: f.photos, Held: f.locks.NameHeld,
+		Lock: func(names []string) (func(), error) {
+			release, err := f.locks.TryLockSet(staging.HolderChecks, staging.LockSet{Names: names})
+			if err == nil && !tried {
+				tried = true // what a promote does, while the move holds its locks
+				r, perr := f.locks.TryLockSet(staging.HolderPromote, staging.LockSet{Names: []string{"Archive/2019/08/2019-08-10 - Lake"}})
+				if perr == nil {
+					r()
+				}
+				promoteErr = perr
+			}
+			return release, err
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(chk.Close)
+	if ok, err := chk.Run(checks.CheckDuplicates); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if err := chk.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ff, _, err := chk.Findings(t.Context(), checks.CheckDuplicates, "open")
+	if err != nil || len(ff) != 1 {
+		t.Fatalf("findings = %+v, %v", ff, err)
+	}
+	remove := ff[0].Members[1].RelPath
+	res, err := chk.Quarantine(t.Context(), checks.CheckDuplicates, []checks.Item{{ID: ff[0].ID, Remove: []string{remove}}})
+	if err != nil || res.Done != 1 {
+		t.Fatalf("quarantine = %+v, %v", res, err)
+	}
+	var busy *staging.BusyError
+	if !errors.As(promoteErr, &busy) || busy.Holder != staging.HolderChecks {
+		t.Fatalf("a promote into Archive/2019/08/2019-08-10 - Lake during the move: %v; want refused (held by checks)", promoteErr)
 	}
 }

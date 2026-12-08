@@ -48,17 +48,16 @@ const (
 	whyQChanged  = "Its quarantined file changed size."
 )
 
-// lockNames are the archive folder names whose locks cover rel: the folder
-// right below Archive/ and the one below that, the two levels a promote
-// target can be ({name} or {year}/{name}).
+// lockNames are the archive folder names whose locks cover rel: every
+// folder from the one right below Archive/ down to rel's own folder. A
+// promote target can be any of them ({name}, {year}/{name},
+// {year}/{month}/{name}, or a folder typed in), and name locks only clash
+// on the exact name.
 func lockNames(rel string) []string {
 	parts := strings.Split(strings.TrimPrefix(rel, catalog.ArchiveRoot), "/")
 	var out []string
-	if len(parts) >= 2 {
-		out = append(out, catalog.ArchiveRoot+parts[0])
-	}
-	if len(parts) >= 3 {
-		out = append(out, catalog.ArchiveRoot+parts[0]+"/"+parts[1])
+	for i := 1; i < len(parts); i++ {
+		out = append(out, catalog.ArchiveRoot+strings.Join(parts[:i], "/"))
 	}
 	return out
 }
@@ -315,23 +314,29 @@ func (s *Service) quarantineFile(ctx context.Context, c *check, m Member, kept *
 			move.Cull = true
 		}
 	}
-	qrel, err := s.freeQuarantinePath(day, m.RelPath)
+	var qrel, dst string
+	for try := 0; ; try++ {
+		if qrel, err = s.freeQuarantinePath(day, m.RelPath); err != nil {
+			return "", err
+		}
+		dst = s.abs(qrel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o777); err != nil {
+			return "", err
+		}
+		err = moveNoReplace(s.abs(m.RelPath), dst)
+		if !errors.Is(err, errTaken) || try == 2 {
+			break
+		}
+	}
 	if err != nil {
-		return "", err
-	}
-	move.File.QPath = qrel
-	dst := s.abs(qrel)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o777); err != nil {
-		return "", err
-	}
-	if err := os.Rename(s.abs(m.RelPath), dst); err != nil {
 		if errors.Is(err, syscall.EXDEV) {
 			return whyOtherDisk, nil
 		}
 		return "", err
 	}
+	move.File.QPath = qrel
 	if err := s.db.RecordQuarantine(context.WithoutCancel(ctx), move); err != nil {
-		if back := os.Rename(dst, s.abs(m.RelPath)); back != nil {
+		if back := moveNoReplace(dst, s.abs(m.RelPath)); back != nil {
 			return "", fmt.Errorf("%w; and moving it back from %s failed: %v", err, qrel, back)
 		}
 		if errors.Is(err, catalog.ErrNotFound) || errors.Is(err, catalog.ErrWrongState) {
@@ -446,8 +451,14 @@ func archivePath(rel string) bool {
 	return strings.HasPrefix(rel, catalog.ArchiveRoot) && path.Clean(rel) == rel && filepath.IsLocal(filepath.FromSlash(rel)) && !strings.Contains(rel, "\\")
 }
 
+// quarantinePath reports whether q is a clean local path below the
+// quarantine folder.
+func quarantinePath(q string) bool {
+	return strings.HasPrefix(q, catalog.QuarantineRoot) && path.Clean(q) == q && filepath.IsLocal(filepath.FromSlash(q)) && !strings.Contains(q, "\\")
+}
+
 func (s *Service) restoreFile(ctx context.Context, f catalog.QuarantineFile) (string, error) {
-	if !archivePath(f.RelPath) || !strings.HasPrefix(f.QPath, catalog.QuarantineRoot) || !filepath.IsLocal(filepath.FromSlash(f.QPath)) {
+	if !archivePath(f.RelPath) || !quarantinePath(f.QPath) {
 		return "", fmt.Errorf("quarantined file %d has a path outside the photos share", f.ID)
 	}
 	release, ok := s.lockFor([]string{f.RelPath})
@@ -469,8 +480,11 @@ func (s *Service) restoreFile(ctx context.Context, f catalog.QuarantineFile) (st
 	if err := os.MkdirAll(filepath.Dir(dst), 0o777); err != nil {
 		return "", err
 	}
-	if err := os.Rename(s.abs(f.QPath), dst); err != nil {
-		if errors.Is(err, syscall.EXDEV) {
+	if err := moveNoReplace(s.abs(f.QPath), dst); err != nil {
+		switch {
+		case errors.Is(err, errTaken):
+			return whyTaken, nil
+		case errors.Is(err, syscall.EXDEV):
 			return whyOtherDisk, nil
 		}
 		return "", err
@@ -574,7 +588,7 @@ func (s *Service) Purge(ctx context.Context, ids []int64) (MoveResult, error) {
 	dbctx := context.WithoutCancel(ctx)
 	for _, it := range todo {
 		f := it.f
-		if !strings.HasPrefix(f.QPath, catalog.QuarantineRoot) || !filepath.IsLocal(filepath.FromSlash(f.QPath)) {
+		if !quarantinePath(f.QPath) {
 			res.Left = append(res.Left, Left{RelPath: f.RelPath, Reason: "Its quarantine path is not inside the quarantine folder."})
 			continue
 		}

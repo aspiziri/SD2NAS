@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -62,6 +63,9 @@ func (h *thumbHandlers) source(ctx context.Context, sha string) (thumbs.Source, 
 		}
 		if err != nil {
 			return thumbs.Source{}, err
+		}
+		if path.Clean(relPath) != relPath || !strings.HasPrefix(relPath, catalog.QuarantineRoot) {
+			return thumbs.Source{}, fmt.Errorf("asset %s has a quarantine path outside the quarantine folder: %q", a.SHA256, relPath)
 		}
 	}
 	rel := filepath.FromSlash(relPath)
