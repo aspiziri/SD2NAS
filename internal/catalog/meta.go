@@ -1,0 +1,107 @@
+package catalog
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Problems the header pass can find (asset_meta.problem).
+const (
+	ProblemNone       = ""
+	ProblemEmpty      = "empty"      // 0 bytes
+	ProblemTruncated  = "truncated"  // the file ends before its own layout does
+	ProblemUnreadable = "unreadable" // not the format its name says, or a read error
+)
+
+// AssetMeta is what the checks' header pass read from one content hash.
+type AssetMeta struct {
+	SHA256       string
+	Reader       int // the reader version that wrote it
+	ReadAt       time.Time
+	Problem      string
+	Detail       string
+	ExpectedSize int64 // truncated: the size the file's layout asks for; 0 = unknown
+}
+
+const metaCols = "sha256, reader, read_at, problem, detail, expected_size"
+
+func scanMeta(s scanner) (AssetMeta, error) {
+	var (
+		m    AssetMeta
+		sha  []byte
+		read string
+	)
+	if err := s.Scan(&sha, &m.Reader, &read, &m.Problem, &m.Detail, &m.ExpectedSize); err != nil {
+		return AssetMeta{}, err
+	}
+	m.SHA256 = blobToHex(sha)
+	t, err := parseTime(read)
+	if err != nil {
+		return AssetMeta{}, fmt.Errorf("asset meta %s: parse read_at: %w", m.SHA256, err)
+	}
+	m.ReadAt = t
+	return m, nil
+}
+
+// PutAssetMeta stores m, replacing an earlier read of the same content.
+func (d *DB) PutAssetMeta(ctx context.Context, m AssetMeta) error {
+	sha, err := hexToBlob(m.SHA256)
+	if err != nil {
+		return err
+	}
+	_, err = d.db.ExecContext(ctx, "INSERT OR REPLACE INTO asset_meta ("+metaCols+") VALUES (?,?,?,?,?,?)",
+		sha, m.Reader, formatTime(m.ReadAt), m.Problem, m.Detail, m.ExpectedSize)
+	if err != nil {
+		return fmt.Errorf("put asset meta %s: %w", m.SHA256, err)
+	}
+	return nil
+}
+
+// AssetMetas returns every asset_meta row of an archived asset under
+// Archive/, keyed by hash.
+func (d *DB) AssetMetas(ctx context.Context) (map[string]AssetMeta, error) {
+	lo, hi, err := prefixRange(ArchiveRoot)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.db.QueryContext(ctx, `SELECT m.sha256, m.reader, m.read_at, m.problem, m.detail, m.expected_size
+		FROM asset_meta m JOIN assets a ON a.sha256 = m.sha256
+		WHERE a.state = 'archived' AND a.rel_path >= ? AND a.rel_path < ?`, lo, hi)
+	if err != nil {
+		return nil, fmt.Errorf("asset metas: %w", err)
+	}
+	out := map[string]AssetMeta{}
+	for rows.Next() {
+		m, err := scanMeta(rows)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("asset metas: %w", err), rows.Close())
+		}
+		out[m.SHA256] = m
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errors.Join(fmt.Errorf("asset metas: %w", err), rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("asset metas: %w", err)
+	}
+	return out, nil
+}
+
+// AssetMetaOf returns the asset_meta row of sha; ErrNotFound when it was never read.
+func (d *DB) AssetMetaOf(ctx context.Context, sha string) (AssetMeta, error) {
+	b, err := hexToBlob(sha)
+	if err != nil {
+		return AssetMeta{}, err
+	}
+	m, err := scanMeta(d.db.QueryRowContext(ctx, "SELECT "+metaCols+" FROM asset_meta WHERE sha256 = ?", b))
+	if errors.Is(err, sql.ErrNoRows) {
+		return AssetMeta{}, fmt.Errorf("asset meta %s: %w", sha, ErrNotFound)
+	}
+	if err != nil {
+		return AssetMeta{}, fmt.Errorf("asset meta %s: %w", sha, err)
+	}
+	return m, nil
+}

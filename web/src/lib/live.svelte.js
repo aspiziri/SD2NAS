@@ -13,6 +13,7 @@ export const live = $state({
   promote: null, // the last promote.progress: { running, queued: [...], last }; null until it arrives
   promoteCount: 0, // bumps on every promote.progress; a one-shot GET of the queue checks it (MYPR-466)
   indexer: { version: 0, running: null, last: null, last_backup: null, backing_up: false, pending_full: false, changed: 0, missing: 0, next_scan: null }, // the last indexer.progress
+  checks: { version: 0, running: null, queued: [], checks: [], quarantine: { files: 0, bytes: 0 } }, // the last checks.progress (M8)
 });
 
 let source = null;
@@ -51,6 +52,9 @@ export function connectEvents() {
   });
   source.addEventListener('indexer.progress', (e) => {
     live.indexer = JSON.parse(e.data);
+  });
+  source.addEventListener('checks.progress', (e) => {
+    live.checks = JSON.parse(e.data);
   });
 }
 

@@ -7,6 +7,7 @@
   import { scanPercent, scanLine, progressDetail, scanSummary, sizeChange, lastScanLabel, backupLine, changedHeading } from '../lib/archive.js';
   import { toast } from '../lib/toast.svelte.js';
   import Dialog from '../components/Dialog.svelte';
+  import ChecksCard from '../components/ChecksCard.svelte';
 
   const MAX_ERRORS = 20; // problems listed from the last scan
   const MAX_MISSING = 50; // the server sends at most this many
@@ -220,6 +221,8 @@
       </details>
     {/if}
   </div>
+
+  <ChecksCard />
 
   {#if stats.missing > 0}
     <div class="card">

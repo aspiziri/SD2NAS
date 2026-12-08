@@ -1,0 +1,141 @@
+package checks
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/aspiziri/SD2NAS/internal/catalog"
+	"github.com/aspiziri/SD2NAS/internal/media"
+)
+
+// Member is one file of a finding.
+type Member struct {
+	SHA256  string     `json:"sha256"`
+	RelPath string     `json:"rel_path"`
+	Size    int64      `json:"size"`
+	Kind    media.Kind `json:"kind"`
+	Keep    bool       `json:"keep"` // the suggestion: keep this one (the rest would be quarantined)
+	Width   int        `json:"width,omitempty"`
+	Height  int        `json:"height,omitempty"`
+	Capture string     `json:"capture_time,omitempty"` // YYYY-MM-DDTHH:MM:SS wall clock
+	Note    string     `json:"note,omitempty"`         // e.g. "modified later", "edited in Photoshop"
+}
+
+// IngestRef is the import a file came from.
+type IngestRef struct {
+	ID   int64     `json:"id"`
+	Card string    `json:"card"`
+	At   time.Time `json:"at"`
+	Gone bool      `json:"forgotten,omitempty"`
+}
+
+// Finding is one thing a check found, as stored (Data) and as the API sends it.
+type Finding struct {
+	ID       int64    `json:"id"`
+	Key      string   `json:"key"`
+	State    string   `json:"state"`
+	Possible bool     `json:"possible"`
+	Folder   string   `json:"folder"` // what the review page groups by
+	Members  []Member `json:"members"`
+	Reason   string   `json:"reason"`           // a check's own code
+	Detail   string   `json:"detail,omitempty"` // a sentence
+	Bytes    int64    `json:"bytes"`            // what quarantining the suggested files frees
+
+	ExpectedSize int64      `json:"expected_size,omitempty"` // broken: the size the file's layout asks for
+	Ingest       *IngestRef `json:"ingest,omitempty"`        // broken: where it came from
+	CaptureOne   bool       `json:"capture_one,omitempty"`   // a member sits in a Capture One session
+
+	// folder/date mismatch
+	FolderDate string   `json:"folder_date,omitempty"`
+	Outside    int      `json:"outside,omitempty"`
+	Total      int      `json:"total,omitempty"`
+	From       string   `json:"from,omitempty"` // the outside files' dates, YYYY-MM-DD
+	To         string   `json:"to,omitempty"`
+	Suggest    string   `json:"suggest,omitempty"`
+	Samples    []Member `json:"samples,omitempty"`
+}
+
+// maxFindings is the most findings one request returns.
+const maxFindings = 5000
+
+// Findings returns check id's findings in state (open or dismissed) and how
+// many there are.
+func (s *Service) Findings(ctx context.Context, id, state string) ([]Finding, int, error) {
+	if _, ok := s.byID[id]; !ok {
+		return nil, 0, ErrUnknownCheck
+	}
+	if state != catalog.FindingOpen && state != catalog.FindingDismissed {
+		return nil, 0, badRequest("state must be open or dismissed.")
+	}
+	rows, total, err := s.db.Findings(ctx, id, state, maxFindings)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]Finding, 0, len(rows))
+	for _, row := range rows {
+		f, err := decodeFinding(row)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, f)
+	}
+	return out, total, nil
+}
+
+func decodeFinding(row catalog.Finding) (Finding, error) {
+	var f Finding
+	if err := json.Unmarshal([]byte(row.Data), &f); err != nil {
+		return Finding{}, fmt.Errorf("finding %d of %s: %w", row.ID, row.CheckID, err)
+	}
+	f.ID, f.Key, f.State, f.Possible, f.Folder = row.ID, row.Key, row.State, row.Possible, row.Folder
+	if f.Members == nil {
+		f.Members = []Member{}
+	}
+	return f, nil
+}
+
+// Dismiss marks open findings ids of check id as not a problem.
+func (s *Service) Dismiss(ctx context.Context, id string, ids []int64) (int, error) {
+	return s.setState(ctx, id, ids, catalog.FindingOpen, catalog.FindingDismissed)
+}
+
+// Undismiss opens dismissed findings ids of check id again.
+func (s *Service) Undismiss(ctx context.Context, id string, ids []int64) (int, error) {
+	return s.setState(ctx, id, ids, catalog.FindingDismissed, catalog.FindingOpen)
+}
+
+// maxIDs bounds the ids of one request.
+const maxIDs = 50_000
+
+func (s *Service) setState(ctx context.Context, id string, ids []int64, from, to string) (int, error) {
+	if _, ok := s.byID[id]; !ok {
+		return 0, ErrUnknownCheck
+	}
+	if len(ids) == 0 || len(ids) > maxIDs {
+		return 0, badRequest("Pick between 1 and %d findings.", maxIDs)
+	}
+	n, err := s.db.SetFindingState(ctx, id, ids, []string{from}, to, s.now())
+	if err != nil {
+		return 0, err
+	}
+	return n, s.refresh(context.WithoutCancel(ctx))
+}
+
+// sessionFolder is the folder a file is grouped under: its directory, but
+// a Capture One subfolder (Capture/, Selects/, Videos/ …) counts as its
+// session's, so a session's files group together.
+func sessionFolder(rel string) string {
+	dir := path.Dir(rel)
+	if dir == ArchiveDir || dir == "." {
+		return dir
+	}
+	switch strings.ToLower(path.Base(dir)) {
+	case "capture", "selects", "videos", "output", "trash", "other":
+		return path.Dir(dir)
+	}
+	return dir
+}

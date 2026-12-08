@@ -1,0 +1,250 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/aspiziri/SD2NAS/internal/catalog"
+	"github.com/aspiziri/SD2NAS/internal/checks"
+)
+
+// EventChecksProgress carries the checks Status (M8).
+const EventChecksProgress = "checks.progress"
+
+type checksHandlers struct {
+	svc *checks.Service
+	log *slog.Logger
+}
+
+// MountChecks registers /api/checks/*, /api/quarantine/* and the
+// checks.progress event, and makes Close close svc. Call it before serving.
+func (s *Server) MountChecks(svc *checks.Service) {
+	h := &checksHandlers{svc: svc, log: s.log}
+	s.mux.HandleFunc("GET /api/checks", h.status)
+	s.mux.HandleFunc("POST /api/checks/pause", h.pause)
+	s.mux.HandleFunc("POST /api/checks/resume", h.resume)
+	s.mux.HandleFunc("PUT /api/checks/{id}", h.settings)
+	s.mux.HandleFunc("POST /api/checks/{id}/run", h.run)
+	s.mux.HandleFunc("DELETE /api/checks/{id}/run", h.cancel)
+	s.mux.HandleFunc("GET /api/checks/{id}/findings", h.findings)
+	s.mux.HandleFunc("POST /api/checks/{id}/dismiss", h.dismiss)
+	s.mux.HandleFunc("POST /api/checks/{id}/undismiss", h.undismiss)
+	s.mux.HandleFunc("POST /api/checks/{id}/quarantine", h.quarantine)
+	s.mux.HandleFunc("GET /api/quarantine", h.list)
+	s.mux.HandleFunc("POST /api/quarantine/restore", h.restore)
+	s.mux.HandleFunc("POST /api/quarantine/purge/preview", h.purgePreview)
+	s.mux.HandleFunc("POST /api/quarantine/purge", h.purge)
+	s.hub.AddSnapshot(func() (string, any, error) { return EventChecksProgress, svc.Status(), nil })
+	svc.OnChange(func(st checks.Status) {
+		if err := s.hub.Publish(EventChecksProgress, st); err != nil {
+			s.log.Error("publish checks.progress", "err", err)
+		}
+	})
+	s.closers = append(s.closers, svc.Close)
+}
+
+// fail answers a checks error with a sentence; only unexpected ones are logged.
+func (h *checksHandlers) fail(w http.ResponseWriter, what string, err error) {
+	switch {
+	case errors.Is(err, checks.ErrUnknownCheck):
+		writeError(w, http.StatusNotFound, "There is no such check.")
+	case errors.Is(err, checks.ErrBadRequest):
+		writeError(w, http.StatusBadRequest, checkReason(err))
+	case errors.Is(err, checks.ErrNotRunning):
+		writeJSON(w, http.StatusConflict, opError{Error: "No check is running.", Code: "not_running"})
+	case errors.Is(err, checks.ErrNotQueued):
+		writeJSON(w, http.StatusConflict, opError{Error: "That check isn't queued or running.", Code: "not_queued"})
+	case errors.Is(err, checks.ErrClosed):
+		writeError(w, http.StatusServiceUnavailable, "SD2NAS is shutting down")
+	default:
+		h.log.Error(what, "err", err)
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+// checkReason is the sentence after checks.ErrBadRequest's prefix.
+func checkReason(err error) string {
+	msg := err.Error()
+	if i := strings.LastIndex(msg, checks.ErrBadRequest.Error()+": "); i >= 0 {
+		msg = msg[i+len(checks.ErrBadRequest.Error())+2:]
+	}
+	r, size := utf8.DecodeRuneInString(msg)
+	return string(unicode.ToUpper(r)) + msg[size:]
+}
+
+func (h *checksHandlers) status(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, h.svc.Status())
+}
+
+func (h *checksHandlers) pause(w http.ResponseWriter, r *http.Request) {
+	st, err := h.svc.Pause()
+	if err != nil {
+		h.fail(w, "pause a check", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (h *checksHandlers) resume(w http.ResponseWriter, r *http.Request) {
+	st, err := h.svc.Resume()
+	if err != nil {
+		h.fail(w, "resume a check", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (h *checksHandlers) settings(w http.ResponseWriter, r *http.Request) {
+	var body checks.Settings
+	if err := decodeBody(w, r, &body, smallBody); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sum, err := h.svc.SetSettings(opContext(r), r.PathValue("id"), body)
+	if err != nil {
+		h.fail(w, "change a check's settings", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sum)
+}
+
+func (h *checksHandlers) run(w http.ResponseWriter, r *http.Request) {
+	queued, err := h.svc.Run(r.PathValue("id"))
+	if err != nil {
+		h.fail(w, "run a check", err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]bool{"queued": queued})
+}
+
+func (h *checksHandlers) cancel(w http.ResponseWriter, r *http.Request) {
+	if err := h.svc.Cancel(r.PathValue("id")); err != nil {
+		h.fail(w, "cancel a check", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *checksHandlers) findings(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	state := r.URL.Query().Get("state")
+	if state == "" {
+		state = catalog.FindingOpen
+	}
+	st := h.svc.Status() // before the read: a change in between makes the page load again
+	ff, total, err := h.svc.Findings(r.Context(), id, state)
+	if err != nil {
+		h.fail(w, "list a check's findings", err)
+		return
+	}
+	sum, err := h.svc.Summary(id)
+	if err != nil {
+		h.fail(w, "list a check's findings", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"version": st.Version, "check": sum, "findings": ff, "total": total})
+}
+
+type idsBody struct {
+	IDs []int64 `json:"ids"`
+}
+
+func (h *checksHandlers) dismiss(w http.ResponseWriter, r *http.Request) {
+	h.setState(w, r, "dismiss findings", h.svc.Dismiss)
+}
+
+func (h *checksHandlers) undismiss(w http.ResponseWriter, r *http.Request) {
+	h.setState(w, r, "undismiss findings", h.svc.Undismiss)
+}
+
+func (h *checksHandlers) setState(w http.ResponseWriter, r *http.Request, what string, set func(ctx context.Context, id string, ids []int64) (int, error)) {
+	var body idsBody
+	if err := decodeBody(w, r, &body, largeBody); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	n, err := set(opContext(r), r.PathValue("id"), body.IDs)
+	if err != nil {
+		h.fail(w, what, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"changed": n})
+}
+
+func (h *checksHandlers) quarantine(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Items []checks.Item `json:"items"`
+	}
+	if err := decodeBody(w, r, &body, largeBody); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := h.svc.Quarantine(opContext(r), r.PathValue("id"), body.Items)
+	if err != nil {
+		h.fail(w, "quarantine files", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *checksHandlers) list(w http.ResponseWriter, r *http.Request) {
+	l, err := h.svc.Quarantined(r.Context())
+	if err != nil {
+		h.fail(w, "list the quarantine", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, l)
+}
+
+func (h *checksHandlers) ids(w http.ResponseWriter, r *http.Request) ([]int64, bool) {
+	var body idsBody
+	if err := decodeBody(w, r, &body, largeBody); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return nil, false
+	}
+	return body.IDs, true
+}
+
+func (h *checksHandlers) restore(w http.ResponseWriter, r *http.Request) {
+	ids, ok := h.ids(w, r)
+	if !ok {
+		return
+	}
+	res, err := h.svc.Restore(opContext(r), ids)
+	if err != nil {
+		h.fail(w, "restore quarantined files", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *checksHandlers) purgePreview(w http.ResponseWriter, r *http.Request) {
+	ids, ok := h.ids(w, r)
+	if !ok {
+		return
+	}
+	p, err := h.svc.PurgePreview(r.Context(), ids)
+	if err != nil {
+		h.fail(w, "preview a purge", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (h *checksHandlers) purge(w http.ResponseWriter, r *http.Request) {
+	ids, ok := h.ids(w, r)
+	if !ok {
+		return
+	}
+	res, err := h.svc.Purge(opContext(r), ids)
+	if err != nil {
+		h.fail(w, "purge quarantined files", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

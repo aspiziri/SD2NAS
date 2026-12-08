@@ -1,0 +1,603 @@
+package checks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/aspiziri/SD2NAS/internal/catalog"
+	"github.com/aspiziri/SD2NAS/internal/media"
+)
+
+// Item asks to quarantine some files of one finding.
+type Item struct {
+	ID     int64    `json:"id"`
+	Remove []string `json:"remove"` // members' rel_paths; the rest are kept
+}
+
+// Left is a file an action left where it was, and why.
+type Left struct {
+	RelPath string `json:"rel_path"`
+	Reason  string `json:"reason"`
+}
+
+// MoveResult is what Quarantine, Restore or Purge did.
+type MoveResult struct {
+	Done  int    `json:"done"`
+	Bytes int64  `json:"bytes"`
+	Left  []Left `json:"left"`
+}
+
+// Reasons a file is left in place.
+const (
+	whyChanged   = "It changed since the check ran. Run the check again."
+	whyHandled   = "It was dismissed or handled already."
+	whyBusy      = "A promote is writing into its folder. Try again when it finishes."
+	whyKeptGone  = "The copy to keep is no longer in the archive."
+	whyLastCopy  = "It's the last copy of this file in the archive."
+	whyOtherDisk = "The quarantine folder is on another disk, so it can't be moved there."
+	whyTaken     = "Something else is at its old path now."
+	whyQGone     = "It's no longer in the quarantine folder."
+	whyQChanged  = "Its quarantined file changed size."
+)
+
+// lockNames are the archive folder names whose locks cover rel: the folder
+// right below Archive/ and the one below that, the two levels a promote
+// target can be ({name} or {year}/{name}).
+func lockNames(rel string) []string {
+	parts := strings.Split(strings.TrimPrefix(rel, catalog.ArchiveRoot), "/")
+	var out []string
+	if len(parts) >= 2 {
+		out = append(out, catalog.ArchiveRoot+parts[0])
+	}
+	if len(parts) >= 3 {
+		out = append(out, catalog.ArchiveRoot+parts[0]+"/"+parts[1])
+	}
+	return out
+}
+
+// lockFor takes the locks covering every path; ok is false when one is
+// held (by a promote).
+func (s *Service) lockFor(paths []string) (release func(), ok bool) {
+	var names []string
+	for _, p := range paths {
+		if s.held != nil && s.held(p) {
+			return nil, false
+		}
+		names = append(names, lockNames(p)...)
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	if s.lock == nil || len(names) == 0 {
+		return func() {}, true
+	}
+	release, err := s.lock(names)
+	if err != nil {
+		return nil, false
+	}
+	return release, true
+}
+
+// onDisk is a catalogued archive path of content sha with the size and
+// modified time the catalog has for it.
+type onDisk struct {
+	rel     string
+	size    int64
+	mtime   int64
+	primary bool // the asset's own path, not an archive copy
+}
+
+// paths returns the catalogued archive paths of archived content sha;
+// nil when the asset is gone or no longer archived.
+func (s *Service) paths(ctx context.Context, sha string) ([]onDisk, error) {
+	found, err := s.db.AssetsByHash(ctx, []string{sha})
+	if err != nil {
+		return nil, err
+	}
+	a, ok := found[sha]
+	if !ok || a.State != catalog.StateArchived {
+		return nil, nil
+	}
+	out := []onDisk{{rel: a.RelPath, size: a.Size, mtime: a.Mtime, primary: true}}
+	copies, err := s.db.ArchiveCopiesOf(ctx, sha)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range copies {
+		out = append(out, onDisk{rel: c.RelPath, size: c.Size, mtime: c.Mtime})
+	}
+	return out, nil
+}
+
+// present reports whether the file at d.rel is there with its catalogued
+// size (and modified time when exact).
+func (s *Service) present(d onDisk, exact bool) bool {
+	fi, err := os.Lstat(s.abs(d.rel))
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() != d.size {
+		return false
+	}
+	return !exact || fi.ModTime().UnixNano() == d.mtime
+}
+
+// Quarantine moves the chosen files of findings of check id into the
+// quarantine folder, re-checking each one first (Decision 4). A finding
+// whose every chosen file moved is resolved.
+func (s *Service) Quarantine(ctx context.Context, id string, items []Item) (MoveResult, error) {
+	c, ok := s.byID[id]
+	if !ok {
+		return MoveResult{}, ErrUnknownCheck
+	}
+	if c.act == actNone {
+		return MoveResult{}, badRequest("Nothing from this check can be quarantined.")
+	}
+	if len(items) == 0 || len(items) > maxIDs {
+		return MoveResult{}, badRequest("Pick between 1 and %d findings.", maxIDs)
+	}
+	ids := make([]int64, len(items))
+	for i, it := range items {
+		ids[i] = it.ID
+	}
+	if len(slices.Compact(slices.Sorted(slices.Values(ids)))) != len(ids) {
+		return MoveResult{}, badRequest("Each finding can be named once.")
+	}
+	s.act.Lock()
+	defer s.act.Unlock()
+	rows, err := s.db.FindingsByID(ctx, id, ids)
+	if err != nil {
+		return MoveResult{}, err
+	}
+	res := MoveResult{Left: []Left{}}
+	day := s.now().Format("2006-01-02")
+	var resolved []int64
+	for _, it := range items {
+		row, ok := rows[it.ID]
+		if !ok {
+			for _, p := range it.Remove {
+				res.Left = append(res.Left, Left{RelPath: p, Reason: whyChanged})
+			}
+			continue
+		}
+		f, err := decodeFinding(row)
+		if err != nil {
+			return res, err
+		}
+		remove, keep, err := split(f, it.Remove, c.act)
+		if err != nil {
+			return res, err
+		}
+		if row.State != catalog.FindingOpen {
+			for _, m := range remove {
+				res.Left = append(res.Left, Left{RelPath: m.RelPath, Reason: whyHandled})
+			}
+			continue
+		}
+		moved := s.quarantineFinding(ctx, c, f, remove, keep, day, &res)
+		if moved == len(remove) {
+			resolved = append(resolved, f.ID)
+		}
+	}
+	var errs []error
+	if len(resolved) > 0 {
+		if _, err := s.db.SetFindingState(context.WithoutCancel(ctx), id, resolved, []string{catalog.FindingOpen}, catalog.FindingResolved, s.now()); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	errs = append(errs, s.refresh(context.WithoutCancel(ctx)))
+	return res, errors.Join(errs...)
+}
+
+// split checks the chosen paths against the finding's members: every one a
+// member, at least one, and (unless the check may cull) at least one kept.
+func split(f Finding, chosen []string, act action) (remove, keep []Member, err error) {
+	if len(chosen) == 0 {
+		return nil, nil, badRequest("Pick at least one file of each finding to quarantine.")
+	}
+	want := map[string]bool{}
+	for _, p := range chosen {
+		if want[p] {
+			return nil, nil, badRequest("A file is named twice.")
+		}
+		want[p] = true
+	}
+	for _, m := range f.Members {
+		if want[m.RelPath] {
+			remove = append(remove, m)
+			delete(want, m.RelPath)
+		} else {
+			keep = append(keep, m)
+		}
+	}
+	if len(want) > 0 {
+		return nil, nil, badRequest("A file isn't part of the finding it was sent with.")
+	}
+	if len(keep) == 0 && (act != actCull || len(f.Members) > 1) {
+		return nil, nil, badRequest("Keep at least one file of each finding.")
+	}
+	return remove, keep, nil
+}
+
+// quarantineFinding moves remove (members of f) under the folder locks,
+// keeping keep, and returns how many moved.
+func (s *Service) quarantineFinding(ctx context.Context, c *check, f Finding, remove, keep []Member, day string, res *MoveResult) int {
+	var all []string
+	for _, m := range f.Members {
+		all = append(all, m.RelPath)
+	}
+	leave := func(ms []Member, why string) {
+		for _, m := range ms {
+			res.Left = append(res.Left, Left{RelPath: m.RelPath, Reason: why})
+		}
+	}
+	release, ok := s.lockFor(all)
+	if !ok {
+		leave(remove, whyBusy)
+		return 0
+	}
+	defer release()
+
+	// Never the last copy: one file to keep must still be in the archive.
+	var kept *Member
+	for i, k := range keep {
+		ps, err := s.paths(ctx, k.SHA256)
+		if err != nil {
+			s.log.Error("quarantine: read the copy to keep", "path", k.RelPath, "err", err)
+			continue
+		}
+		if j := slices.IndexFunc(ps, func(d onDisk) bool { return d.rel == k.RelPath }); j >= 0 && s.present(ps[j], false) {
+			kept = &keep[i]
+			break
+		}
+	}
+	if len(keep) > 0 && kept == nil {
+		leave(remove, whyKeptGone)
+		return 0
+	}
+	removing := map[string]bool{}
+	for _, m := range remove {
+		removing[m.RelPath] = true
+	}
+	moved := 0
+	for _, m := range remove {
+		why, err := s.quarantineFile(ctx, c, m, kept, removing, day, res)
+		if err != nil {
+			s.log.Error("quarantine a file", "path", m.RelPath, "err", err)
+			why = "It couldn't be moved: " + err.Error()
+		}
+		if why != "" {
+			res.Left = append(res.Left, Left{RelPath: m.RelPath, Reason: why})
+			continue
+		}
+		moved++
+	}
+	return moved
+}
+
+// quarantineFile moves one file; why is the reason it stayed ("" = moved).
+func (s *Service) quarantineFile(ctx context.Context, c *check, m Member, kept *Member, removing map[string]bool, day string, res *MoveResult) (why string, err error) {
+	ps, err := s.paths(ctx, m.SHA256)
+	if err != nil {
+		return "", err
+	}
+	i := slices.IndexFunc(ps, func(d onDisk) bool { return d.rel == m.RelPath })
+	if i < 0 || !s.present(ps[i], true) {
+		return whyChanged, nil
+	}
+	here := ps[i]
+	move := catalog.QuarantineMove{File: catalog.QuarantineFile{CheckID: c.id, Day: day, SHA256: m.SHA256,
+		RelPath: m.RelPath, Size: here.size, Mtime: here.mtime, At: s.now()}}
+	if kept != nil {
+		move.File.KeptSHA256, move.File.KeptRelPath = kept.SHA256, kept.RelPath
+	}
+	if here.primary {
+		// The asset moves to another copy of its content that stays, or
+		// (when the check may) leaves the archive.
+		for _, d := range ps {
+			if d.primary || removing[d.rel] || !s.present(d, false) {
+				continue
+			}
+			move.NewPrimary = &catalog.ArchiveCopy{RelPath: d.rel, SHA256: m.SHA256, Size: d.size, Mtime: d.mtime}
+			break
+		}
+		if move.NewPrimary == nil {
+			if c.act != actCull {
+				return whyLastCopy, nil
+			}
+			move.Cull = true
+		}
+	}
+	qrel, err := s.freeQuarantinePath(day, m.RelPath)
+	if err != nil {
+		return "", err
+	}
+	move.File.QPath = qrel
+	dst := s.abs(qrel)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o777); err != nil {
+		return "", err
+	}
+	if err := os.Rename(s.abs(m.RelPath), dst); err != nil {
+		if errors.Is(err, syscall.EXDEV) {
+			return whyOtherDisk, nil
+		}
+		return "", err
+	}
+	if err := s.db.RecordQuarantine(context.WithoutCancel(ctx), move); err != nil {
+		if back := os.Rename(dst, s.abs(m.RelPath)); back != nil {
+			return "", fmt.Errorf("%w; and moving it back from %s failed: %v", err, qrel, back)
+		}
+		if errors.Is(err, catalog.ErrNotFound) || errors.Is(err, catalog.ErrWrongState) {
+			return whyChanged, nil
+		}
+		return "", err
+	}
+	res.Done++
+	res.Bytes += here.size
+	return "", nil
+}
+
+// freeQuarantinePath is Quarantine/<day>/<rel below Archive/>, with -1, -2 …
+// when that name is taken.
+func (s *Service) freeQuarantinePath(day, rel string) (string, error) {
+	base := catalog.QuarantineRoot + day + "/" + strings.TrimPrefix(rel, catalog.ArchiveRoot)
+	dir, name := path.Split(base)
+	for n := 0; n < 10000; n++ {
+		p := dir + media.SuffixName(name, n)
+		if _, err := os.Lstat(s.abs(p)); errors.Is(err, fs.ErrNotExist) {
+			return p, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("no free name for %s in quarantine", rel)
+}
+
+// Batch is the quarantined files of one check on one day.
+type Batch struct {
+	CheckID string                   `json:"check_id"`
+	Day     string                   `json:"day"`
+	Files   []catalog.QuarantineFile `json:"files"`
+	Bytes   int64                    `json:"bytes"`
+}
+
+// QuarantineList is everything in quarantine, newest day first.
+type QuarantineList struct {
+	Version uint64  `json:"version"`
+	Files   int     `json:"files"`
+	Bytes   int64   `json:"bytes"`
+	Batches []Batch `json:"batches"`
+}
+
+// Quarantined lists the quarantine by day and check.
+func (s *Service) Quarantined(ctx context.Context) (QuarantineList, error) {
+	v := s.Status().Version
+	files, err := s.db.QuarantineFiles(ctx)
+	if err != nil {
+		return QuarantineList{}, err
+	}
+	out := QuarantineList{Version: v, Batches: []Batch{}}
+	for _, f := range files {
+		n := len(out.Batches)
+		if n == 0 || out.Batches[n-1].Day != f.Day || out.Batches[n-1].CheckID != f.CheckID {
+			out.Batches = append(out.Batches, Batch{CheckID: f.CheckID, Day: f.Day})
+			n++
+		}
+		b := &out.Batches[n-1]
+		b.Files = append(b.Files, f)
+		b.Bytes += f.Size
+		out.Files++
+		out.Bytes += f.Size
+	}
+	return out, nil
+}
+
+func (s *Service) quarantineFiles(ctx context.Context, ids []int64) ([]catalog.QuarantineFile, error) {
+	if len(ids) == 0 || len(ids) > maxIDs {
+		return nil, badRequest("Pick between 1 and %d files.", maxIDs)
+	}
+	return s.db.QuarantineFilesByID(ctx, ids)
+}
+
+// inQuarantine reports whether f's quarantined file is there with its size.
+func (s *Service) inQuarantine(f catalog.QuarantineFile) (present, sameSize bool) {
+	fi, err := os.Lstat(s.abs(f.QPath))
+	if err != nil || !fi.Mode().IsRegular() {
+		return false, false
+	}
+	return true, fi.Size() == f.Size
+}
+
+// Restore moves quarantined files ids back to where they were.
+func (s *Service) Restore(ctx context.Context, ids []int64) (MoveResult, error) {
+	files, err := s.quarantineFiles(ctx, ids)
+	if err != nil {
+		return MoveResult{}, err
+	}
+	s.act.Lock()
+	defer s.act.Unlock()
+	res := MoveResult{Left: []Left{}}
+	for _, f := range files {
+		why, err := s.restoreFile(ctx, f)
+		if err != nil {
+			s.log.Error("restore a quarantined file", "path", f.RelPath, "err", err)
+			why = "It couldn't be moved back: " + err.Error()
+		}
+		if why != "" {
+			res.Left = append(res.Left, Left{RelPath: f.RelPath, Reason: why})
+			continue
+		}
+		res.Done++
+		res.Bytes += f.Size
+	}
+	return res, s.refresh(context.WithoutCancel(ctx))
+}
+
+func (s *Service) restoreFile(ctx context.Context, f catalog.QuarantineFile) (string, error) {
+	release, ok := s.lockFor([]string{f.RelPath})
+	if !ok {
+		return whyBusy, nil
+	}
+	defer release()
+	if present, same := s.inQuarantine(f); !present {
+		return whyQGone, nil
+	} else if !same {
+		return whyQChanged, nil
+	}
+	dst := s.abs(f.RelPath)
+	if _, err := os.Lstat(dst); err == nil {
+		return whyTaken, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o777); err != nil {
+		return "", err
+	}
+	if err := os.Rename(s.abs(f.QPath), dst); err != nil {
+		if errors.Is(err, syscall.EXDEV) {
+			return whyOtherDisk, nil
+		}
+		return "", err
+	}
+	fi, err := os.Lstat(dst)
+	if err != nil {
+		return "", err
+	}
+	if err := s.db.RecordRestore(context.WithoutCancel(ctx), f.ID, fi.ModTime().UnixNano(), s.now()); err != nil {
+		return "", err // the file is back in Archive/; the indexer records it at its next pass
+	}
+	s.pruneDirs(path.Dir(f.QPath))
+	return "", nil
+}
+
+// PurgePlan is what purging some quarantined files would do.
+type PurgePlan struct {
+	Purgeable int                      `json:"purgeable"`
+	Bytes     int64                    `json:"bytes"`
+	KeptGone  []catalog.QuarantineFile `json:"kept_gone"` // their kept copy is no longer in the archive: left out
+	Missing   int                      `json:"missing"`   // already gone from the quarantine folder: only forgotten
+}
+
+type purgeItem struct {
+	f       catalog.QuarantineFile
+	missing bool
+}
+
+// plan sorts files into what a purge deletes and what it leaves out.
+func (s *Service) plan(ctx context.Context, files []catalog.QuarantineFile) (PurgePlan, []purgeItem, error) {
+	p := PurgePlan{KeptGone: []catalog.QuarantineFile{}}
+	var todo []purgeItem
+	for _, f := range files {
+		present, _ := s.inQuarantine(f)
+		if !present {
+			p.Missing++
+			todo = append(todo, purgeItem{f: f, missing: true})
+			continue
+		}
+		if f.KeptSHA256 != "" {
+			ok, err := s.keptInArchive(ctx, f)
+			if err != nil {
+				return PurgePlan{}, nil, err
+			}
+			if !ok {
+				p.KeptGone = append(p.KeptGone, f)
+				continue
+			}
+		}
+		p.Purgeable++
+		p.Bytes += f.Size
+		todo = append(todo, purgeItem{f: f})
+	}
+	return p, todo, nil
+}
+
+// keptInArchive reports whether the content f was removed in favour of is
+// still in the archive: archived, at a path that is on disk.
+func (s *Service) keptInArchive(ctx context.Context, f catalog.QuarantineFile) (bool, error) {
+	ps, err := s.paths(ctx, f.KeptSHA256)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range ps {
+		if s.present(d, false) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// PurgePreview says what purging ids would do.
+func (s *Service) PurgePreview(ctx context.Context, ids []int64) (PurgePlan, error) {
+	files, err := s.quarantineFiles(ctx, ids)
+	if err != nil {
+		return PurgePlan{}, err
+	}
+	p, _, err := s.plan(ctx, files)
+	return p, err
+}
+
+// Purge deletes quarantined files ids for good, except those whose kept
+// copy is gone from the archive. A culled asset stays culled, so a card
+// holding it doesn't import it again.
+func (s *Service) Purge(ctx context.Context, ids []int64) (MoveResult, error) {
+	files, err := s.quarantineFiles(ctx, ids)
+	if err != nil {
+		return MoveResult{}, err
+	}
+	s.act.Lock()
+	defer s.act.Unlock()
+	plan, todo, err := s.plan(ctx, files)
+	if err != nil {
+		return MoveResult{}, err
+	}
+	res := MoveResult{Left: []Left{}}
+	for _, f := range plan.KeptGone {
+		res.Left = append(res.Left, Left{RelPath: f.RelPath, Reason: whyKeptGone})
+	}
+	var gone []string
+	dbctx := context.WithoutCancel(ctx)
+	for _, it := range todo {
+		f := it.f
+		if !it.missing {
+			if _, same := s.inQuarantine(f); !same {
+				res.Left = append(res.Left, Left{RelPath: f.RelPath, Reason: whyQChanged})
+				continue
+			}
+			if err := os.Remove(s.abs(f.QPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				s.log.Error("purge a quarantined file", "path", f.QPath, "err", err)
+				res.Left = append(res.Left, Left{RelPath: f.RelPath, Reason: "It couldn't be deleted: " + err.Error()})
+				continue
+			}
+			res.Done++
+			res.Bytes += f.Size
+		}
+		if err := s.db.DropQuarantine(dbctx, f.ID); err != nil && !errors.Is(err, catalog.ErrNotFound) {
+			return res, errors.Join(err, s.refresh(dbctx))
+		}
+		if f.AssetCulled {
+			gone = append(gone, f.SHA256)
+		}
+		s.pruneDirs(path.Dir(f.QPath))
+	}
+	if len(gone) > 0 && s.removed != nil {
+		s.removed(gone)
+	}
+	s.log.Info("purged quarantined files", "files", res.Done, "bytes", res.Bytes, "left", len(res.Left))
+	return res, s.refresh(dbctx)
+}
+
+// pruneDirs removes dir and its parents while they are empty, up to the
+// quarantine folder itself (kept).
+func (s *Service) pruneDirs(dir string) {
+	root := strings.TrimSuffix(catalog.QuarantineRoot, "/")
+	for dir != root && strings.HasPrefix(dir, root+"/") {
+		if err := os.Remove(s.abs(dir)); err != nil {
+			return // not empty (or gone): stop
+		}
+		dir = path.Dir(dir)
+	}
+}

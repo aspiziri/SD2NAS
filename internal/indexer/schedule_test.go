@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	_ "time/tzdata"
@@ -125,13 +126,22 @@ func TestNightlyBacksUpThenScans(t *testing.T) {
 	put(t, photos, "Archive/T/a.JPG", "content a", t0)
 	ft := &fakeTimer{clock: newStepClock(s, time.Date(2026, 6, 15, 12, 0, 0, 0, time.Local))}
 	s.after = ft.after
+	var nightlyDone atomic.Int32
+	s.afterNightly = func() { nightlyDone.Add(1) }
+	if _, err := s.Rescan(t.Context(), TriggerManual, false); err != nil {
+		t.Fatal(err)
+	}
+	if n := nightlyDone.Load(); n != 0 {
+		t.Fatalf("a manual pass ran the nightly hook %d times", n)
+	}
 	s.Start()
 	waitFor(t, "the first timer", func() bool { return ft.count() == 1 })
 	ft.fire(t, 0)
 	waitFor(t, "the backup and the nightly pass", func() bool {
 		st := s.Status()
-		return st.LastBackup != nil && st.Last != nil && st.Running == nil && !st.BackingUp
+		return st.LastBackup != nil && st.Last != nil && st.Last.Trigger == TriggerNightly && st.Running == nil && !st.BackingUp
 	})
+	waitFor(t, "the nightly hook (archive checks) after the pass", func() bool { return nightlyDone.Load() == 1 })
 	st := s.Status()
 	if st.LastBackup.Error != "" {
 		t.Fatalf("backup error: %s", st.LastBackup.Error)
@@ -143,8 +153,8 @@ func TestNightlyBacksUpThenScans(t *testing.T) {
 	if _, err := os.Stat(want); err != nil {
 		t.Error(err)
 	}
-	if st.Last.Trigger != TriggerNightly || st.Last.Added != 1 {
-		t.Errorf("Last = %+v; want a nightly pass adding 1", st.Last)
+	if st.Last.Trigger != TriggerNightly || st.Last.Unchanged != 1 {
+		t.Errorf("Last = %+v; want a nightly pass finding the file unchanged", st.Last)
 	}
 	if st.LastBackup.At.After(st.Last.StartedAt) {
 		t.Errorf("backup at %v is after the pass started at %v", st.LastBackup.At, st.Last.StartedAt)
@@ -182,6 +192,8 @@ func TestPausedNightlyPassDoesNotBlockNextBackup(t *testing.T) {
 	}
 	ft := &fakeTimer{clock: clock}
 	s.after = ft.after
+	var nightlyDone atomic.Int32
+	s.afterNightly = func() { nightlyDone.Add(1) }
 	s.Start()
 	waitFor(t, "the first timer", func() bool { return ft.count() == 1 })
 	armed := s.Status().NextScan
@@ -198,6 +210,9 @@ func TestPausedNightlyPassDoesNotBlockNextBackup(t *testing.T) {
 		return b != nil && b.At.After(first.LastBackup.At)
 	})
 	waitFor(t, "the loop to re-arm again", func() bool { return ft.count() == 3 })
+	if n := nightlyDone.Load(); n != 1 {
+		t.Errorf("nightly hook ran %d times; want once, for the skipped second pass", n)
+	}
 	st := s.Status()
 	if st.Running == nil || st.Running.Trigger != TriggerNightly || st.Running.PausedBy != "user" {
 		t.Errorf("Running = %+v; want the nightly pass still paused", st.Running)

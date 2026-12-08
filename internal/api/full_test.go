@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aspiziri/SD2NAS/internal/catalog"
+	"github.com/aspiziri/SD2NAS/internal/checks"
 	"github.com/aspiziri/SD2NAS/internal/indexer"
 	"github.com/aspiziri/SD2NAS/internal/ingest"
 	"github.com/aspiziri/SD2NAS/internal/media/mediatest"
@@ -27,6 +28,7 @@ type fullServer struct {
 	svc                  *staging.Service
 	mgr                  *ingest.Manager
 	idx                  *indexer.Service
+	chk                  *checks.Service
 	busy                 *atomic.Bool // makes the indexer wait, as a running import or promote does
 }
 
@@ -85,6 +87,15 @@ func newFullServer(t *testing.T) fullServer {
 	f.idx = idx
 	s.MountArchive(idx) // s.Close closes idx
 	s.MountSettings(db, idx, photos)
+	chk, err := checks.New(checks.Config{DB: db, PhotosRoot: photos, Log: discard, Busy: busy.Load, Held: locks.NameHeld,
+		Lock: func(names []string) (func(), error) {
+			return locks.TryLockSet(staging.HolderChecks, staging.LockSet{Names: names})
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.chk = chk
+	s.MountChecks(chk) // s.Close closes chk
 	t.Cleanup(s.Close)
 	return f
 }

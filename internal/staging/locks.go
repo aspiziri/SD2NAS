@@ -17,6 +17,7 @@ const (
 	HolderOperation Holder = "operation" // rename, merge, move, cull, discard, forget
 	HolderRescan    Holder = "rescan"    // the reconcile pass
 	HolderPromote   Holder = "promote"   // a queued or running promote job
+	HolderChecks    Holder = "checks"    // an archive check moving files into or out of quarantine (M8)
 )
 
 // ErrBusy is what every *BusyError matches with errors.Is.

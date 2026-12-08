@@ -54,12 +54,19 @@ func (h *thumbHandlers) source(ctx context.Context, sha string) (thumbs.Source, 
 	if err != nil {
 		return thumbs.Source{}, err
 	}
-	if a.RelPath == "" {
-		return thumbs.Source{}, errNoFile
+	relPath := a.RelPath
+	if relPath == "" { // culled: it may wait in the archive checks' quarantine (M8)
+		relPath, err = h.db.QuarantinePathOf(ctx, a.SHA256)
+		if errors.Is(err, catalog.ErrNotFound) {
+			return thumbs.Source{}, errNoFile
+		}
+		if err != nil {
+			return thumbs.Source{}, err
+		}
 	}
-	rel := filepath.FromSlash(a.RelPath)
+	rel := filepath.FromSlash(relPath)
 	if !filepath.IsLocal(rel) {
-		return thumbs.Source{}, fmt.Errorf("asset %s has a rel_path outside the photos share: %q", a.SHA256, a.RelPath)
+		return thumbs.Source{}, fmt.Errorf("asset %s has a rel_path outside the photos share: %q", a.SHA256, relPath)
 	}
 	return thumbs.Source{SHA256: a.SHA256, Path: filepath.Join(h.photos, rel), Kind: a.Kind}, nil
 }

@@ -1,0 +1,291 @@
+// Pure helpers for Archive → Checks (M8): no DOM and no Svelte, tested with node --test.
+// `sum` is a check's Summary, `st` the checks Status, `f` a Finding, `p` the running Progress.
+import { formatBytes, formatCount, formatWhen } from './format.js';
+import { plural, joinList } from './messages.js';
+
+// What the UI says about each check. unit: what a finding counts (one, many).
+export const CHECKS = {
+  duplicates: {
+    title: 'Exact duplicates',
+    blurb: 'The same file, byte for byte, in more than one folder. Keeps one copy.',
+    unit: ['group', 'groups'],
+    noun: ['copy', 'copies'],
+    quarantine: true,
+    keepLine: 'The copy you keep stays where it is.',
+    summary: (sum, findings) => {
+      const files = findings.reduce((n, f) => n + f.members.length, 0);
+      const bytes = findings.reduce((n, f) => n + f.bytes, 0);
+      return `${plural(sum.open, 'group', 'groups')} · ${plural(files, 'file', 'files')} · removing the extra copies frees ${formatBytes(bytes)} once you purge`;
+    },
+  },
+  broken: {
+    title: 'Broken files',
+    blurb: 'Empty, cut-short or unreadable photos and videos.',
+    unit: ['file', 'files'],
+    noun: ['file', 'files'],
+    quarantine: true,
+    lead: "Removing a broken file doesn't bring the photo back. If the card or another backup still has it, copy that over the broken one, then run this check again. Nothing here is selected for you.",
+    leadClass: 'warn',
+    headers: true, // reads file headers (the first run reads every file)
+    bad: true, // its count is red: it may mean a lost photo
+  },
+};
+
+export const checkTitle = (id) => CHECKS[id]?.title ?? id;
+
+// countLabel is a summary's count as the Archive card shows it: "312 pairs",
+// "Not run yet", "Nothing found".
+export function countLabel(sum) {
+  if (!sum.last) return 'Not run yet';
+  if (sum.open === 0) return 'Nothing found';
+  const [one, many] = CHECKS[sum.id]?.unit ?? ['finding', 'findings'];
+  return plural(sum.open, one, many);
+}
+
+// countClass colours that count: red for broken files, amber for the rest, muted when none.
+export function countClass(sum) {
+  if (!sum.last || sum.open === 0) return 'muted';
+  return CHECKS[sum.id]?.bad ? 'bad' : 'warn';
+}
+
+// state is where a check stands in the list: running, paused, queued, or idle.
+export function checkState(st, id) {
+  const r = st?.running;
+  if (r && r.check === id) return r.paused_by ? 'paused' : 'running';
+  if (st?.queued?.includes(id)) return 'queued';
+  return 'idle';
+}
+
+// statusPill is the pill next to a check's title: { text, cls } or null.
+export function statusPill(st, sum) {
+  const state = checkState(st, sum.id);
+  if (state === 'running') return { text: 'Running', cls: 'acc' };
+  if (state === 'paused') return { text: 'Paused', cls: 'warn' };
+  if (state === 'queued') return { text: 'Queued', cls: '' };
+  if (!sum.last) return { text: 'Not run yet', cls: '' };
+  if (sum.open > 0) return { text: `${formatCount(sum.open)} open`, cls: CHECKS[sum.id]?.bad ? 'bad' : 'warn' };
+  return { text: '✓ Nothing found', cls: 'ok' };
+}
+
+// runLine is the footer's last-run text.
+export function runLine(sum, nightlyAt = '03:00') {
+  const parts = [];
+  if (sum.nightly) parts.push(`After the ${nightlyAt} archive scan`);
+  if (sum.last) parts.push(`${sum.nightly ? 'last' : 'Last'} run ${formatWhen(sum.last.finished_at)}`);
+  return parts.join(' · ');
+}
+
+// runProblem is the note for a run that failed or stopped; '' when it finished.
+export function runProblem(sum) {
+  const l = sum.last;
+  if (!l) return '';
+  const when = formatWhen(l.finished_at);
+  const kept = sum.open + sum.dismissed > 0 ? ' The list is from the run before.' : '';
+  if (l.error && !l.stopped) return `The last run failed at ${when}: ${l.error}${kept}`;
+  if (l.stopped) return `The last run was stopped at ${when}.${kept}`;
+  return '';
+}
+
+export const PHASE_LABELS = {
+  index: 'Reading the index',
+  headers: 'Reading file headers',
+  pictures: 'Comparing pictures',
+  checking: 'Checking',
+};
+
+// phaseSteps is the running check's phase row: [{ label, state: done|current|todo }].
+export function phaseSteps(p) {
+  const i = p.phases.indexOf(p.phase);
+  return p.phases.map((ph, j) => ({ label: PHASE_LABELS[ph] ?? ph, state: j < i ? 'done' : j === i ? 'current' : 'todo' }));
+}
+
+// progressPercent is the bar: null while there is nothing to measure.
+export function progressPercent(p) {
+  if (!p || !p.total) return null;
+  return Math.max(0, Math.min(100, Math.floor((100 * p.done) / p.total)));
+}
+
+// progressLine is the sentence under the bar.
+export function progressLine(p) {
+  if (!p) return '';
+  if (p.paused_by === 'user') return 'Paused. Press Resume to carry on.';
+  if (p.paused_by === 'busy') return 'Waiting for an import or promote to finish. It carries on by itself.';
+  if (p.phase === 'headers' && p.total) return `${formatCount(p.done)} of ${plural(p.total, 'file', 'files')}`;
+  if (p.phase === 'pictures' && p.total) return `${formatCount(p.done)} of ${plural(p.total, 'pair', 'pairs')} compared`;
+  if (p.total) return `${formatCount(p.done)} of ${formatCount(p.total)}`;
+  return PHASE_LABELS[p.phase] ? `${PHASE_LABELS[p.phase]}…` : 'Starting…';
+}
+
+// groupByFolder groups findings by their folder, keeping the server's order.
+export function groupByFolder(findings) {
+  const out = [];
+  const at = new Map();
+  for (const f of findings) {
+    let g = at.get(f.folder);
+    if (!g) {
+      g = { folder: f.folder, findings: [] };
+      at.set(f.folder, g);
+      out.push(g);
+    }
+    g.findings.push(f);
+  }
+  return out;
+}
+
+// bare drops the "Archive/" prefix.
+export const bare = (p) => (p ?? '').replace(/^Archive\//, '');
+
+// leaf is a folder's last name ("2019-08-10 - Lake").
+export const leaf = (p) => bare(p).split('/').filter(Boolean).at(-1) ?? '';
+
+// fileName is a path's last element.
+export const fileName = (p) => (p ?? '').split('/').at(-1);
+
+// dirOf is a path's folder with a trailing slash, without "Archive/".
+export function dirOf(p) {
+  const b = bare(p);
+  const i = b.lastIndexOf('/');
+  return i < 0 ? '' : b.slice(0, i + 1);
+}
+
+// folderPairLabel heads a group of duplicates: "2019-08-10 - Lake ⇄ 2019-08 - misc",
+// or "Copies in 3 folders".
+export function folderPairLabel(folder) {
+  const parts = folder.split('\n').filter(Boolean);
+  if (parts.length === 2) return `${leaf(parts[0])} ⇄ ${leaf(parts[1])}`;
+  if (parts.length === 1) return `Copies in ${leaf(parts[0])}`;
+  return `Copies in ${parts.length} folders`;
+}
+
+// pairFolders lists a duplicates group's folders.
+export const pairFolders = (folder) => folder.split('\n').filter(Boolean);
+
+// sessionOf is the folder a member counts under (its folder, Capture One subfolders folded in).
+export function sessionOf(rel) {
+  const parts = rel.split('/');
+  parts.pop();
+  if (parts.length > 1 && ['capture', 'selects', 'videos', 'output', 'trash', 'other'].includes(parts.at(-1).toLowerCase())) parts.pop();
+  return parts.join('/');
+}
+
+// defaultKeep is the path each duplicates finding keeps by default: the member marked keep.
+export function defaultKeep(findings) {
+  const keep = {};
+  for (const f of findings) keep[f.id] = (f.members.find((m) => m.keep) ?? f.members[0])?.rel_path;
+  return keep;
+}
+
+// keepIn sets the kept copy of every finding with a member in folder to that member.
+export function keepIn(keep, findings, folder) {
+  const out = { ...keep };
+  for (const f of findings) {
+    const m = f.members.find((x) => sessionOf(x.rel_path) === folder);
+    if (m) out[f.id] = m.rel_path;
+  }
+  return out;
+}
+
+// keptFolder is the folder that keeps every finding of a group, or '' when they differ.
+export function keptFolder(keep, findings) {
+  const folders = new Set(findings.map((f) => sessionOf(keep[f.id] ?? '')));
+  return folders.size === 1 ? [...folders][0] : '';
+}
+
+// removals is the quarantine request for the selected findings:
+// [{ id, remove: [paths…] }], removing every member but the kept one.
+export function removals(findings, selected, keep = {}) {
+  const out = [];
+  for (const f of findings) {
+    if (!selected.has(f.id)) continue;
+    const kept = keep[f.id];
+    const remove = f.members.filter((m) => (kept ? m.rel_path !== kept : !m.keep)).map((m) => m.rel_path);
+    if (remove.length) out.push({ id: f.id, remove });
+  }
+  return out;
+}
+
+// removalBytes is what those removals free once purged.
+export function removalBytes(findings, items) {
+  const byId = new Map(findings.map((f) => [f.id, f]));
+  let n = 0;
+  for (const it of items) {
+    const f = byId.get(it.id);
+    for (const m of f?.members ?? []) if (it.remove.includes(m.rel_path)) n += m.size;
+  }
+  return n;
+}
+
+export const removalCount = (items) => items.reduce((n, it) => n + it.remove.length, 0);
+
+const BROKEN = {
+  empty: 'Empty',
+  truncated: 'Cut short',
+  unreadable: "Can't be read",
+};
+
+// brokenLabel is a broken file's pill: "Empty · 0 bytes", "Cut short · 1.2 of 4.8 MB", "Can't be read".
+export function brokenLabel(f) {
+  const m = f.members[0];
+  if (f.reason === 'empty') return `${BROKEN.empty} · 0 bytes`;
+  if (f.reason === 'truncated' && f.expected_size > m.size) return `${BROKEN.truncated} · ${formatBytes(m.size).replace(/ [KMGT]?B$/, '')} of ${formatBytes(f.expected_size)}`;
+  return BROKEN[f.reason] ?? f.reason;
+}
+
+// ingestLine is where a broken file came from.
+export function ingestLine(f) {
+  if (!f.ingest) return 'Indexed before SD2NAS: no import to get it from.';
+  const when = formatWhen(f.ingest.at).slice(0, 10);
+  if (f.ingest.forgotten) return `Imported ${when} from card ${f.ingest.card} (the import was forgotten).`;
+  return `Imported ${when} from card ${f.ingest.card}.`;
+}
+
+// batchLine is a quarantine batch's sub-line.
+export function batchLine(b) {
+  const n = b.files.length;
+  const what = b.check_id === 'duplicates' ? plural(n, 'copy', 'copies') : plural(n, 'file', 'files');
+  return `${what} · ${formatBytes(b.bytes)}`;
+}
+
+// purgeTitle and purgeNotes word the purge dialog from a PurgePlan.
+export const purgeTitle = (plan) => `Purge ${plural(plan.purgeable, 'file', 'files')}?`;
+
+export function purgeNotes(plan) {
+  const notes = [];
+  if (plan.kept_gone.length) {
+    notes.push({
+      cls: 'bad',
+      text: `The copy kept for ${plan.kept_gone.length === 1 ? 'one of these files' : `${formatCount(plan.kept_gone.length)} of these files`} isn't in the archive any more. ${plan.kept_gone.length === 1 ? 'It is' : 'Those are'} left out of the purge: restore ${plan.kept_gone.length === 1 ? 'it' : 'them'} instead.`,
+    });
+  } else if (plan.purgeable) {
+    notes.push({ cls: 'ok', text: '✓ The copy kept in place of each of these is still in the archive.' });
+  }
+  if (plan.missing) notes.push({ cls: 'warn', text: `${plural(plan.missing, 'file is', 'files are')} already gone from the quarantine folder; ${plan.missing === 1 ? 'it is' : 'they are'} only taken off the list.` });
+  return notes;
+}
+
+// actionToast sums up a quarantine, restore or purge result: { text, kind }.
+export function actionToast(verb, res, noun = ['file', 'files']) {
+  const done = plural(res.done, noun[0], noun[1]);
+  if (!res.left.length) return { text: `${verb} ${done}.`, kind: 'ok' };
+  const reasons = [...new Set(res.left.map((l) => l.reason))];
+  const left = plural(res.left.length, `${noun[0]} was`, `${noun[1]} were`);
+  return { text: `${verb} ${done}. ${left} left in place: ${reasons.join(' ')}`, kind: res.done ? 'warn' : 'bad' };
+}
+
+// nightlyLine is the Archive card's footer: "Nightly: Exact duplicates." or ''.
+export function nightlyLine(sums) {
+  const on = sums.filter((s) => s.nightly).map((s) => checkTitle(s.id));
+  return on.length ? `Nightly: ${joinList(on)}.` : 'No check runs nightly.';
+}
+
+// brokenOpen is the nav badge's share: open broken files.
+export const brokenOpen = (st) => st?.checks?.find((c) => c.id === 'broken')?.open ?? 0;
+
+// badgeText caps a count at 99+.
+export const badgeText = (n) => (n > 99 ? '99+' : String(n));
+
+// localDay is today's date in the browser's zone, YYYY-MM-DD (the quarantine folder's name).
+export function localDay(d = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}

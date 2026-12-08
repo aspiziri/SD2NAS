@@ -18,6 +18,7 @@ import (
 	"github.com/aspiziri/SD2NAS/internal/api"
 	"github.com/aspiziri/SD2NAS/internal/cardwatch"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
+	"github.com/aspiziri/SD2NAS/internal/checks"
 	"github.com/aspiziri/SD2NAS/internal/config"
 	"github.com/aspiziri/SD2NAS/internal/indexer"
 	"github.com/aspiziri/SD2NAS/internal/ingest"
@@ -199,11 +200,36 @@ func run(log *slog.Logger) error {
 		srv.MountIngest(mgr, db, api.DefaultMaxWait)
 		srv.MountStaging(svc) // srv.Close closes svc
 		srv.MountForget(mgr, db, svc)
-		idx, idxErr := indexer.New(indexer.Config{DB: db, PhotosRoot: cfg.Photos, Locks: locks, Log: log,
-			Busy: func() bool { // Decision 13: imports and promotes go first
-				running, queued := mgr.Current()
-				return running != nil || len(queued) > 0 || svc.Promotes().Running != nil
+		busy := func() bool { // Decision 13: imports and promotes go first
+			running, queued := mgr.Current()
+			return running != nil || len(queued) > 0 || svc.Promotes().Running != nil
+		}
+		// M8: the archive checks. Quarantine moves take the archive folders'
+		// name locks, so a promote and a move never share a folder.
+		chk, chkErr := checks.New(checks.Config{DB: db, PhotosRoot: cfg.Photos, Busy: busy, Log: log,
+			Lock: func(names []string) (func(), error) {
+				return locks.TryLockSet(staging.HolderChecks, staging.LockSet{Names: names})
+			},
+			Held: locks.NameHeld,
+			Removed: func(shas []string) {
+				if cacheErr != nil {
+					return
+				}
+				for _, sha := range shas {
+					if err := cache.Remove(sha); err != nil {
+						log.Warn("could not remove cached thumbnails", "sha", sha, "err", err)
+					}
+				}
 			}})
+		if chkErr != nil {
+			log.Error("archive checks unavailable", "err", chkErr)
+			srv.AddProblem("archive checks: " + chkErr.Error())
+		}
+		icfg := indexer.Config{DB: db, PhotosRoot: cfg.Photos, Locks: locks, Log: log, Busy: busy}
+		if chkErr == nil {
+			icfg.AfterNightly = chk.AfterNightly // nightly checks run after the nightly pass
+		}
+		idx, idxErr := indexer.New(icfg)
 		if idxErr != nil {
 			log.Error("archive indexer unavailable", "err", idxErr)
 			srv.AddProblem("archive indexer: " + idxErr.Error())
@@ -211,6 +237,9 @@ func run(log *slog.Logger) error {
 			srv.MountArchive(idx) // srv.Close closes idx (after the staging service)
 			srv.MountSettings(db, idx, cfg.Photos)
 			idx.Start() // nightly backup and rescan; nothing runs at startup (Decision 14)
+		}
+		if chkErr == nil {
+			srv.MountChecks(chk) // srv.Close closes chk
 		}
 		ncfg := notices.Config{DB: db, Staging: svc.List, Log: log,
 			StagingReady: func() bool { st := svc.Status(); return !st.Rescanning && st.LastRescan != nil }} // PF21
