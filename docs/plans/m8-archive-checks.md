@@ -1,0 +1,126 @@
+# M8 Archive Checks Implementation Plan
+
+**Goal:** Give the archive a set of **checks**. Each check is a small rule that runs over the catalog (and, where it needs to, the files' headers) and lists **findings** for the owner to review. Acting on a finding moves files into a **quarantine** folder outside `Archive/`; nothing is deleted until the owner purges it. Five checks ship: exact duplicates, broken files, HEIC/JPG twins, bad capture dates and folder/date mismatch. They live on an Archive sub-page (`/archive/checks`), with a summary card on the Archive page.
+
+**Spec:** MYPR-493: the Brainstormer's revised proposal, the owner's answers, the Designer's approved screens (01–12) and `checks.css`, and the Assistant's settled decisions:
+- Checks: HEIC/JPG twins, exact duplicates, broken files, bad capture dates, folder/date mismatch. No short-video, non-media or screenshot check.
+- Every check has **Run now** and a **Run nightly** toggle, **off by default**. Nightly checks run after the 03:00 archive pass.
+- The Archive tab badge counts **broken files** (plus the existing "changed since indexed" count it already shows).
+- Exact duplicates: **nothing preselected**.
+- HEIC/JPG: matched **in the same folder with the same base name**, then **confirmed visually**; the **HEIC is kept**. The owner doesn't open these in Capture One, so there is no Capture One warning for pairs.
+- Quarantine is never purged automatically. Purge is a manual, confirmed step.
+
+**Build order (one branch, three commits):**
+1. The checks framework, quarantine/restore/purge, the exact-duplicates and broken-files checks, the API and the UI.
+2. The metadata pass (EXIF capture time, camera, size, software; video duration) and the HEIC/JPG check.
+3. The bad-capture-dates and folder/date-mismatch checks.
+
+## Global constraints
+
+- Go 1.24 (no newer API), no new Go or npm dependencies. `go.mod`, `go.sum`, `web/package.json` and `web/package-lock.json` don't change.
+- **SD2NAS never edits a file in `Archive/`.** A check reads; the only writes are renames into and out of `Management/SD2NAS/Quarantine/`, and the delete of a purged file inside it.
+- `internal/checks` imports `internal/catalog`, `internal/media` and the standard library, plus a one-method thumbnail interface. It never imports `internal/staging`, `internal/ingest`, `internal/indexer` or `internal/api`.
+- Responsive like the rest of the UI: desktop and 375 px wide; tap targets ≥ 44 px; phone breakpoint 760 px.
+
+## Architecture
+
+### Catalog (schema version 6, then 7)
+
+Schema 6 (commit 1):
+
+| Table | What it holds |
+|---|---|
+| `check_config` | `check_id` PK, `nightly` (0/1, default 0), `options` (JSON, the check's own settings). A missing row means the defaults. |
+| `check_runs` | One row per run: `check_id`, `trigger` (`manual`/`nightly`), `started_at`, `finished_at` (NULL = running or died), `result` (JSON owned by `internal/checks`). The last 20 per check are kept. |
+| `check_findings` | `check_id`, `key` (stable: unique per check), `state` (`open`/`dismissed`/`resolved`), `data` (JSON owned by `internal/checks`), `found_at`, `updated_at`. |
+| `asset_meta` | One row per content hash read by the header pass: `reader` (the reader version that wrote it), `read_at`, `problem` (`''`, `empty`, `truncated`, `unreadable`), `detail`, `expected_size`. |
+| `quarantine` | One row per file in quarantine: `batch` (the check and the day), `sha256`, `rel_path` (where it was), `qpath` (where it is, relative to the photos root), `size`, `mtime`, `kept_sha256`/`kept_rel_path` (the copy it was removed in favour of, `NULL` when none), `asset_culled` (the asset was culled by this move), `quarantined_at`. |
+
+Schema 7 (commit 2) adds the metadata columns to `asset_meta`: `capture_time` (EXIF/mvhd wall clock), `capture_source` (`exif`/`mvhd`/`''`), `camera`, `width`, `height`, `software`, `duration`, `dhash`. Rows written by the commit 1 reader (`reader` < 2) are read again on the next run.
+
+A finding's key keeps a dismissal across runs: exact duplicates and broken files use the content hash, HEIC/JPG uses `<heic sha>:<jpg sha>`, bad dates the hash, folder mismatch the folder path. A run replaces the open findings with what it found; a finding found again keeps its state (dismissed stays dismissed); one not found again is dropped.
+
+### `internal/checks`
+
+- **Service:** one run at a time. Run now queues a check (a queued check can be cancelled); the running one can be paused and resumed. A run waits between files while an import or promote runs (the same `Busy` as the indexer) and shows "Paused while an import or promote runs".
+- **Header pass** (phase "Reading file headers"): every archived asset under `Archive/` without an `asset_meta` row from the current reader is read once: its first bytes, its box or segment layout and its last 64 KB. That's what broken files needs. Commit 2 adds the EXIF and video headers to the same read. Later runs read only new content.
+- **Status** is the `checks.progress` event: `{version, running, queued, checks: [Summary], quarantine: {files, bytes}}`. A summary is the check's id, title, `nightly`, `options`, its open, possible and dismissed counts and its last run.
+- **Nightly:** the indexer calls `AfterNightly` once its nightly pass ends; every check with `nightly` on is queued, in the list order.
+
+### Quarantine (the only code that moves archive files)
+
+`Management/SD2NAS/Quarantine/<YYYY-MM-DD>/<path below Archive/>` (a taken name gets `-1`, `-2`). Every move is one `os.Rename` within the photos share; `EXDEV` is refused, never copied.
+
+Rules for each file, checked under the folder locks right before the move:
+1. **Folder lock:** the name lock (`staging.Locks`, holder `checks`) of the top-level archive folder of the file and of the copy kept. A promote holding either → the file is left in place ("busy"). The indexer already skips held folders.
+2. **Size and modified time** of the file must equal what the catalog recorded (the asset's, or the archive copy's). Otherwise it is left in place ("changed since the check ran").
+3. **Never the last copy:** for exact duplicates and HEIC/JPG, the kept file must exist on disk with its catalogued size. A finding must keep at least one member. Broken files may be quarantined alone (the owner's explicit choice; the content is broken).
+
+The catalog after a move:
+- Content that is still in the archive at another path (an exact duplicate): the asset stays `archived`. A removed copy loses its `archive_copies` row; a removed primary path moves the asset to a remaining copy.
+- Content that is no longer anywhere in the archive (the JPG of a pair, a broken file): the asset becomes `culled` with `rel_path = NULL` (PLAN §6: a card or OneDrive import treats it as seen before).
+
+**Restore** renames the file back (refusing when something now sits at that path) and records it again: the asset goes back to `archived` at that path, or the path becomes an archive copy when the asset is archived elsewhere. **Purge** deletes the quarantined file (after checking it is still the size recorded), and drops the row; a culled asset stays culled. Before purging, the preview lists files whose kept copy is no longer in the archive; those are left out of the purge.
+
+Thumbnails of quarantined files resolve through the quarantine row when the asset has no path.
+
+### The checks
+
+| Check | Finds | Preselected | Actions |
+|---|---|---|---|
+| `duplicates` Exact duplicates | Archived content with one or more `archive_copies` rows: the asset's path plus each copy. The default Keep is the asset's own path. | Nothing | Quarantine the others, Dismiss |
+| `broken` Broken files | `asset_meta.problem`: `empty` (0 bytes), `truncated` (a box or segment runs past the end, no JPEG end marker, PNG without `IEND`, or a zero-filled tail), `unreadable` (a header that isn't its format, or a read error). | Nothing | Quarantine, Dismiss |
+| `heic_jpg` HEIC/JPG twins | A `.heic`/`.heif`/`.hif` and a `.jpg`/`.jpeg` in the same folder with the same base name (case-insensitive). The option "Also look for twins in other folders" (off) also pairs same capture second + camera + dimensions across folders. Confirmed when the thumbnails' 64-bit dHash differ by ≤ 10 bits and the JPG is not larger. | The confirmed pairs | Quarantine the JPG (or the HEIC after Swap), Dismiss |
+| `bad_dates` Bad capture dates | Photos (image/raw) whose EXIF date is in the future (> 1 day ahead), before 2005 while their folder's date is later (a camera reset), or missing in a format that carries EXIF (option "Also list photos with no date", on). PNG, GIF and CR3 are never listed for a missing date. | — | Dismiss, Dismiss folder |
+| `folder_dates` Folder/date mismatch | A session folder (the first folder below `Archive/` whose name starts with `YYYY-MM-DD` or `YYYY-MM`) with ≥ 5 dated files where more than half fall outside the folder's dates: a day folder covers its date to `span_days` later (option, default 31); a month folder covers its month; both allow a day before. Suggests the name with the earliest outside date. | — | Dismiss |
+
+### HTTP API
+
+```
+GET    /api/checks                          Status
+PUT    /api/checks/{id}                     {nightly?, options?} → the check's Summary
+POST   /api/checks/{id}/run                 → 202 {queued}
+DELETE /api/checks/{id}/run                 cancel a queued run → 204; 409 when not queued
+POST   /api/checks/pause | /api/checks/resume
+GET    /api/checks/{id}/findings            ?state=open|dismissed → {version, check, findings, total}
+POST   /api/checks/{id}/dismiss             {ids[]} → {changed}
+POST   /api/checks/{id}/undismiss           {ids[]} → {changed}
+POST   /api/checks/{id}/quarantine          {items: [{id, remove: [rel_path…]}]} → {moved, bytes, left: [{rel_path, reason}]}
+GET    /api/quarantine                      {files, bytes, batches: [{batch, check_id, day, files: [...], bytes}]}
+POST   /api/quarantine/restore              {ids[]} → {restored, left}
+POST   /api/quarantine/purge/preview        {ids[]} → {purgeable, bytes, kept_gone: [...]}
+POST   /api/quarantine/purge                {ids[]} → {purged, bytes, left}
+```
+
+Every changing request needs `X-SD2NAS: 1` (the guard). Errors are `{"error": sentence, "code"?}`. Bodies ≤ 4 MiB.
+
+### UI
+
+- **Archive page:** a Checks card under the index card (one 44 px row per check with its count, "Not run yet" before a first run, the quarantine total and which checks run nightly). The nav badge adds the open broken-file count.
+- **`/archive/checks`:** the Quarantine card, then one card per check: status pill, Run now, Review N →, Run nightly, last run, Settings where the check has options, and the running check's phases, bar and current file (Pause/Resume; a queued check shows Cancel).
+- **`/archive/checks/<id>`:** the check's review layout (screens 03, 05–08): Open/Possible/Dismissed chips, `SelectionBar`, groups headed by folder (folder pair for duplicates), Quarantine and Dismiss.
+- **`/archive/checks/quarantine`:** batches by day and check, Restore all, Purge…, per-file selection; the purge dialog (red) lists any kept copy that's gone.
+- Styles: the Designer's `checks.css` as `web/src/checks.css` (mockup-only rules dropped).
+
+## Decisions
+
+1. **One check runs at a time**, in a queue. The header pass is shared, so running Broken files then Bad dates reads each file once.
+2. **The checks never block an import or a promote.** They wait between files, like the indexer.
+3. **Quarantine is a rename, never a copy.** A different filesystem is refused with a sentence, so nothing is ever half-copied out of the archive.
+4. **Findings are re-validated at action time**, not trusted: the file's size and modified time, and the kept copy, are checked under the folder lock right before each move. A finding whose files changed is left in place and counted in the result.
+5. **Restoring is always possible** while the file is in quarantine; restoring into a path that is taken is refused for that file.
+6. **No automatic purge.** Purge asks for confirmation and states the space freed and that it can't be undone.
+7. **Nightly is off for every check by default** and is a per-check setting stored in the catalog.
+8. **The badge** counts open broken files (on top of the existing "changed since indexed" count): the one check that suggests real loss.
+
+## Out of scope
+
+- Editing or renaming anything in `Archive/` (bad dates and folder mismatches only say where to fix them).
+- Near-duplicate search across the whole archive; short videos; non-media files; screenshots.
+- A per-file history of quarantine actions beyond what is in quarantine now.
+
+## Verification
+
+- `gofmt -l .`, `go vet ./...`, `go test ./...` (catalog migrations and queries, the header reader on synthesized files, each check, quarantine/restore/purge on temp dirs including the safety rules, the API).
+- `npm test` (the pure helpers in `web/src/lib/checks.js`) and `npm run build` in `web/`.
+- A local run against a synthesized archive, with screenshots of the Archive card, the checks list, each review page and quarantine at desktop and phone widths.
