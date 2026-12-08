@@ -281,6 +281,9 @@ func (s *Service) quarantineFinding(ctx context.Context, c *check, f Finding, re
 
 // quarantineFile moves one file; why is the reason it stayed ("" = moved).
 func (s *Service) quarantineFile(ctx context.Context, c *check, m Member, kept *Member, removing map[string]bool, day string, res *MoveResult) (why string, err error) {
+	if !archivePath(m.RelPath) {
+		return "", fmt.Errorf("%q is not a path inside Archive/", m.RelPath)
+	}
 	ps, err := s.paths(ctx, m.SHA256)
 	if err != nil {
 		return "", err
@@ -437,7 +440,16 @@ func (s *Service) Restore(ctx context.Context, ids []int64) (MoveResult, error) 
 	return res, s.refresh(context.WithoutCancel(ctx))
 }
 
+// archivePath reports whether rel is a local path below Archive/ (never
+// "..", absolute or empty): the only kind of path a move may touch.
+func archivePath(rel string) bool {
+	return strings.HasPrefix(rel, catalog.ArchiveRoot) && path.Clean(rel) == rel && filepath.IsLocal(filepath.FromSlash(rel)) && !strings.Contains(rel, "\\")
+}
+
 func (s *Service) restoreFile(ctx context.Context, f catalog.QuarantineFile) (string, error) {
+	if !archivePath(f.RelPath) || !strings.HasPrefix(f.QPath, catalog.QuarantineRoot) || !filepath.IsLocal(filepath.FromSlash(f.QPath)) {
+		return "", fmt.Errorf("quarantined file %d has a path outside the photos share", f.ID)
+	}
 	release, ok := s.lockFor([]string{f.RelPath})
 	if !ok {
 		return whyBusy, nil
@@ -562,6 +574,10 @@ func (s *Service) Purge(ctx context.Context, ids []int64) (MoveResult, error) {
 	dbctx := context.WithoutCancel(ctx)
 	for _, it := range todo {
 		f := it.f
+		if !strings.HasPrefix(f.QPath, catalog.QuarantineRoot) || !filepath.IsLocal(filepath.FromSlash(f.QPath)) {
+			res.Left = append(res.Left, Left{RelPath: f.RelPath, Reason: "Its quarantine path is not inside the quarantine folder."})
+			continue
+		}
 		if !it.missing {
 			if _, same := s.inQuarantine(f); !same {
 				res.Left = append(res.Left, Left{RelPath: f.RelPath, Reason: whyQChanged})

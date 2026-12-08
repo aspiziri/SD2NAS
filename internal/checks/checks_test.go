@@ -437,3 +437,14 @@ func TestUnfinishedRunsAreClosedAtStartup(t *testing.T) {
 		t.Fatalf("last = %+v", sum.Last)
 	}
 }
+
+func TestArchivePath(t *testing.T) {
+	for p, want := range map[string]bool{
+		"Archive/a/x.jpg": true, "Archive/x.jpg": true, "Archive/../x.jpg": false, "Staging/a/x.jpg": false,
+		"/Archive/a.jpg": false, "Archive/a/../../etc/passwd": false, "": false,
+	} {
+		if got := archivePath(p); got != want {
+			t.Errorf("archivePath(%q) = %v", p, got)
+		}
+	}
+}
