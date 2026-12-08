@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   countLabel, countClass, checkState, statusPill, runProblem, phaseSteps, progressPercent, progressLine,
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, removals, removalBytes, removalCount,
-  brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, brokenOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf,
+  brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, brokenOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine,
 } from './checks.js';
 
 const last = { finished_at: '2026-12-08T03:21:00Z', found: 1 };
@@ -128,4 +128,15 @@ test('HEIC/JPG helpers', () => {
   assert.deepEqual(noun([{ remove: ['a/x.jpg'] }, { remove: ['b/y.JPEG'] }]), ['JPG', 'JPGs']);
   assert.deepEqual(noun([{ remove: ['a/x.jpg'] }, { remove: ['b/y.HEIC'] }]), ['file', 'files']);
   assert.equal(CHECKS.heic_jpg.summary({ open: 3 }, [{ folder: 'a' }, { folder: 'a' }, { folder: 'b' }]), '3 pairs in 2 folders');
+});
+
+test('date check wording', () => {
+  assert.equal(dateReason({ reason: 'reset' }), 'Camera reset date');
+  assert.equal(captureLabel({ capture_time: '2000-01-01T00:00:14' }), '2000-01-01 00:00:14');
+  assert.equal(captureLabel({}), 'No date in the file');
+  const f = { outside: 41, total: 52, from: '2015-07-04', to: '2015-07-05', folder_date: '2014-07-04' };
+  assert.equal(mismatchLine(f), "41 of 52 photos were taken 2015-07-04 – 2015-07-05, a year after the folder's date.");
+  assert.equal(mismatchLine({ outside: 118, total: 187, from: '2021-01-02', to: '2021-01-30', folder_date: '2020-12' }), '118 of 187 photos were taken in 2021-01.');
+  assert.equal(mismatchLine({ outside: 5, total: 9, from: '2018-03-01', to: '2018-03-01', folder_date: '2014-07-04' }), "5 of 9 photos were taken 2018-03-01, about 4 years after the folder's date.");
+  assert.equal(mismatchLine({ outside: 6, total: 8, from: '2014-03-01', to: '2014-03-09', folder_date: '2014-07-04' }), "6 of 8 photos were taken 2014-03-01 – 2014-03-09, 4 months before the folder's date.");
 });

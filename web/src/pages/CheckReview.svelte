@@ -17,6 +17,8 @@
   import DuplicatesList from '../components/review/DuplicatesList.svelte';
   import BrokenList from '../components/review/BrokenList.svelte';
   import PairsList from '../components/review/PairsList.svelte';
+  import DatesList from '../components/review/DatesList.svelte';
+  import MismatchList from '../components/review/MismatchList.svelte';
 
   let { id } = $props();
   const meta = $derived(CHECKS[id]);
@@ -244,6 +246,10 @@
         <DuplicatesList {groups} {selected} {keep} ontoggle={toggle} onselect={setSelected} onkeep={setKeep} onkeeps={setKeeps} />
       {:else if id === 'broken'}
         <BrokenList findings={shown} {selected} ontoggle={toggle} />
+      {:else if id === 'bad_dates'}
+        <DatesList {groups} {selected} ontoggle={toggle} onselect={setSelected} ondismiss={shownChip === 'dismissed' ? null : dismissIds} />
+      {:else if id === 'folder_dates'}
+        <MismatchList findings={shown} {selected} ontoggle={toggle} />
       {/if}
     </div>
     {#if data.total > all.length}<p class="muted">Showing the first {formatCount(all.length)} of {formatCount(data.total)}. Handle these and the rest appear.</p>{/if}

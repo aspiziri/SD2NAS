@@ -251,7 +251,7 @@ func New(cfg Config) (*Service, error) {
 
 // allChecks is every check in the order the UI lists them.
 func allChecks() []*check {
-	return []*check{heicJPGCheck(), duplicatesCheck(), brokenCheck()}
+	return []*check{heicJPGCheck(), duplicatesCheck(), brokenCheck(), badDatesCheck(), folderDatesCheck()}
 }
 
 // IDs returns every check id in list order.

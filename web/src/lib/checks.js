@@ -44,6 +44,24 @@ export const CHECKS = {
     headers: true, // reads file headers (the first run reads every file)
     bad: true, // its count is red: it may mean a lost photo
   },
+  bad_dates: {
+    title: 'Bad capture dates',
+    blurb: "Photos dated at a camera's reset default, in the future, or with no date.",
+    unit: ['photo', 'photos'],
+    headers: true,
+    lead: "SD2NAS doesn't change files in the archive. Fix the dates in Capture One or Immich, then run this check again. Dismiss the ones that are fine as they are.",
+    options: [{ key: 'no_date', type: 'bool', label: 'Also list photos with no date', help: 'PNG and GIF files, which never carry a date, are left out.' }],
+    summary: (sum, findings) => `${plural(sum.open, 'photo', 'photos')} in ${plural(new Set(findings.map((f) => f.folder)).size, 'folder', 'folders')}`,
+  },
+  folder_dates: {
+    title: 'Folder/date mismatch',
+    blurb: 'Folders whose name says one date while most of their photos say another.',
+    unit: ['folder', 'folders'],
+    headers: true,
+    lead: "Renaming is yours to do, in Capture One or on the share. SD2NAS doesn't rename archive folders. Copy the suggested name, or dismiss folders that are right as they are.",
+    options: [{ key: 'span_days', type: 'int', min: 1, max: 366, label: 'A dated folder covers', suffix: 'days after its date',
+      help: 'A trip filed under its first day stays a match. A month folder (YYYY-MM) covers its month.' }],
+  },
 };
 
 export const checkTitle = (id) => CHECKS[id]?.title ?? id;
@@ -324,3 +342,36 @@ export function swapped(f, kept) {
 
 // dims is "4032×3024", or '' when unknown.
 export const dims = (m) => (m.width && m.height ? `${m.width}×${m.height}` : '');
+
+const DATE_REASONS = { reset: 'Camera reset date', future: 'In the future', none: 'No date' };
+
+// dateReason is a bad date's pill.
+export const dateReason = (f) => DATE_REASONS[f.reason] ?? f.reason;
+
+// formatCaptureText shows a capture wall clock as "2000-01-01 00:00:14".
+export const captureLabel = (m) => (m.capture_time ? m.capture_time.replace('T', ' ') : 'No date in the file');
+
+// monthsBetween is b's month minus a's month (dates YYYY-MM-DD or YYYY-MM).
+function monthsBetween(a, b) {
+  const [ay, am] = a.split('-').map(Number);
+  const [by, bm] = b.split('-').map(Number);
+  return (by - ay) * 12 + (bm - am);
+}
+
+// mismatchLine words a folder/date mismatch: "41 of 52 photos were taken
+// 2015-07-04 – 2015-07-05, a year after the folder's date."
+export function mismatchLine(f) {
+  const oneMonth = f.from.slice(0, 7) === f.to.slice(0, 7);
+  let when;
+  if (f.from === f.to) when = f.from;
+  else if (f.folder_date.length === 7 || f.folder_date.endsWith('-00')) when = oneMonth ? `in ${f.from.slice(0, 7)}` : `${f.from.slice(0, 7)} – ${f.to.slice(0, 7)}`;
+  else when = `${f.from} – ${f.to}`;
+  const months = monthsBetween(f.folder_date, f.from);
+  const dir = months > 0 ? 'after' : 'before';
+  const n = Math.abs(months);
+  let rel = '';
+  if (n >= 11 && n <= 13) rel = `, a year ${dir} the folder's date`;
+  else if (n > 13) rel = `, about ${Math.round(n / 12)} years ${dir} the folder's date`;
+  else if (n >= 2) rel = `, ${n} months ${dir} the folder's date`;
+  return `${formatCount(f.outside)} of ${plural(f.total, 'photo', 'photos')} ${f.outside === 1 ? 'was' : 'were'} taken ${when}${rel}.`;
+}
