@@ -242,6 +242,9 @@ func New(cfg Config) (*Service, error) {
 			return nil, err
 		}
 	}
+	if err := s.recoverPending(ctx); err != nil {
+		return nil, err
+	}
 	if err := s.refresh(ctx); err != nil {
 		return nil, err
 	}

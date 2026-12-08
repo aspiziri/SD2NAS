@@ -2,7 +2,7 @@ package catalog
 
 // migrations[i] upgrades a database from user_version i to i+1. Append only;
 // never edit a migration that has shipped.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8}
 
 const schemaV1 = `
 CREATE TABLE ingests (
@@ -288,4 +288,11 @@ ALTER TABLE asset_meta ADD COLUMN height         INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE asset_meta ADD COLUMN software       TEXT NOT NULL DEFAULT '';
 ALTER TABLE asset_meta ADD COLUMN duration       REAL NOT NULL DEFAULT 0;    -- seconds (video)
 ALTER TABLE asset_meta ADD COLUMN dhash          TEXT NOT NULL DEFAULT '';   -- 16 hex digits; '' = not computed
+`
+
+// schemaV8 (M8 review): a quarantine row is written as pending before its
+// file is moved and confirmed after, so a stop between the two leaves a
+// trace: at startup the checks move a pending row's file back.
+const schemaV8 = `
+ALTER TABLE quarantine ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
 `

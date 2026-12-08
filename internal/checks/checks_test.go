@@ -331,8 +331,8 @@ func TestRestoreRefusesATakenPath(t *testing.T) {
 	if err := os.Remove(filepath.Join(e.photos, "Archive/b/x.jpg")); err != nil {
 		t.Fatal(err)
 	}
-	p, err := e.s.freeQuarantinePath("2026-12-08", "Archive/b/x.jpg")
-	if err != nil || p != "Management/SD2NAS/Quarantine/2026-12-08/b/x-1.jpg" {
+	p, n, err := e.s.freeQuarantinePath("2026-12-08", "Archive/b/x.jpg", 0)
+	if err != nil || p != "Management/SD2NAS/Quarantine/2026-12-08/b/x-1.jpg" || n != 1 {
 		t.Fatalf("free path = %q, %v", p, err)
 	}
 }
@@ -446,5 +446,68 @@ func TestArchivePath(t *testing.T) {
 		if got := archivePath(p); got != want {
 			t.Errorf("archivePath(%q) = %v", p, got)
 		}
+	}
+}
+
+// A stop between the move into quarantine and its record leaves a pending
+// row; the next start moves the file back (review #2).
+func TestPendingQuarantineIsMovedBackAtStartup(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	pic := testJPEG(t)
+	sha := e.archive("Archive/a/x.jpg", pic, 0)
+	q := catalog.QuarantineFile{CheckID: CheckBroken, Day: "2026-12-08", SHA256: sha, RelPath: "Archive/a/x.jpg",
+		QPath: "Management/SD2NAS/Quarantine/2026-12-08/a/x.jpg", Size: int64(len(pic)), Mtime: e.mtime("Archive/a/x.jpg"), At: e.now}
+	id, err := e.db.AddQuarantineIntent(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(e.photos, "Management/SD2NAS/Quarantine/2026-12-08/a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(e.photos, "Archive/a/x.jpg"), filepath.Join(e.photos, filepath.FromSlash(q.QPath))); err != nil {
+		t.Fatal(err)
+	}
+	// A second intent whose move never happened.
+	q2 := q
+	q2.QPath += "-never"
+	if _, err := e.db.AddQuarantineIntent(ctx, q2); err != nil {
+		t.Fatal(err)
+	}
+	if st := e.s.Status(); st.Quarantine.Files != 0 {
+		t.Fatalf("a pending row is listed: %+v", st.Quarantine)
+	}
+	e.service() // the restart
+	if !e.exists("Archive/a/x.jpg") || e.exists(q.QPath) || e.exists("Management/SD2NAS/Quarantine/2026-12-08") {
+		t.Fatal("the file wasn't moved back, or the empty quarantine folders stayed")
+	}
+	if rows, err := e.db.PendingQuarantine(ctx); err != nil || len(rows) != 0 {
+		t.Fatalf("pending rows = %+v, %v", rows, err)
+	}
+	if a := e.asset(sha); a.State != catalog.StateArchived || a.RelPath != "Archive/a/x.jpg" {
+		t.Fatalf("asset = %+v", a)
+	}
+	if err := e.db.RecordQuarantine(ctx, catalog.QuarantineMove{File: catalog.QuarantineFile{ID: id, SHA256: sha, RelPath: q.RelPath, QPath: q.QPath}, Cull: true}); err == nil {
+		t.Fatal("a dropped intent was confirmed")
+	}
+}
+
+// A normal quarantine leaves no pending row behind.
+func TestQuarantineConfirmsItsIntent(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	pic := testJPEG(t)
+	sha := e.archive("Archive/a/x.jpg", pic, 0)
+	e.copyOf(sha, "Archive/b/x.jpg", pic)
+	e.run(CheckDuplicates)
+	f := e.findings(CheckDuplicates, catalog.FindingOpen)[0]
+	if res, err := e.s.Quarantine(ctx, CheckDuplicates, []Item{{ID: f.ID, Remove: []string{"Archive/b/x.jpg"}}}); err != nil || res.Done != 1 {
+		t.Fatalf("quarantine = %+v, %v", res, err)
+	}
+	if rows, _ := e.db.PendingQuarantine(ctx); len(rows) != 0 {
+		t.Fatalf("pending = %+v", rows)
+	}
+	if files, _ := e.db.QuarantineFiles(ctx); len(files) != 1 {
+		t.Fatalf("files = %+v", files)
 	}
 }

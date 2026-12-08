@@ -314,30 +314,49 @@ func (s *Service) quarantineFile(ctx context.Context, c *check, m Member, kept *
 			move.Cull = true
 		}
 	}
-	var qrel, dst string
+	// The row goes in first, pending (review #2): a stop between the move
+	// and its record leaves a trace that New moves back.
+	dbctx := context.WithoutCancel(ctx)
+	var dst string
+	from := 0
 	for try := 0; ; try++ {
-		if qrel, err = s.freeQuarantinePath(day, m.RelPath); err != nil {
+		qrel, n, err := s.freeQuarantinePath(day, m.RelPath, from)
+		if err != nil {
+			return "", err
+		}
+		from = n + 1
+		move.File.QPath = qrel
+		move.File.ID, err = s.db.AddQuarantineIntent(dbctx, move.File)
+		if err != nil {
+			if try < 3 {
+				continue // a pending row holds that name
+			}
 			return "", err
 		}
 		dst = s.abs(qrel)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o777); err != nil {
-			return "", err
+		if err = os.MkdirAll(filepath.Dir(dst), 0o777); err == nil {
+			err = moveNoReplace(s.abs(m.RelPath), dst)
 		}
-		err = moveNoReplace(s.abs(m.RelPath), dst)
-		if !errors.Is(err, errTaken) || try == 2 {
+		if err == nil {
 			break
 		}
-	}
-	if err != nil {
-		if errors.Is(err, syscall.EXDEV) {
+		if derr := s.db.DropQuarantine(dbctx, move.File.ID); derr != nil {
+			return "", errors.Join(err, derr)
+		}
+		switch {
+		case errors.Is(err, errTaken) && try < 3:
+			continue
+		case errors.Is(err, syscall.EXDEV):
 			return whyOtherDisk, nil
 		}
 		return "", err
 	}
-	move.File.QPath = qrel
-	if err := s.db.RecordQuarantine(context.WithoutCancel(ctx), move); err != nil {
+	if err := s.db.RecordQuarantine(dbctx, move); err != nil {
 		if back := moveNoReplace(dst, s.abs(m.RelPath)); back != nil {
-			return "", fmt.Errorf("%w; and moving it back from %s failed: %v", err, qrel, back)
+			return "", fmt.Errorf("%w; and moving it back from %s failed: %v", err, move.File.QPath, back)
+		}
+		if derr := s.db.DropQuarantine(dbctx, move.File.ID); derr != nil {
+			return "", errors.Join(err, derr)
 		}
 		if errors.Is(err, catalog.ErrNotFound) || errors.Is(err, catalog.ErrWrongState) {
 			return whyChanged, nil
@@ -350,19 +369,51 @@ func (s *Service) quarantineFile(ctx context.Context, c *check, m Member, kept *
 }
 
 // freeQuarantinePath is Quarantine/<day>/<rel below Archive/>, with -1, -2 …
-// when that name is taken.
-func (s *Service) freeQuarantinePath(day, rel string) (string, error) {
+// when that name is taken on disk; it tries suffixes from `from` on and
+// returns the one it used.
+func (s *Service) freeQuarantinePath(day, rel string, from int) (string, int, error) {
 	base := catalog.QuarantineRoot + day + "/" + strings.TrimPrefix(rel, catalog.ArchiveRoot)
 	dir, name := path.Split(base)
-	for n := 0; n < 10000; n++ {
+	for n := from; n < from+10000; n++ {
 		p := dir + media.SuffixName(name, n)
 		if _, err := os.Lstat(s.abs(p)); errors.Is(err, fs.ErrNotExist) {
-			return p, nil
+			return p, n, nil
 		} else if err != nil {
-			return "", err
+			return "", 0, err
 		}
 	}
-	return "", fmt.Errorf("no free name for %s in quarantine", rel)
+	return "", 0, fmt.Errorf("no free name for %s in quarantine", rel)
+}
+
+// recoverPending undoes quarantine moves a stop left unconfirmed: the
+// file goes back to its archive path (the catalog never changed), and the
+// pending row goes. A file whose old path is taken stays, pending and
+// logged; one that never moved only loses its row.
+func (s *Service) recoverPending(ctx context.Context) error {
+	rows, err := s.db.PendingQuarantine(ctx)
+	if err != nil {
+		return err
+	}
+	for _, f := range rows {
+		if !archivePath(f.RelPath) || !quarantinePath(f.QPath) {
+			s.log.Error("a pending quarantine row has a path outside the photos share", "id", f.ID)
+			continue
+		}
+		err := moveNoReplace(s.abs(f.QPath), s.abs(f.RelPath))
+		switch {
+		case err == nil:
+			s.log.Warn("moved a file back that a stop left half-quarantined", "path", f.RelPath)
+		case errors.Is(err, fs.ErrNotExist): // it never moved
+		default:
+			s.log.Error("a half-quarantined file can't go back; it stays in quarantine", "path", f.RelPath, "qpath", f.QPath, "err", err)
+			continue
+		}
+		if err := s.db.DropQuarantine(ctx, f.ID); err != nil {
+			return err
+		}
+		s.pruneDirs(path.Dir(f.QPath))
+	}
+	return nil
 }
 
 // Batch is the quarantined files of one check on one day.

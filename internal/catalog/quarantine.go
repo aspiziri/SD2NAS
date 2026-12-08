@@ -42,11 +42,35 @@ type QuarantineMove struct {
 	Cull       bool
 }
 
+// AddQuarantineIntent records, before f's file is moved, that it is about to
+// be: a pending row, which no listing shows, and which RecordQuarantine
+// (File.ID set) confirms. The qpath is reserved by it (unique).
+func (d *DB) AddQuarantineIntent(ctx context.Context, f QuarantineFile) (int64, error) {
+	sha, err := hexToBlob(f.SHA256)
+	if err != nil {
+		return 0, err
+	}
+	res, err := d.db.ExecContext(ctx, `INSERT INTO quarantine (check_id, day, sha256, rel_path, qpath, size, mtime,
+		quarantined_at, pending) VALUES (?,?,?,?,?,?,?,?,1)`,
+		f.CheckID, f.Day, sha, f.RelPath, f.QPath, f.Size, f.Mtime, formatTime(f.At))
+	if err != nil {
+		return 0, fmt.Errorf("quarantine intent for %s: %w", f.RelPath, err)
+	}
+	return res.LastInsertId()
+}
+
+// PendingQuarantine returns the quarantine rows whose move was never
+// confirmed (a stop between the move and its record).
+func (d *DB) PendingQuarantine(ctx context.Context) ([]QuarantineFile, error) {
+	return d.quarantineFiles(ctx, "WHERE q.pending = 1")
+}
+
 // RecordQuarantine records a file already moved into quarantine, in one
 // transaction with what it does to its asset. The asset must still be what
 // the move assumed: archived with File.RelPath as its path (NewPrimary or
 // Cull) or as one of its copies; otherwise it is a *WrongStateError or
-// ErrNotFound, and nothing is recorded.
+// ErrNotFound, and nothing is recorded. With File.ID set it confirms that
+// pending row (AddQuarantineIntent) instead of inserting one.
 func (d *DB) RecordQuarantine(ctx context.Context, m QuarantineMove) error {
 	f := m.File
 	sha, err := hexToBlob(f.SHA256)
@@ -108,10 +132,22 @@ func (d *DB) RecordQuarantine(ctx context.Context, m QuarantineMove) error {
 		default:
 			return fmt.Errorf("%s is no longer where the check found it: %w", f.RelPath, ErrNotFound)
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO quarantine (check_id, day, sha256, rel_path, qpath, size, mtime,
-			kept_sha256, kept_rel_path, asset_culled, quarantined_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-			f.CheckID, f.Day, sha, f.RelPath, f.QPath, f.Size, f.Mtime, kept, keptPath, m.Cull, now)
-		return err
+		if f.ID == 0 {
+			_, err = tx.ExecContext(ctx, `INSERT INTO quarantine (check_id, day, sha256, rel_path, qpath, size, mtime,
+				kept_sha256, kept_rel_path, asset_culled, quarantined_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+				f.CheckID, f.Day, sha, f.RelPath, f.QPath, f.Size, f.Mtime, kept, keptPath, m.Cull, now)
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE quarantine SET pending = 0, kept_sha256 = ?, kept_rel_path = ?, asset_culled = ?,
+			quarantined_at = ? WHERE id = ? AND pending = 1 AND sha256 = ? AND rel_path = ? AND qpath = ?`,
+			kept, keptPath, m.Cull, now, f.ID, sha, f.RelPath, f.QPath)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(err, fmt.Errorf("pending quarantine row %d: %w", f.ID, ErrNotFound))
+		}
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("record quarantine of %s: %w", f.RelPath, err)
@@ -132,7 +168,7 @@ func (d *DB) RecordRestore(ctx context.Context, id, mtime int64, at time.Time) e
 			rel  string
 			size int64
 		)
-		err := tx.QueryRowContext(ctx, "SELECT sha256, rel_path, size FROM quarantine WHERE id = ?", id).Scan(&sha, &rel, &size)
+		err := tx.QueryRowContext(ctx, "SELECT sha256, rel_path, size FROM quarantine WHERE id = ? AND pending = 0", id).Scan(&sha, &rel, &size)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -218,7 +254,7 @@ func (d *DB) quarantineFiles(ctx context.Context, where string, args ...any) ([]
 
 // QuarantineFiles returns every quarantined file, newest day first, then by check and path.
 func (d *DB) QuarantineFiles(ctx context.Context) ([]QuarantineFile, error) {
-	return d.quarantineFiles(ctx, "")
+	return d.quarantineFiles(ctx, "WHERE q.pending = 0")
 }
 
 // QuarantineFilesByID returns the quarantined files with these ids; unknown ids are absent.
@@ -230,7 +266,7 @@ func (d *DB) QuarantineFilesByID(ctx context.Context, ids []int64) ([]Quarantine
 		for i, id := range chunk {
 			args[i] = id
 		}
-		ff, err := d.quarantineFiles(ctx, "WHERE q.id IN (?"+strings.Repeat(",?", len(chunk)-1)+")", args...)
+		ff, err := d.quarantineFiles(ctx, "WHERE q.pending = 0 AND q.id IN (?"+strings.Repeat(",?", len(chunk)-1)+")", args...)
 		if err != nil {
 			return nil, err
 		}
@@ -241,7 +277,7 @@ func (d *DB) QuarantineFilesByID(ctx context.Context, ids []int64) ([]Quarantine
 
 // QuarantineTotals returns how many files are in quarantine and their size.
 func (d *DB) QuarantineTotals(ctx context.Context) (files int, bytes int64, err error) {
-	if err := d.db.QueryRowContext(ctx, "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM quarantine").Scan(&files, &bytes); err != nil {
+	if err := d.db.QueryRowContext(ctx, "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM quarantine WHERE pending = 0").Scan(&files, &bytes); err != nil {
 		return 0, 0, fmt.Errorf("quarantine totals: %w", err)
 	}
 	return files, bytes, nil
@@ -255,7 +291,7 @@ func (d *DB) QuarantinePathOf(ctx context.Context, sha string) (string, error) {
 		return "", err
 	}
 	var p string
-	err = d.db.QueryRowContext(ctx, "SELECT qpath FROM quarantine WHERE sha256 = ? ORDER BY id DESC LIMIT 1", b).Scan(&p)
+	err = d.db.QueryRowContext(ctx, "SELECT qpath FROM quarantine WHERE sha256 = ? AND pending = 0 ORDER BY id DESC LIMIT 1", b).Scan(&p)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("quarantine path of %s: %w", sha, ErrNotFound)
 	}
