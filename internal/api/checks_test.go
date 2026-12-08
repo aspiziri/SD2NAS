@@ -62,8 +62,10 @@ func TestChecksEndToEnd(t *testing.T) {
 	}
 
 	st := checksStatus(t, f)
-	if len(st.Checks) < 2 || st.Checks[0].ID != checks.CheckDuplicates || st.Checks[0].Last != nil || st.Checks[0].Nightly {
-		t.Fatalf("status = %+v", st)
+	for _, c := range st.Checks {
+		if c.Last != nil || c.Nightly {
+			t.Fatalf("status = %+v; want nothing run and nightly off", st)
+		}
 	}
 	runCheck(t, f, checks.CheckDuplicates)
 	rec := send(t, f.s, http.MethodGet, "/api/checks/duplicates/findings", "")

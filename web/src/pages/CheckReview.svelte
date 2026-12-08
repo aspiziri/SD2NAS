@@ -16,6 +16,7 @@
   import Dialog from '../components/Dialog.svelte';
   import DuplicatesList from '../components/review/DuplicatesList.svelte';
   import BrokenList from '../components/review/BrokenList.svelte';
+  import PairsList from '../components/review/PairsList.svelte';
 
   let { id } = $props();
   const meta = $derived(CHECKS[id]);
@@ -146,7 +147,7 @@
     dialogError = '';
     try {
       const res = await api(`/api/checks/${id}/quarantine`, { method: 'POST', body: { items } });
-      const t = actionToast('Quarantined', res, meta.noun ?? ['file', 'files']);
+      const t = actionToast('Quarantined', res, noun);
       toast(t.text, t.kind, t.kind === 'ok' ? 4000 : 9000);
       confirm = false;
       selected = new Set();
@@ -159,7 +160,8 @@
   }
 
   const moving = $derived(removalCount(items));
-  const nounN = (n) => plural(n, ...(meta?.noun ?? ['file', 'files']));
+  const noun = $derived(meta?.nounFor ? meta.nounFor(items) : (meta?.noun ?? ['file', 'files']));
+  const nounN = (n) => plural(n, ...noun);
   const inSession = $derived(shown.filter((f) => selected.has(f.id) && f.capture_one).length);
 </script>
 
@@ -236,7 +238,9 @@
     {/if}
 
     <div class="review">
-      {#if id === 'duplicates'}
+      {#if id === 'heic_jpg'}
+        <PairsList {groups} {selected} {keep} ontoggle={toggle} onselect={setSelected} onkeep={setKeep} />
+      {:else if id === 'duplicates'}
         <DuplicatesList {groups} {selected} {keep} ontoggle={toggle} onselect={setSelected} onkeep={setKeep} onkeeps={setKeeps} />
       {:else if id === 'broken'}
         <BrokenList findings={shown} {selected} ontoggle={toggle} />

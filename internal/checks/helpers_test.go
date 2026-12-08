@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,7 +57,7 @@ func (e *env) service() *Service {
 			return h != "" && strings.HasPrefix(rel, h)
 		},
 		Removed: func(shas []string) { e.gone = append(e.gone, shas...) },
-		Now:     func() time.Time { return e.now }})
+		Now:     func() time.Time { return e.now }, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		e.t.Fatal(err)
 	}

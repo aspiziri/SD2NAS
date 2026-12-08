@@ -2,7 +2,7 @@ package catalog
 
 // migrations[i] upgrades a database from user_version i to i+1. Append only;
 // never edit a migration that has shipped.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7}
 
 const schemaV1 = `
 CREATE TABLE ingests (
@@ -273,4 +273,19 @@ CREATE TABLE quarantine (
   quarantined_at TEXT NOT NULL
 );
 CREATE INDEX quarantine_sha256 ON quarantine(sha256);
+`
+
+// schemaV7 (M8): the metadata pass. The header pass also reads the EXIF or
+// video header: capture time, camera, pixel size, the Software tag and a
+// video's duration, and the HEIC/JPG check stores each picture's dHash.
+// Rows written before (reader 1) are read again.
+const schemaV7 = `
+ALTER TABLE asset_meta ADD COLUMN capture_time   TEXT;                       -- EXIF or mvhd wall clock, 2006-01-02T15:04:05; NULL = none
+ALTER TABLE asset_meta ADD COLUMN capture_source TEXT NOT NULL DEFAULT '';   -- exif | mvhd | ''
+ALTER TABLE asset_meta ADD COLUMN camera         TEXT NOT NULL DEFAULT '';
+ALTER TABLE asset_meta ADD COLUMN width          INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE asset_meta ADD COLUMN height         INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE asset_meta ADD COLUMN software       TEXT NOT NULL DEFAULT '';
+ALTER TABLE asset_meta ADD COLUMN duration       REAL NOT NULL DEFAULT 0;    -- seconds (video)
+ALTER TABLE asset_meta ADD COLUMN dhash          TEXT NOT NULL DEFAULT '';   -- 16 hex digits; '' = not computed
 `

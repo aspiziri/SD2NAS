@@ -312,3 +312,14 @@ func TestCaptureTimeSurvivesParserPanic(t *testing.T) {
 		t.Errorf("got %+v", c)
 	}
 }
+
+func TestReadExifSoftwareAndSize(t *testing.T) {
+	d := readSpecJPEG(t, mt.ExifSpec{DateTimeOriginal: "2017:06:18 10:00:00", Software: "Converter 1.2", Width: 4032, Height: 3024})
+	if d.Software != "Converter 1.2" || d.Width != 4032 || d.Height != 3024 {
+		t.Fatalf("Software %q, size %dx%d", d.Software, d.Width, d.Height)
+	}
+	d = readSpecJPEG(t, mt.ExifSpec{DateTimeOriginal: "2017:06:18 10:00:00"})
+	if d.Software != "" || d.Width != 0 || d.Height != 0 {
+		t.Fatalf("absent tags: Software %q, size %dx%d", d.Software, d.Width, d.Height)
+	}
+}

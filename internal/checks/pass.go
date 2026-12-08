@@ -5,8 +5,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/aspiziri/SD2NAS/internal/catalog"
+	"github.com/aspiziri/SD2NAS/internal/media"
 )
 
 // abs is rel (slash-separated, below the photos root) as a filesystem path.
@@ -80,5 +83,52 @@ func (s *Service) readAsset(a catalog.Asset) (catalog.AssetMeta, bool, error) {
 		return catalog.AssetMeta{}, false, err
 	}
 	m.Problem, m.Detail, m.ExpectedSize = h.Problem, h.Detail, h.Expected
+	if m.Problem == catalog.ProblemNone {
+		readMeta(p, a.Kind, &m)
+	}
 	return m, true, nil
 }
+
+// readMeta reads what the metadata checks need from a file that isn't
+// broken: an image's EXIF (capture time, camera, size, Software), a
+// video's container header (capture time, size, duration). A file whose
+// metadata can't be read keeps empty fields: it has no date, which is
+// what the bad-dates check looks for.
+func readMeta(p string, kind media.Kind, m *catalog.AssetMeta) {
+	if kind == media.KindVideo {
+		v, err := media.ReadVideoMeta(p)
+		if err != nil {
+			return
+		}
+		m.Width, m.Height, m.Duration = v.Width, v.Height, v.Duration
+		m.Camera = strings.TrimSpace(v.Make + " " + v.Model)
+		if !v.CreationTime.IsZero() {
+			m.CaptureTime, m.CaptureSource = wallClock(v.CreationTime.In(time.Local)), string(media.SourceMvhd)
+		}
+		return
+	}
+	if !exifFormat(p) {
+		return
+	}
+	x, err := media.ReadExif(p)
+	if err != nil {
+		return
+	}
+	m.Camera, m.Software, m.Width, m.Height = x.Camera, x.Software, x.Width, x.Height
+	if !x.DateTime.IsZero() {
+		m.CaptureTime, m.CaptureSource = wallClock(x.DateTime), string(media.SourceExif)
+	}
+}
+
+// exifFormat reports whether SD2NAS can read EXIF from the file: not PNG or
+// GIF (they carry none) and not CR3 (goexif can't reach it).
+func exifFormat(p string) bool {
+	switch strings.ToLower(strings.TrimPrefix(filepath.Ext(p), ".")) {
+	case "png", "gif", "cr3":
+		return false
+	}
+	return true
+}
+
+// wallClock drops sub-second precision (capture_time is stored to the second).
+func wallClock(t time.Time) time.Time { return t.Truncate(time.Second) }

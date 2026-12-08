@@ -5,6 +5,21 @@ import { plural, joinList } from './messages.js';
 
 // What the UI says about each check. unit: what a finding counts (one, many).
 export const CHECKS = {
+  heic_jpg: {
+    title: 'HEIC/JPG twins',
+    blurb: 'JPG copies of HEIC originals, from the old conversion. Keeps the HEIC.',
+    unit: ['pair', 'pairs'],
+    quarantine: true,
+    headers: true,
+    possible: true, // the Possible chip: pairs left for you to look at
+    preselect: true, // confident pairs start selected
+    nounFor: (items) => (items.length && items.every((it) => it.remove.every(isJPGPath)) ? ['JPG', 'JPGs'] : ['file', 'files']),
+    lead: 'Confident pairs are selected for you: same folder, same name, and the pictures match. Each keeps the HEIC original and quarantines the JPG copy. Possible pairs are left for you to look at.',
+    keepLine: 'The file you keep in each pair stays where it is.',
+    options: [{ key: 'other_folders', type: 'bool', label: 'Also look for twins in other folders',
+      help: 'Matched by capture time, camera and size; always left for you to look at. Your converter wrote each JPG next to its HEIC, so the default already finds those.' }],
+    summary: (sum, findings) => `${plural(sum.open, 'pair', 'pairs')} in ${plural(new Set(findings.map((f) => f.folder)).size, 'folder', 'folders')}`,
+  },
   duplicates: {
     title: 'Exact duplicates',
     blurb: 'The same file, byte for byte, in more than one folder. Keeps one copy.',
@@ -289,3 +304,23 @@ export function localDay(d = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
+
+export const isJPGPath = (p) => /\.jpe?g$/i.test(p);
+
+// extOf is a path's extension in capitals ("HEIC").
+export const extOf = (p) => (p.split('.').at(-1) ?? '').toUpperCase();
+
+// stem is a file name without its extension ("IMG_4012").
+export function stem(p) {
+  const n = fileName(p);
+  const i = n.lastIndexOf('.');
+  return i > 0 ? n.slice(0, i) : n;
+}
+
+// swapped is the member a pair would keep after Swap.
+export function swapped(f, kept) {
+  return f.members.find((m) => m.rel_path !== kept)?.rel_path ?? kept;
+}
+
+// dims is "4032×3024", or '' when unknown.
+export const dims = (m) => (m.width && m.height ? `${m.width}×${m.height}` : '');

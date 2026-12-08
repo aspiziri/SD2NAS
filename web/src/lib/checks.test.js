@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   countLabel, countClass, checkState, statusPill, runProblem, phaseSteps, progressPercent, progressLine,
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, removals, removalBytes, removalCount,
-  brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, brokenOpen, badgeText, dirOf, leaf, localDay,
+  brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, brokenOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf,
 } from './checks.js';
 
 const last = { finished_at: '2026-12-08T03:21:00Z', found: 1 };
@@ -115,4 +115,17 @@ test('footers, badge and paths', () => {
 
 test('localDay', () => {
   assert.equal(localDay(new Date(2026, 11, 7, 23, 30)), '2026-12-07');
+});
+
+test('HEIC/JPG helpers', () => {
+  const f = { members: [{ rel_path: 'Archive/a/IMG_4012.HEIC', width: 4032, height: 3024 }, { rel_path: 'Archive/a/IMG_4012.jpg' }] };
+  assert.equal(stem(f.members[0].rel_path), 'IMG_4012');
+  assert.equal(extOf(f.members[0].rel_path), 'HEIC');
+  assert.equal(swapped(f, 'Archive/a/IMG_4012.HEIC'), 'Archive/a/IMG_4012.jpg');
+  assert.equal(dims(f.members[0]), '4032×3024');
+  assert.equal(dims(f.members[1]), '');
+  const noun = CHECKS.heic_jpg.nounFor;
+  assert.deepEqual(noun([{ remove: ['a/x.jpg'] }, { remove: ['b/y.JPEG'] }]), ['JPG', 'JPGs']);
+  assert.deepEqual(noun([{ remove: ['a/x.jpg'] }, { remove: ['b/y.HEIC'] }]), ['file', 'files']);
+  assert.equal(CHECKS.heic_jpg.summary({ open: 3 }, [{ folder: 'a' }, { folder: 'a' }, { folder: 'b' }]), '3 pairs in 2 folders');
 });

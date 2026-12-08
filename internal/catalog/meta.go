@@ -24,17 +24,27 @@ type AssetMeta struct {
 	Problem      string
 	Detail       string
 	ExpectedSize int64 // truncated: the size the file's layout asks for; 0 = unknown
+
+	CaptureTime   time.Time // EXIF DateTimeOriginal or video mvhd, as a wall clock in time.Local; zero = none
+	CaptureSource string    // "exif" | "mvhd" | ""
+	Camera        string
+	Width, Height int     // 0 = unknown
+	Software      string  // the EXIF Software tag
+	Duration      float64 // seconds (video)
+	DHash         string  // the picture's 64-bit difference hash, 16 hex digits; "" = not computed
 }
 
-const metaCols = "sha256, reader, read_at, problem, detail, expected_size"
+const metaCols = "sha256, reader, read_at, problem, detail, expected_size, capture_time, capture_source, camera, width, height, software, duration, dhash"
 
 func scanMeta(s scanner) (AssetMeta, error) {
 	var (
-		m    AssetMeta
-		sha  []byte
-		read string
+		m       AssetMeta
+		sha     []byte
+		read    string
+		capture sql.NullString
 	)
-	if err := s.Scan(&sha, &m.Reader, &read, &m.Problem, &m.Detail, &m.ExpectedSize); err != nil {
+	if err := s.Scan(&sha, &m.Reader, &read, &m.Problem, &m.Detail, &m.ExpectedSize, &capture, &m.CaptureSource,
+		&m.Camera, &m.Width, &m.Height, &m.Software, &m.Duration, &m.DHash); err != nil {
 		return AssetMeta{}, err
 	}
 	m.SHA256 = blobToHex(sha)
@@ -43,6 +53,11 @@ func scanMeta(s scanner) (AssetMeta, error) {
 		return AssetMeta{}, fmt.Errorf("asset meta %s: parse read_at: %w", m.SHA256, err)
 	}
 	m.ReadAt = t
+	if capture.Valid {
+		if m.CaptureTime, err = time.ParseInLocation(CaptureLayout, capture.String, time.Local); err != nil {
+			return AssetMeta{}, fmt.Errorf("asset meta %s: parse capture_time: %w", m.SHA256, err)
+		}
+	}
 	return m, nil
 }
 
@@ -52,8 +67,13 @@ func (d *DB) PutAssetMeta(ctx context.Context, m AssetMeta) error {
 	if err != nil {
 		return err
 	}
-	_, err = d.db.ExecContext(ctx, "INSERT OR REPLACE INTO asset_meta ("+metaCols+") VALUES (?,?,?,?,?,?)",
-		sha, m.Reader, formatTime(m.ReadAt), m.Problem, m.Detail, m.ExpectedSize)
+	var capture any
+	if !m.CaptureTime.IsZero() {
+		capture = m.CaptureTime.Format(CaptureLayout)
+	}
+	_, err = d.db.ExecContext(ctx, "INSERT OR REPLACE INTO asset_meta ("+metaCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		sha, m.Reader, formatTime(m.ReadAt), m.Problem, m.Detail, m.ExpectedSize, capture, m.CaptureSource,
+		m.Camera, m.Width, m.Height, m.Software, m.Duration, m.DHash)
 	if err != nil {
 		return fmt.Errorf("put asset meta %s: %w", m.SHA256, err)
 	}
@@ -67,7 +87,8 @@ func (d *DB) AssetMetas(ctx context.Context) (map[string]AssetMeta, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.db.QueryContext(ctx, `SELECT m.sha256, m.reader, m.read_at, m.problem, m.detail, m.expected_size
+	rows, err := d.db.QueryContext(ctx, `SELECT m.sha256, m.reader, m.read_at, m.problem, m.detail, m.expected_size,
+		m.capture_time, m.capture_source, m.camera, m.width, m.height, m.software, m.duration, m.dhash
 		FROM asset_meta m JOIN assets a ON a.sha256 = m.sha256
 		WHERE a.state = 'archived' AND a.rel_path >= ? AND a.rel_path < ?`, lo, hi)
 	if err != nil {
@@ -104,4 +125,13 @@ func (d *DB) AssetMetaOf(ctx context.Context, sha string) (AssetMeta, error) {
 		return AssetMeta{}, fmt.Errorf("asset meta %s: %w", sha, err)
 	}
 	return m, nil
+}
+
+// SetAssetDHash stores the picture hash of content sha (read before).
+func (d *DB) SetAssetDHash(ctx context.Context, sha, dhash string) error {
+	b, err := hexToBlob(sha)
+	if err != nil {
+		return err
+	}
+	return d.exactlyOne(ctx, "set dhash of "+sha, "UPDATE asset_meta SET dhash = ? WHERE sha256 = ?", dhash, b)
 }

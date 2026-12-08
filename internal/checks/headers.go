@@ -14,9 +14,10 @@ import (
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 )
 
-// headerReader is the version of what readHeader learns; asset_meta rows
-// from an older reader are read again.
-const headerReader = 1
+// headerReader is the version of what the header pass learns; asset_meta
+// rows from an older reader are read again. 2: also the EXIF or video
+// header (readMeta).
+const headerReader = 2
 
 // tailSize is how much of a file's end is read: the JPEG end marker, PNG's
 // IEND, a zero-filled tail.

@@ -23,6 +23,7 @@ import (
 	"github.com/aspiziri/SD2NAS/internal/indexer"
 	"github.com/aspiziri/SD2NAS/internal/ingest"
 	"github.com/aspiziri/SD2NAS/internal/lockfile"
+	"github.com/aspiziri/SD2NAS/internal/media"
 	"github.com/aspiziri/SD2NAS/internal/notices"
 	"github.com/aspiziri/SD2NAS/internal/staging"
 	"github.com/aspiziri/SD2NAS/internal/thumbs"
@@ -206,7 +207,7 @@ func run(log *slog.Logger) error {
 		}
 		// M8: the archive checks. Quarantine moves take the archive folders'
 		// name locks, so a promote and a move never share a folder.
-		chk, chkErr := checks.New(checks.Config{DB: db, PhotosRoot: cfg.Photos, Busy: busy, Log: log,
+		ccfg := checks.Config{DB: db, PhotosRoot: cfg.Photos, Busy: busy, Log: log,
 			Lock: func(names []string) (func(), error) {
 				return locks.TryLockSet(staging.HolderChecks, staging.LockSet{Names: names})
 			},
@@ -220,7 +221,11 @@ func run(log *slog.Logger) error {
 						log.Warn("could not remove cached thumbnails", "sha", sha, "err", err)
 					}
 				}
-			}})
+			}}
+		if cacheErr == nil {
+			ccfg.Thumbs = thumbnailer{cache} // HEIC/JPG compares the pairs' thumbnails
+		}
+		chk, chkErr := checks.New(ccfg)
 		if chkErr != nil {
 			log.Error("archive checks unavailable", "err", chkErr)
 			srv.AddProblem("archive checks: " + chkErr.Error())
@@ -329,4 +334,11 @@ func tokenWarning(token string) string {
 		return "SD2NAS_TOKEN is shorter than 16 characters: pick a longer, random one"
 	}
 	return ""
+}
+
+// thumbnailer renders small thumbnails for the archive checks (M8).
+type thumbnailer struct{ cache *thumbs.Cache }
+
+func (t thumbnailer) Thumb(ctx context.Context, sha, path string, kind media.Kind) (string, error) {
+	return t.cache.Get(ctx, thumbs.Source{SHA256: sha, Path: path, Kind: kind}, thumbs.ThumbSize)
 }
