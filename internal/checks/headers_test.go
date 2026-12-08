@@ -82,6 +82,8 @@ func TestReadHeader(t *testing.T) {
 	zeroTail := append(append(append([]byte{}, jpg[:len(jpg)-2]...), noisy...), make([]byte, 80<<10)...)
 	zeroTail = append(zeroTail, 0xFF, 0xD9)
 	copy(zeroTail[len(zeroTail)-(70<<10):], make([]byte, 70<<10)) // the end marker is gone under the zeros too
+	// A whole JPEG, then zero padding after its end marker.
+	padded := append(append([]byte{}, jpg...), make([]byte, 200<<10)...)
 	motion := append(append(append([]byte{}, jpg...), noisy...), box("ftyp", []byte("mp42"))...)
 	riff := func(declared uint32, size int) []byte {
 		b := make([]byte, size)
@@ -103,6 +105,7 @@ func TestReadHeader(t *testing.T) {
 		{"jpeg without SOI", "a.jpg", append([]byte{0, 0}, jpg...), catalog.ProblemUnreadable, 0},
 		{"motion photo", "a.jpg", motion, "", 0},
 		{"zero tail", "a.jpg", zeroTail, catalog.ProblemTruncated, 0},
+		{"jpeg padded with zeros", "a.jpg", padded, "", 0},
 		{"mp4", "a.mp4", mp4, "", 0},
 		{"mp4 with media", "a.MOV", append(append([]byte{}, mp4...), box("mdat", noisy[:4096])...), "", 0},
 		{"mp4 cut in mdat", "a.mp4", append(append([]byte{}, mp4...), box("mdat", noisy[:4096])...)[:len(mp4)+100], catalog.ProblemTruncated, int64(len(mp4) + 8 + 4096)},
@@ -119,6 +122,7 @@ func TestReadHeader(t *testing.T) {
 		{"gif cut", "a.gif", []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00\x00"), catalog.ProblemTruncated, 0},
 		{"tiff", "a.ARW", tiffWithStrip(64, 100, 164), "", 0},
 		{"tiff cut", "a.nef", tiffWithStrip(64, 1000, 164), catalog.ProblemTruncated, 1064},
+		{"tiff ending in zeros", "a.nef", tiffWithStrip(64, 100, 200<<10), catalog.ProblemTruncated, 0},
 		{"tiff without header", "a.dng", jpg, catalog.ProblemUnreadable, 0},
 		{"exif-only arw", "a.arw", mediatest.ARW(mediatest.ExifSpec{Make: "SONY", Model: "ILCE-7M4"}), "", 0},
 		{"avi", "a.avi", riff(100, 108), "", 0},

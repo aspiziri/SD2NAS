@@ -16,8 +16,9 @@ import (
 
 // headerReader is the version of what the header pass learns; asset_meta
 // rows from an older reader are read again. 2: also the EXIF or video
-// header (readMeta).
-const headerReader = 2
+// header (readMeta). 3: zeros after a JPEG's end marker are padding, not a
+// file cut short.
+const headerReader = 3
 
 // tailSize is how much of a file's end is read: the JPEG end marker, PNG's
 // IEND, a zero-filled tail.
@@ -28,6 +29,7 @@ type header struct {
 	Problem  string // catalog.Problem*
 	Detail   string // a sentence for the owner
 	Expected int64  // truncated: the size the layout asks for; 0 = unknown
+	Ended    bool   // the format's own end was found: what follows it is padding
 }
 
 // errGone: the file wasn't there to read (the indexer's business, not a broken file).
@@ -64,7 +66,7 @@ func readHeader(p string) (header, error) {
 	if h.Problem != "" {
 		return h, nil
 	}
-	if size > 2*tailSize {
+	if !h.Ended && size > 2*tailSize {
 		tail := make([]byte, tailSize)
 		if _, err := f.ReadAt(tail, size-tailSize); err != nil {
 			return unreadable("It can't be read: %v", err), nil
@@ -120,7 +122,7 @@ func readAt(r io.ReaderAt, off int64, n int) ([]byte, error) {
 
 // readJPEG walks the segments up to the first scan, then looks for the end
 // marker: in the last 64 KB, else (a file with data after its image, such
-// as a motion photo) anywhere after the scan.
+// as a motion photo, or zero padding) anywhere after the scan.
 func readJPEG(r io.ReaderAt, size int64) (header, error) {
 	if size < 4 {
 		return header{Problem: catalog.ProblemTruncated, Detail: "The file is too short to be a JPEG."}, nil
@@ -176,11 +178,11 @@ func readJPEG(r io.ReaderAt, size int64) (header, error) {
 	from := max(scan, size-tailSize)
 	ok, err := findEOI(r, from, size)
 	if err != nil || ok {
-		return header{}, err
+		return header{Ended: ok}, err
 	}
 	if from > scan {
 		if ok, err = findEOI(r, scan, from+1); err != nil || ok {
-			return header{}, err
+			return header{Ended: ok}, err
 		}
 	}
 	return header{Problem: catalog.ProblemTruncated, Detail: "The picture is cut off: the JPEG has no end marker."}, nil
