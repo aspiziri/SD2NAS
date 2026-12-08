@@ -41,6 +41,7 @@ export const CHECKS = {
     quarantine: true,
     lead: "Removing a broken file doesn't bring the photo back. If the card or another backup still has it, copy that over the broken one, then run this check again. Nothing here is selected for you.",
     leadClass: 'warn',
+    aside: "Files the archive index couldn't read at all (a disk read error) aren't listed here: they show up under the last scan's problems on the Archive page.",
     headers: true, // reads file headers (the first run reads every file)
     bad: true, // its count is red: it may mean a lost photo
   },

@@ -185,6 +185,7 @@
   </p>
 
   {#if meta.lead}<div class="note {meta.leadClass ?? ''}">{meta.lead}</div>{/if}
+  {#if meta.aside}<p class="muted small">{meta.aside}</p>{/if}
   {#if running}
     <div class="note">This check is running{progressPercent(running) !== null ? ` (${progressPercent(running)}%)` : ''}. The list below is from the last run and refreshes when it finishes.</div>
   {/if}
