@@ -42,3 +42,26 @@ func TestAssetMetaRoundTrip(t *testing.T) {
 		t.Fatalf("unknown: %v", err)
 	}
 }
+
+func TestMetaToReadAndBatches(t *testing.T) {
+	d := openTest(t)
+	ctx := t.Context()
+	a := archivedAt(t, d, 1, "Archive/a/1.jpg", 0)
+	b := archivedAt(t, d, 2, "Archive/a/2.jpg", 0)
+	c := archivedAt(t, d, 3, "Archive/a/3.jpg", 0)
+	archivedAt(t, d, 4, "Staging/x/4.jpg", 0)
+	if err := d.PutAssetMetas(ctx, []AssetMeta{{SHA256: a, Reader: 2, ReadAt: t0}, {SHA256: b, Reader: 1, ReadAt: t0}}); err != nil {
+		t.Fatal(err)
+	}
+	todo, err := d.MetaToRead(ctx, 2)
+	if err != nil || len(todo) != 2 || todo[0].SHA256 != b || todo[1].SHA256 != c {
+		t.Fatalf("to read = %+v, %v; want the old reader's row and the unread one", todo, err)
+	}
+	// A bad row fails the whole batch.
+	if err := d.PutAssetMetas(ctx, []AssetMeta{{SHA256: c, Reader: 2, ReadAt: t0}, {SHA256: "bad", Reader: 2, ReadAt: t0}}); err == nil {
+		t.Fatal("a batch with a bad hash was stored")
+	}
+	if todo, _ := d.MetaToRead(ctx, 2); len(todo) != 2 {
+		t.Fatalf("after the failed batch: %d to read; want it rolled back", len(todo))
+	}
+}
