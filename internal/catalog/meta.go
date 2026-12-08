@@ -62,6 +62,8 @@ func scanMeta(s scanner) (AssetMeta, error) {
 }
 
 // PutAssetMeta stores m, replacing an earlier read of the same content.
+// A picture hash stored before is kept when m has none: it is the
+// content's, so a newer reader doesn't make it stale.
 func (d *DB) PutAssetMeta(ctx context.Context, m AssetMeta) error {
 	return d.PutAssetMetas(ctx, []AssetMeta{m})
 }
@@ -79,7 +81,12 @@ func (d *DB) PutAssetMetas(ctx context.Context, ms []AssetMeta) error {
 			if !m.CaptureTime.IsZero() {
 				capture = m.CaptureTime.Format(CaptureLayout)
 			}
-			_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO asset_meta ("+metaCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			_, err = tx.ExecContext(ctx, "INSERT INTO asset_meta ("+metaCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"+
+				` ON CONFLICT (sha256) DO UPDATE SET reader = excluded.reader, read_at = excluded.read_at,
+				problem = excluded.problem, detail = excluded.detail, expected_size = excluded.expected_size,
+				capture_time = excluded.capture_time, capture_source = excluded.capture_source, camera = excluded.camera,
+				width = excluded.width, height = excluded.height, software = excluded.software, duration = excluded.duration,
+				dhash = COALESCE(NULLIF(excluded.dhash, ''), asset_meta.dhash)`,
 				sha, m.Reader, formatTime(m.ReadAt), m.Problem, m.Detail, m.ExpectedSize, capture, m.CaptureSource,
 				m.Camera, m.Width, m.Height, m.Software, m.Duration, m.DHash)
 			if err != nil {

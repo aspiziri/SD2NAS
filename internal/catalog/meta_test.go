@@ -41,6 +41,13 @@ func TestAssetMetaRoundTrip(t *testing.T) {
 	if _, err := d.AssetMetaOf(ctx, hexN(9)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown: %v", err)
 	}
+	// A newer reader's row replaces the read but keeps the content's picture hash.
+	if err := d.PutAssetMeta(ctx, AssetMeta{SHA256: sha, Reader: 3, ReadAt: t0, Camera: "Apple iPhone 8"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = d.AssetMetaOf(ctx, sha); err != nil || got.Reader != 3 || got.Camera != "Apple iPhone 8" || got.Width != 0 || !got.CaptureTime.IsZero() || got.DHash != m.DHash {
+		t.Fatalf("re-read meta = %+v, %v; want the new read with the old dhash", got, err)
+	}
 }
 
 func TestMetaToReadAndBatches(t *testing.T) {
