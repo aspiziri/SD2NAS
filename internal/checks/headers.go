@@ -16,8 +16,9 @@ import (
 
 // headerReader is the version of what the header pass learns; asset_meta
 // rows from an older reader are read again. 2: also the EXIF or video
-// header (readMeta).
-const headerReader = 2
+// header (readMeta). 3: zeros right after a JPEG's end marker are padding,
+// not a file cut short.
+const headerReader = 3
 
 // tailSize is how much of a file's end is read: the JPEG end marker, PNG's
 // IEND, a zero-filled tail.
@@ -28,6 +29,7 @@ type header struct {
 	Problem  string // catalog.Problem*
 	Detail   string // a sentence for the owner
 	Expected int64  // truncated: the size the layout asks for; 0 = unknown
+	Ended    bool   // JPEG: the end marker was found (zeros right after it are padding)
 }
 
 // errGone: the file wasn't there to read (the indexer's business, not a broken file).
@@ -70,10 +72,40 @@ func readHeader(p string) (header, error) {
 			return unreadable("It can't be read: %v", err), nil
 		}
 		if allZero(tail) {
-			return header{Problem: catalog.ProblemTruncated, Detail: "The last 64 KB are all zeros: the copy probably stopped part way."}, nil
+			padded := false
+			if h.Ended {
+				if padded, err = zerosAfterEOI(f, size-tailSize); err != nil {
+					return unreadable("It can't be read: %v", err), nil
+				}
+			}
+			if !padded {
+				return header{Problem: catalog.ProblemTruncated, Detail: "The last 64 KB are all zeros: the copy probably stopped part way."}, nil
+			}
 		}
 	}
 	return h, nil
+}
+
+// zerosAfterEOI reports whether the zeros that fill the file from end on
+// start right after a JPEG end marker: padding after a whole picture. Data
+// between the marker and the zeros (a motion photo's video, a trailer)
+// means a copy that stopped part way.
+func zerosAfterEOI(r io.ReaderAt, end int64) (bool, error) {
+	buf := make([]byte, tailSize+1)
+	for end > 1 {
+		start := max(0, end-tailSize-1) // one byte more: the FF before a D9 at the chunk's start
+		b := buf[:end-start]
+		if _, err := r.ReadAt(b, start); err != nil {
+			return false, err
+		}
+		for i := len(b) - 1; i >= 1; i-- {
+			if b[i] != 0 {
+				return b[i] == 0xD9 && b[i-1] == 0xFF, nil
+			}
+		}
+		end = start + 1 // b[0] is read again, as the last byte of the next chunk
+	}
+	return false, nil
 }
 
 func unreadable(format string, args ...any) header {
@@ -120,7 +152,7 @@ func readAt(r io.ReaderAt, off int64, n int) ([]byte, error) {
 
 // readJPEG walks the segments up to the first scan, then looks for the end
 // marker: in the last 64 KB, else (a file with data after its image, such
-// as a motion photo) anywhere after the scan.
+// as a motion photo, or zero padding) anywhere after the scan.
 func readJPEG(r io.ReaderAt, size int64) (header, error) {
 	if size < 4 {
 		return header{Problem: catalog.ProblemTruncated, Detail: "The file is too short to be a JPEG."}, nil
@@ -176,11 +208,11 @@ func readJPEG(r io.ReaderAt, size int64) (header, error) {
 	from := max(scan, size-tailSize)
 	ok, err := findEOI(r, from, size)
 	if err != nil || ok {
-		return header{}, err
+		return header{Ended: ok}, err
 	}
 	if from > scan {
 		if ok, err = findEOI(r, scan, from+1); err != nil || ok {
-			return header{}, err
+			return header{Ended: ok}, err
 		}
 	}
 	return header{Problem: catalog.ProblemTruncated, Detail: "The picture is cut off: the JPEG has no end marker."}, nil
