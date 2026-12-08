@@ -385,10 +385,16 @@ func (s *Service) freeQuarantinePath(day, rel string, from int) (string, int, er
 	return "", 0, fmt.Errorf("no free name for %s in quarantine", rel)
 }
 
-// recoverPending undoes quarantine moves a stop left unconfirmed: the
-// file goes back to its archive path (the catalog never changed), and the
-// pending row goes. A file whose old path is taken stays, pending and
-// logged; one that never moved only loses its row.
+// recoverPending undoes quarantine moves a stop left unconfirmed; the
+// catalog never changed for them. Whether the file moved is read from the
+// quarantine path itself:
+//   - not there: it never moved; only the row goes;
+//   - the same file as at its archive path (a stop between moveNoReplace's
+//     link and remove): the quarantine name goes;
+//   - otherwise it goes back to its archive path (its folder made again if
+//     it was removed), never over another file.
+//
+// A file that can't go back stays, pending and logged.
 func (s *Service) recoverPending(ctx context.Context) error {
 	rows, err := s.db.PendingQuarantine(ctx)
 	if err != nil {
@@ -399,12 +405,7 @@ func (s *Service) recoverPending(ctx context.Context) error {
 			s.log.Error("a pending quarantine row has a path outside the photos share", "id", f.ID)
 			continue
 		}
-		err := moveNoReplace(s.abs(f.QPath), s.abs(f.RelPath))
-		switch {
-		case err == nil:
-			s.log.Warn("moved a file back that a stop left half-quarantined", "path", f.RelPath)
-		case errors.Is(err, fs.ErrNotExist): // it never moved
-		default:
+		if err := s.undoPending(f); err != nil {
 			s.log.Error("a half-quarantined file can't go back; it stays in quarantine", "path", f.RelPath, "qpath", f.QPath, "err", err)
 			continue
 		}
@@ -413,6 +414,32 @@ func (s *Service) recoverPending(ctx context.Context) error {
 		}
 		s.pruneDirs(path.Dir(f.QPath))
 	}
+	return nil
+}
+
+func (s *Service) undoPending(f catalog.QuarantineFile) error {
+	q, a := s.abs(f.QPath), s.abs(f.RelPath)
+	qi, err := os.Lstat(q)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // it never moved
+	}
+	if err != nil {
+		return err
+	}
+	if ai, err := os.Lstat(a); err == nil && os.SameFile(qi, ai) {
+		if err := os.Remove(q); err != nil {
+			return err
+		}
+		s.log.Warn("removed the second name a stop left in quarantine", "path", f.RelPath, "qpath", f.QPath)
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(a), 0o777); err != nil {
+		return err
+	}
+	if err := moveNoReplace(q, a); err != nil {
+		return err
+	}
+	s.log.Warn("moved a file back that a stop left half-quarantined", "path", f.RelPath)
 	return nil
 }
 
@@ -523,8 +550,17 @@ func (s *Service) restoreFile(ctx context.Context, f catalog.QuarantineFile) (st
 		return whyQChanged, nil
 	}
 	dst := s.abs(f.RelPath)
-	if _, err := os.Lstat(dst); err == nil {
-		return whyTaken, nil
+	if di, err := os.Lstat(dst); err == nil {
+		// A restore stopped between moveNoReplace's link and remove leaves
+		// the file under both names: finish it by dropping the quarantine name.
+		qi, qerr := os.Lstat(s.abs(f.QPath))
+		if qerr != nil || !os.SameFile(qi, di) {
+			return whyTaken, nil
+		}
+		if err := os.Remove(s.abs(f.QPath)); err != nil {
+			return "", err
+		}
+		return "", s.finishRestore(ctx, f, dst)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
@@ -540,15 +576,20 @@ func (s *Service) restoreFile(ctx context.Context, f catalog.QuarantineFile) (st
 		}
 		return "", err
 	}
+	return "", s.finishRestore(ctx, f, dst)
+}
+
+// finishRestore records a file that is back at dst and tidies the quarantine folders.
+func (s *Service) finishRestore(ctx context.Context, f catalog.QuarantineFile, dst string) error {
 	fi, err := os.Lstat(dst)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if err := s.db.RecordRestore(context.WithoutCancel(ctx), f.ID, fi.ModTime().UnixNano(), s.now()); err != nil {
-		return "", err // the file is back in Archive/; the indexer records it at its next pass
+		return err // the file is back in Archive/; the indexer records it at its next pass
 	}
 	s.pruneDirs(path.Dir(f.QPath))
-	return "", nil
+	return nil
 }
 
 // PurgePlan is what purging some quarantined files would do.

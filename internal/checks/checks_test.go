@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -510,4 +511,97 @@ func TestQuarantineConfirmsItsIntent(t *testing.T) {
 	if files, _ := e.db.QuarantineFiles(ctx); len(files) != 1 {
 		t.Fatalf("files = %+v", files)
 	}
+}
+
+// pendingIntent writes a pending row for archived file rel, as Quarantine
+// does before it moves the file, and returns the row and both absolute paths.
+func pendingIntent(t *testing.T, e *env, rel string, content []byte) (catalog.QuarantineFile, string, string) {
+	t.Helper()
+	sha := e.archive(rel, content, 0)
+	q := catalog.QuarantineFile{CheckID: CheckBroken, Day: "2026-12-08", SHA256: sha, RelPath: rel,
+		QPath: "Management/SD2NAS/Quarantine/2026-12-08/" + strings.TrimPrefix(rel, "Archive/"), Size: int64(len(content)),
+		Mtime: e.mtime(rel), At: e.now}
+	id, err := e.db.AddQuarantineIntent(t.Context(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.ID = id
+	qabs := filepath.Join(e.photos, filepath.FromSlash(q.QPath))
+	if err := os.MkdirAll(filepath.Dir(qabs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return q, filepath.Join(e.photos, filepath.FromSlash(rel)), qabs
+}
+
+func wantRecovered(t *testing.T, e *env, q catalog.QuarantineFile, content []byte) {
+	t.Helper()
+	if b, err := os.ReadFile(filepath.Join(e.photos, filepath.FromSlash(q.RelPath))); err != nil || string(b) != string(content) {
+		t.Fatalf("archive file after recovery: %v", err)
+	}
+	if e.exists(q.QPath) || e.exists("Management/SD2NAS/Quarantine/2026-12-08") {
+		t.Fatal("the quarantine name or its empty folders are left")
+	}
+	if rows, err := e.db.PendingQuarantine(t.Context()); err != nil || len(rows) != 0 {
+		t.Fatalf("pending rows = %+v, %v", rows, err)
+	}
+}
+
+// Re-review #1: the archive folder was removed after the move (it was
+// empty); recovery makes it again and moves the file back.
+func TestPendingRecoveryRemakesTheArchiveFolder(t *testing.T) {
+	e := newEnv(t)
+	pic := testJPEG(t)
+	q, a, qabs := pendingIntent(t, e, "Archive/a/x.jpg", pic)
+	if err := os.Rename(a, qabs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Dir(a)); err != nil {
+		t.Fatal(err)
+	}
+	e.service() // the restart
+	wantRecovered(t, e, q, pic)
+}
+
+// Re-review #2: a stop between moveNoReplace's link and remove leaves the
+// file under both names; recovery drops the quarantine name.
+func TestPendingRecoveryOfAFileUnderBothNames(t *testing.T) {
+	e := newEnv(t)
+	pic := testJPEG(t)
+	q, a, qabs := pendingIntent(t, e, "Archive/a/x.jpg", pic)
+	if err := os.Link(a, qabs); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	e.service()
+	wantRecovered(t, e, q, pic)
+}
+
+// Re-review #2: a restore stopped between its link and remove; the next
+// restore finishes it instead of reporting the path taken.
+func TestRestoreFinishesAFileUnderBothNames(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	pic := testJPEG(t)
+	sha := e.archive("Archive/a/x.jpg", pic, 0)
+	e.copyOf(sha, "Archive/b/x.jpg", pic)
+	e.run(CheckDuplicates)
+	f := e.findings(CheckDuplicates, catalog.FindingOpen)[0]
+	if res, err := e.s.Quarantine(ctx, CheckDuplicates, []Item{{ID: f.ID, Remove: []string{"Archive/b/x.jpg"}}}); err != nil || res.Done != 1 {
+		t.Fatalf("quarantine = %+v, %v", res, err)
+	}
+	files, _ := e.db.QuarantineFiles(ctx)
+	qabs := filepath.Join(e.photos, filepath.FromSlash(files[0].QPath))
+	if err := os.Link(qabs, filepath.Join(e.photos, "Archive/b/x.jpg")); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	res, err := e.s.Restore(ctx, []int64{files[0].ID})
+	if err != nil || res.Done != 1 || len(res.Left) != 0 {
+		t.Fatalf("restore = %+v, %v", res, err)
+	}
+	if e.exists(files[0].QPath) || !e.exists("Archive/b/x.jpg") {
+		t.Fatal("the quarantine name is left, or the archive file is gone")
+	}
+	if cc, _ := e.db.ArchiveCopiesOf(ctx, sha); len(cc) != 1 || cc[0].RelPath != "Archive/b/x.jpg" {
+		t.Fatalf("copies = %+v", cc)
+	}
+	// A different file at the path is still refused: TestRestoreRefusesATakenPath.
 }
