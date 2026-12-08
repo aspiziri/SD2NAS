@@ -101,7 +101,11 @@ details.set[open] { flex-basis: 100%; margin-top: calc(-1 * var(--hit) + 7px); }
   .bacts .btn { flex: 1; justify-content: center; }
   .strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .strip > :nth-child(5) { display: none; }
-  .headact .label-long { display: none; }
+  /* Exact duplicates: the "Keep copies in" select would keep its longest folder
+     name's width and crush the title, so it takes its own line under the title. */
+  .review .head { flex-wrap: wrap; }
+  label.headact { flex: 1 0 100%; display: flex; align-items: center; gap: 10px; padding: 0 0 4px calc(var(--hit) + 6px); min-width: 0; }
+  .group .head label.headact select { flex: 1; min-width: 0; }
   details.set[open] { margin-top: 0; }
   details.set > summary { margin-left: 0; }
 }
