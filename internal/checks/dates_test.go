@@ -149,10 +149,13 @@ func TestFolderOffset(t *testing.T) {
 		{"Archive/2014-07-04 - BBQ/a.jpg", "2014-06-01", groupMonth, 33},
 		{"Archive/2014-07-04 - BBQ/a.jpg", "2014-08-05", groupMonth, 32},
 		{"Archive/2014-07-04 - BBQ/a.jpg", "2014-07-02", groupDays, 2},
-		{"Archive/2014-07-04 - BBQ/a.jpg", "2015-07-03", groupYear, 364}, // a year typo, a day early
-		{"Archive/2014-07-04 - BBQ/a.jpg", "2015-06-19", groupYear, 350},
-		{"Archive/2014-07-04 - BBQ/a.jpg", "2015-06-18", groupMonth, 349},
-		{"Archive/2007-09-31 - Party/a.jpg", "2007-10-03", groupDays, 2}, // 09-31 reads as 10-01
+		{"Archive/2014-07-04 - BBQ/a.jpg", "2015-07-03", groupYear, 364},  // a year typo, a day early
+		{"Archive/2014-07-04 - BBQ/a.jpg", "2015-06-04", groupYear, 335},  // 11 months: "a year after", as the page says
+		{"Archive/2014-07-31 - BBQ/a.jpg", "2015-06-01", groupYear, 305},  //
+		{"Archive/2014-07-04 - BBQ/a.jpg", "2015-05-31", groupMonth, 331}, // 10 months
+		{"Archive/2020-12 - Phone/a.jpg", "2021-11-30", groupYear, 364},   // a month folder 11 months off
+		{"Archive/2020-12 - Phone/a.jpg", "2021-10-31", groupMonth, 334},  // 10 months
+		{"Archive/2007-09-31 - Party/a.jpg", "2007-10-03", groupDays, 2},  // 09-31 reads as 10-01
 		{"Archive/2020-12 - Phone/a.jpg", "2021-01-02", groupMonth, 32},
 		{"Archive/2020-12-00/a.jpg", "2020-11-29", groupMonth, 2}, // a month off, though only days before
 		{"Archive/2020-12 - Phone/a.jpg", "2021-12-05", groupYear, 369},

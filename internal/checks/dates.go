@@ -44,16 +44,17 @@ const (
 
 // Groups of a folder/date mismatch finding, the most urgent first.
 const (
-	groupYear  = "year"  // about a year or more off (a month folder: 12 months)
-	groupMonth = "month" // 32 days to about a year off (a month folder: a month or more)
+	groupYear  = "year"  // 11 calendar months or more off
+	groupMonth = "month" // 32 days to 10 months off (a month folder: a month or more)
 	groupDays  = "days"  // 2 to 31 days off
 	groupUTC   = "utc"   // off by one day: named after the UTC date
 )
 
-// yearDays is how far off a day folder is a wrong year: within about two
-// weeks of a year, so a year typo that is also a few days off (a day early
-// in UTC, a trip filed under its last day) still reads as a wrong year.
-const yearDays = 350
+// yearMonths is how many calendar months off a folder is a wrong year: the
+// review page words 11 to 13 months as "a year", so a year typo that is
+// also a few days or weeks off (a day early in UTC, a trip filed under its
+// last day) is grouped the way its line reads.
+const yearMonths = 11
 
 func badDatesCheck() *check {
 	return &check{id: CheckBadDates, title: "Bad capture dates", headers: true, run: runBadDates,
@@ -297,25 +298,19 @@ func (df datedFolder) date() string {
 }
 
 // offset is how far the date from (YYYY-MM-DD) is off df's name, in days,
-// and the group that puts it in. A month folder counts from its first day
-// and is grouped by whole months: a month folder a month off is a wrong
-// month, however few days that is.
+// and the group that puts it in. A month folder counts its days from its
+// first day. Both kinds are a wrong year from yearMonths calendar months
+// off, as the review page words it; below that a day folder is a wrong
+// month from 32 days, and a month folder from a month however few days
+// that is.
 func (df datedFolder) offset(from string) (days int, group string) {
 	days = daysBetween(df.date(), from)
-	if df.day == 0 {
-		t, _ := time.Parse(dateLayout, from)
-		switch months := abs((t.Year()-df.year)*12 + int(t.Month()) - df.mon); {
-		case months >= 12:
-			return days, groupYear
-		case months >= 1:
-			return days, groupMonth
-		}
-		return days, groupDays
-	}
+	t, _ := time.Parse(dateLayout, from)
+	months := abs((t.Year()-df.year)*12 + int(t.Month()) - df.mon)
 	switch {
-	case days >= yearDays:
+	case months >= yearMonths:
 		return days, groupYear
-	case days >= 32:
+	case df.day == 0 && months >= 1, df.day != 0 && days >= 32:
 		return days, groupMonth
 	}
 	return days, groupDays
