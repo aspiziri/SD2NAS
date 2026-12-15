@@ -96,6 +96,7 @@ type check struct {
 	title   string
 	headers bool // needs the header pass
 	pics    bool // compares pictures (shows the pictures phase)
+	grouped bool // its findings carry a Group; Summary.Groups counts the open ones
 	options []option
 	act     action // what quarantining a finding does; actNone: Dismiss only
 	run     func(*run) ([]Finding, error)
@@ -130,7 +131,8 @@ type Summary struct {
 	Possible  int            `json:"possible"`
 	Dismissed int            `json:"dismissed"`
 	Resolved  int            `json:"resolved"`
-	Last      *RunResult     `json:"last"` // nil before the first run
+	Groups    map[string]int `json:"groups,omitempty"` // open findings by Finding.Group, for a check that groups them
+	Last      *RunResult     `json:"last"`             // nil before the first run
 }
 
 // Progress is the running check.
@@ -291,6 +293,11 @@ func (s *Service) refresh(ctx context.Context) error {
 		n := counts[c.id]
 		sum := Summary{ID: c.id, Nightly: cfg.Nightly, Options: c.effective(cfg.Options, s.log),
 			Open: n.Open, Possible: n.Possible, Dismissed: n.Dismissed, Resolved: n.Resolved}
+		if c.grouped {
+			if sum.Groups, err = s.db.OpenFindingGroups(ctx, c.id); err != nil {
+				return err
+			}
+		}
 		if r, ok := runs[c.id]; ok {
 			var res RunResult
 			if err := json.Unmarshal([]byte(r.Result), &res); err != nil {
@@ -372,6 +379,7 @@ func (s *Service) statusLocked() Status {
 	st.Checks = slices.Clone(st.Checks)
 	for i := range st.Checks {
 		st.Checks[i].Options = maps.Clone(st.Checks[i].Options)
+		st.Checks[i].Groups = maps.Clone(st.Checks[i].Groups)
 		if st.Checks[i].Last != nil {
 			l := *st.Checks[i].Last
 			st.Checks[i].Last = &l

@@ -168,3 +168,39 @@ func TestReplaceFindingsKeepsResolvedAfterTheRunStarted(t *testing.T) {
 		t.Fatalf("a %s, b %s; want a open again (resolved before the run), b still resolved", got[ids["a"]].State, got[ids["b"]].State)
 	}
 }
+
+func TestOpenFindingGroups(t *testing.T) {
+	d := openTest(t)
+	ctx := t.Context()
+	at := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+	if err := d.ReplaceFindings(ctx, "folder_dates", []FindingInput{
+		{Key: "a", Data: `{"group":"utc"}`}, {Key: "b", Data: `{"group":"utc"}`}, {Key: "c", Data: `{"group":"year"}`},
+		{Key: "d", Data: `{"group":"year"}`}, {Key: "e", Data: `{}`}, {Key: "f", Data: `not json`}, {Key: "g", Data: `{"group":""}`},
+	}, at, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ReplaceFindings(ctx, "other", []FindingInput{{Key: "a", Data: `{"group":"utc"}`}}, at, at); err != nil {
+		t.Fatal(err)
+	}
+	open, _, err := d.Findings(ctx, "folder_dates", FindingOpen, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range open {
+		if f.Key == "d" {
+			if n, err := d.SetFindingState(ctx, "folder_dates", []int64{f.ID}, []string{FindingOpen}, FindingDismissed, at); err != nil || n != 1 {
+				t.Fatalf("dismiss = %d, %v", n, err)
+			}
+		}
+	}
+	got, err := d.OpenFindingGroups(ctx, "folder_dates")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got["utc"] != 2 || got["year"] != 1 {
+		t.Fatalf("groups = %v; want utc 2, year 1 (open only, this check only)", got)
+	}
+	if got, err := d.OpenFindingGroups(ctx, "broken"); err != nil || len(got) != 0 {
+		t.Fatalf("no findings = %v, %v", got, err)
+	}
+}

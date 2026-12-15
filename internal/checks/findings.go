@@ -57,6 +57,8 @@ type Finding struct {
 	To         string   `json:"to,omitempty"`
 	Suggest    string   `json:"suggest,omitempty"`
 	Samples    []Member `json:"samples,omitempty"`
+	OffsetDays int      `json:"offset_days,omitempty"` // how many days the folder's date is off From
+	Group      string   `json:"group,omitempty"`       // year | month | days | utc: how urgent; Summary.Groups counts them
 }
 
 // maxFindings is the most findings one request returns.

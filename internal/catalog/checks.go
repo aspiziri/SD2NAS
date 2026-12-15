@@ -389,6 +389,35 @@ func (d *DB) FindingCounts(ctx context.Context) (map[string]FindingCount, error)
 	return out, nil
 }
 
+// OpenFindingGroups counts checkID's open findings by the "group" of their
+// data; findings without one aren't counted.
+func (d *DB) OpenFindingGroups(ctx context.Context, checkID string) (map[string]int, error) {
+	const group = `json_extract(CASE WHEN json_valid(data) THEN data END, '$.group')` // NULL, not an error, for data that isn't JSON
+	rows, err := d.db.QueryContext(ctx, "SELECT "+group+", COUNT(*) FROM check_findings WHERE check_id = ? AND state = ? AND "+
+		group+" != '' GROUP BY 1", checkID, FindingOpen)
+	if err != nil {
+		return nil, fmt.Errorf("finding groups %s: %w", checkID, err)
+	}
+	out := map[string]int{}
+	for rows.Next() {
+		var (
+			g string
+			n int
+		)
+		if err := rows.Scan(&g, &n); err != nil {
+			return nil, errors.Join(fmt.Errorf("finding groups %s: %w", checkID, err), rows.Close())
+		}
+		out[g] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errors.Join(fmt.Errorf("finding groups %s: %w", checkID, err), rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("finding groups %s: %w", checkID, err)
+	}
+	return out, nil
+}
+
 // ArchivedAssets returns every archived asset under Archive/, by rel_path.
 func (d *DB) ArchivedAssets(ctx context.Context) ([]Asset, error) {
 	return d.AssetsUnder(ctx, ArchiveRoot, StateArchived)
