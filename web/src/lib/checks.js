@@ -62,6 +62,7 @@ export const CHECKS = {
     lead: "Renaming is yours to do, in Capture One or on the share. SD2NAS doesn't rename archive folders. Copy the suggested name, or dismiss folders that are right as they are.",
     options: [{ key: 'span_days', type: 'int', min: 1, max: 366, label: 'A dated folder covers', suffix: 'days after its date',
       help: 'A trip filed under its first day stays a match. A month folder (YYYY-MM) covers its month.' }],
+    summary: (sum) => [plural(sum.open, 'folder', 'folders'), groupCounts(sum)].filter(Boolean).join(': '),
   },
 };
 
@@ -359,9 +360,18 @@ function monthsBetween(a, b) {
   return (by - ay) * 12 + (bm - am);
 }
 
+// utcLine words an off-by-one-day UTC finding: "All 3 photos were taken 2019-07-04, a day
+// before the folder's date. 2019-07-05 is their date in UTC, which iPhone file names use."
+function utcLine(f) {
+  const dir = f.folder_date > f.from ? 'before' : 'after';
+  const who = f.outside === f.total ? `All ${plural(f.total, 'photo', 'photos')} were` : `The first ${formatCount(f.outside)} of ${plural(f.total, 'photo', 'photos')} were`;
+  return `${who} taken ${f.from}, a day ${dir} the folder's date. ${f.folder_date} is their date in UTC, which iPhone file names use.`;
+}
+
 // mismatchLine words a folder/date mismatch: "41 of 52 photos were taken
 // 2015-07-04 – 2015-07-05, a year after the folder's date."
 export function mismatchLine(f) {
+  if (f.reason === 'utc') return utcLine(f);
   const oneMonth = f.from.slice(0, 7) === f.to.slice(0, 7);
   let when;
   if (f.from === f.to) when = f.from;
@@ -374,5 +384,35 @@ export function mismatchLine(f) {
   if (n >= 11 && n <= 13) rel = `, a year ${dir} the folder's date`;
   else if (n > 13) rel = `, about ${Math.round(n / 12)} years ${dir} the folder's date`;
   else if (n >= 2) rel = `, ${n} months ${dir} the folder's date`;
+  else if (f.offset_days >= 2 && f.folder_date.length === 10 && !f.folder_date.endsWith('-00')) {
+    rel = `, ${formatCount(f.offset_days)} days ${f.from < f.folder_date ? 'before' : 'after'} the folder's date`;
+  }
   return `${formatCount(f.outside)} of ${plural(f.total, 'photo', 'photos')} ${f.outside === 1 ? 'was' : 'were'} taken ${when}${rel}.`;
+}
+
+// FOLDER_GROUPS are a folder/date mismatch's groups (Finding.group), the most urgent first.
+export const FOLDER_GROUPS = [
+  { key: 'year', title: 'Wrong year', note: 'About a year or more off: a mistyped year, or a camera clock that was reset.' },
+  { key: 'month', title: 'Wrong month', note: 'A month or more off: usually a mistyped month.' },
+  { key: 'days', title: 'Days off', note: 'Two to 31 days off: a typo, or a trip filed under its last day.' },
+  { key: 'utc', title: 'Off by one day (UTC)', note: "Named after the photos' UTC date, as an iPhone's file names give it. Quick to fix, and the least urgent." },
+];
+
+// groupCounts is a summary's open folders by group: "Wrong year 2 · Off by one day (UTC) 140", or ''.
+export function groupCounts(sum) {
+  const g = sum?.groups ?? {};
+  // No-break spaces keep each label and its count on one line.
+  return FOLDER_GROUPS.filter((x) => g[x.key] > 0).map((x) => `${x.title} ${formatCount(g[x.key])}`.replaceAll(' ', '\u00a0')).join(' · ');
+}
+
+// mismatchGroups splits folder/date findings into FOLDER_GROUPS' sections, furthest off first
+// within each; findings from before groups existed come last, until the check runs again.
+export function mismatchGroups(findings) {
+  const known = new Set(FOLDER_GROUPS.map((x) => x.key));
+  const sections = [
+    ...FOLDER_GROUPS.map((x) => ({ ...x, findings: findings.filter((f) => f.group === x.key) })),
+    { key: '', title: 'Not grouped yet', note: 'Run the check again to sort these.', findings: findings.filter((f) => !known.has(f.group)) },
+  ];
+  for (const sec of sections) sec.findings.sort((a, b) => (b.offset_days ?? 0) - (a.offset_days ?? 0) || a.folder.localeCompare(b.folder));
+  return sections.filter((sec) => sec.findings.length);
 }
