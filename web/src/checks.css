@@ -17,6 +17,7 @@ ul.plain.sum li { padding: 0; }
 .sum .n { flex: 1; min-width: 0; }
 .sum .c { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sum .chev { color: var(--muted); }
+.sum .grp { display: block; }
 .c.warn { color: var(--warn); } .c.bad { color: var(--bad); } .c.ok { color: var(--ok); } .c.acc { color: var(--accent); }
 .sumfoot { margin-top: 8px; display: grid; gap: 2px; }
 
@@ -82,6 +83,9 @@ details.set[open] { flex-basis: 100%; margin-top: calc(-1 * var(--hit) + 7px); }
 .mbar { height: 8px; background: var(--panel2); border-radius: 99px; overflow: hidden; margin: 6px 0 2px; max-width: 360px; }
 .mbar > i { display: block; height: 100%; background: var(--warn); }
 .sugg { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mmgroup + .mmgroup { margin-top: 20px; }
+.mmgroup > h2 { margin: 0; font-size: 16px; }
+.mmgroup > p { margin: 2px 0 8px; }
 
 /* Quarantine */
 .batch .tiles { margin-top: 12px; }

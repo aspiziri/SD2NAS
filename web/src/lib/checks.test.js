@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   countLabel, countClass, checkState, statusPill, runProblem, phaseSteps, progressPercent, progressLine,
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, removals, removalBytes, removalCount,
-  brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, brokenOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine,
+  brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, brokenOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
 } from './checks.js';
 
 const last = { finished_at: '2026-12-08T03:21:00Z', found: 1 };
@@ -139,4 +139,27 @@ test('date check wording', () => {
   assert.equal(mismatchLine({ outside: 118, total: 187, from: '2021-01-02', to: '2021-01-30', folder_date: '2020-12' }), '118 of 187 photos were taken in 2021-01.');
   assert.equal(mismatchLine({ outside: 5, total: 9, from: '2018-03-01', to: '2018-03-01', folder_date: '2014-07-04' }), "5 of 9 photos were taken 2018-03-01, about 4 years after the folder's date.");
   assert.equal(mismatchLine({ outside: 6, total: 8, from: '2014-03-01', to: '2014-03-09', folder_date: '2014-07-04' }), "6 of 8 photos were taken 2014-03-01 – 2014-03-09, 4 months before the folder's date.");
+});
+
+test('folder/date mismatch groups', () => {
+  const utc = { reason: 'utc', outside: 3, total: 3, from: '2019-07-04', to: '2019-07-04', folder_date: '2019-07-05' };
+  assert.equal(mismatchLine(utc), "All 3 photos were taken 2019-07-04, a day before the folder's date. 2019-07-05 is their date in UTC, which iPhone file names use.");
+  assert.equal(mismatchLine({ ...utc, outside: 2, total: 6 }), "The first 2 of 6 photos were taken 2019-07-04, a day before the folder's date. 2019-07-05 is their date in UTC, which iPhone file names use.");
+  assert.equal(mismatchLine({ ...utc, from: '2019-07-05', folder_date: '2019-07-04' }).includes("a day after the folder's date"), true);
+
+  assert.equal(mismatchLine({ outside: 5, total: 5, from: '2016-03-02', to: '2016-03-02', folder_date: '2016-03-10', offset_days: 8 }), "5 of 5 photos were taken 2016-03-02, 8 days before the folder's date.");
+  assert.equal(mismatchLine({ outside: 5, total: 5, from: '2014-08-05', to: '2014-08-05', folder_date: '2014-07-04', offset_days: 32 }), "5 of 5 photos were taken 2014-08-05, 32 days after the folder's date.");
+  assert.equal(mismatchLine({ outside: 5, total: 5, from: '2021-01-09', to: '2021-01-09', folder_date: '2020-12', offset_days: 39 }), '5 of 5 photos were taken 2021-01-09.');
+  const nb = (t) => t.replaceAll(' ', '\u00a0');
+  assert.equal(groupCounts({ groups: { utc: 140, year: 2, days: 1 } }), [nb('Wrong year 2'), nb('Days off 1'), nb('Off by one day (UTC) 140')].join(' · '));
+  assert.equal(groupCounts({ groups: {} }), '');
+  assert.equal(groupCounts({}), '');
+  assert.equal(CHECKS.folder_dates.summary({ open: 3, groups: { utc: 2, month: 1 } }), `3 folders: ${nb('Wrong month 1')} · ${nb('Off by one day (UTC) 2')}`);
+  assert.equal(CHECKS.folder_dates.summary({ open: 1 }), '1 folder');
+
+  const f = (id, group, offset, folder = `Archive/${id}`) => ({ id, group, offset_days: offset, folder });
+  const secs = mismatchGroups([f(1, 'utc', 1, 'Archive/b'), f(2, 'days', 5), f(3, 'year', 400), f(4, 'year', 800), f(5, 'utc', 1, 'Archive/a'), f(6, undefined, 0)]);
+  assert.deepEqual(secs.map((s) => s.key), ['year', 'days', 'utc', '']);
+  assert.deepEqual(secs.map((s) => s.findings.map((x) => x.id)), [[4, 3], [2], [5, 1], [6]]);
+  assert.deepEqual(FOLDER_GROUPS.map((g) => g.key), ['year', 'month', 'days', 'utc']);
 });

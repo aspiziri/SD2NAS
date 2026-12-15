@@ -31,7 +31,30 @@ const (
 	resetBeforeYear = 2005
 	// minDated is how many dated files a folder needs before its dates are judged.
 	minDated = 5
+	// minUTCDay is how many files the first day of a folder needs before an
+	// off-by-one-day UTC name is listed: one stray photo can't trigger it.
+	minUTCDay = 2
 )
+
+// Reasons of a folder/date mismatch finding.
+const (
+	folderMismatch = "mismatch" // most files fall outside the folder's dates
+	folderUTC      = "utc"      // a day folder named after its photos' UTC date, a day off
+)
+
+// Groups of a folder/date mismatch finding, the most urgent first.
+const (
+	groupYear  = "year"  // 11 calendar months or more off
+	groupMonth = "month" // 32 days to 10 months off (a month folder: a month or more)
+	groupDays  = "days"  // 2 to 31 days off
+	groupUTC   = "utc"   // off by one day: named after the UTC date
+)
+
+// yearMonths is how many calendar months off a folder is a wrong year: the
+// review page words 11 to 13 months as "a year", so a year typo that is
+// also a few days or weeks off (a day early in UTC, a trip filed under its
+// last day) is grouped the way its line reads.
+const yearMonths = 11
 
 func badDatesCheck() *check {
 	return &check{id: CheckBadDates, title: "Bad capture dates", headers: true, run: runBadDates,
@@ -39,7 +62,7 @@ func badDatesCheck() *check {
 }
 
 func folderDatesCheck() *check {
-	return &check{id: CheckFolderDates, title: "Folder/date mismatch", headers: true, run: runFolderDates,
+	return &check{id: CheckFolderDates, title: "Folder/date mismatch", headers: true, grouped: true, run: runFolderDates,
 		options: []option{{key: "span_days", def: 31, min: 1, max: 366}}}
 }
 
@@ -132,12 +155,8 @@ func runFolderDates(r *run) ([]Finding, error) {
 	r.phase(PhaseChecking, 0)
 	span := r.intOpt("span_days")
 
-	type dated struct {
-		a    catalog.Asset
-		date string // the folder date (day cutoff applied), YYYY-MM-DD
-	}
 	folders := map[string]datedFolder{}
-	files := map[string][]dated{}
+	files := map[string][]datedFile{}
 	for _, a := range assets {
 		m, ok := r.metas[a.SHA256]
 		if !ok || m.CaptureTime.IsZero() || (m.CaptureSource != string(media.SourceExif) && m.CaptureSource != string(media.SourceMvhd)) {
@@ -149,7 +168,7 @@ func runFolderDates(r *run) ([]Finding, error) {
 		}
 		r.res.Checked++
 		folders[df.path] = df
-		files[df.path] = append(files[df.path], dated{a: a, date: media.FolderDate(m.CaptureTime, set.DayStartsAt)})
+		files[df.path] = append(files[df.path], datedOf(a, m.CaptureTime, set.DayStartsAt))
 	}
 	var out []Finding
 	for _, path := range slices.Sorted(func(yield func(string) bool) {
@@ -160,31 +179,89 @@ func runFolderDates(r *run) ([]Finding, error) {
 		}
 	}) {
 		df, ff := folders[path], files[path]
-		if len(ff) < minDated {
-			continue
+		slices.SortFunc(ff, func(a, b datedFile) int { return strings.Compare(a.date+a.a.RelPath, b.date+b.a.RelPath) })
+		if f, ok := mismatchFinding(df, ff, span); ok {
+			out = append(out, f)
+		} else if f, ok := utcFinding(df, ff); ok {
+			out = append(out, f)
 		}
-		from, to := df.covers(span)
-		var outside []dated
-		for _, d := range ff {
-			if d.date < from || d.date > to {
-				outside = append(outside, d)
-			}
-		}
-		if 2*len(outside) <= len(ff) {
-			continue
-		}
-		slices.SortFunc(outside, func(a, b dated) int { return strings.Compare(a.date+a.a.RelPath, b.date+b.a.RelPath) })
-		f := Finding{Key: path, Folder: path, Reason: "mismatch", Members: []Member{}, FolderDate: df.prefix,
-			Outside: len(outside), Total: len(ff), From: outside[0].date, To: outside[len(outside)-1].date}
-		f.Suggest = df.suggest(f.From)
-		step := max(1, len(outside)/5)
-		for i := 0; i < len(outside) && len(f.Samples) < 5; i += step {
-			a := outside[i].a
-			f.Samples = append(f.Samples, Member{SHA256: a.SHA256, RelPath: a.RelPath, Size: a.Size, Kind: a.Kind})
-		}
-		out = append(out, f)
 	}
 	return out, nil
+}
+
+// datedFile is one dated file of a session folder.
+type datedFile struct {
+	a    catalog.Asset
+	date string // the folder date (day cutoff applied), YYYY-MM-DD
+	day  string // the wall-clock calendar date, YYYY-MM-DD
+	utc  string // the UTC calendar date, YYYY-MM-DD
+}
+
+func datedOf(a catalog.Asset, t time.Time, dayStartsAt time.Duration) datedFile {
+	return datedFile{a: a, date: media.FolderDate(t, dayStartsAt), day: t.Format(dateLayout), utc: t.UTC().Format(dateLayout)}
+}
+
+const dateLayout = "2006-01-02"
+
+// mismatchFinding lists df when more than half of its files ff (sorted by
+// date) fall outside the dates its name covers.
+func mismatchFinding(df datedFolder, ff []datedFile, span int) (Finding, bool) {
+	if len(ff) < minDated {
+		return Finding{}, false
+	}
+	from, to := df.covers(span)
+	var outside []datedFile
+	for _, d := range ff {
+		if d.date < from || d.date > to {
+			outside = append(outside, d)
+		}
+	}
+	if 2*len(outside) <= len(ff) {
+		return Finding{}, false
+	}
+	f := folderFinding(df, folderMismatch, outside, len(ff))
+	f.OffsetDays, f.Group = df.offset(f.From)
+	return f, true
+}
+
+// utcFinding lists a day folder named a day off its first photos' date,
+// where that day off is the UTC date of one of them that isn't explained
+// by its wall clock (a party past midnight): the folder was named from an
+// iPhone's file names, which are UTC. ff is sorted by date.
+func utcFinding(df datedFolder, ff []datedFile) (Finding, bool) {
+	if df.day == 0 || len(ff) < minUTCDay {
+		return Finding{}, false
+	}
+	first := ff[0].date
+	n := 0
+	for n < len(ff) && ff[n].date == first {
+		n++
+	}
+	day := df.date()
+	if n < minUTCDay || daysBetween(day, first) != 1 {
+		return Finding{}, false
+	}
+	if !slices.ContainsFunc(ff[:n], func(d datedFile) bool { return d.utc == day && d.day != day }) {
+		return Finding{}, false
+	}
+	f := folderFinding(df, folderUTC, ff[:n], len(ff))
+	f.OffsetDays, f.Group = 1, groupUTC
+	return f, true
+}
+
+// folderFinding is df's finding for its files off its date (sorted by
+// date) out of total: their dates, up to five samples spread over them,
+// and the name the earliest of them suggests.
+func folderFinding(df datedFolder, reason string, off []datedFile, total int) Finding {
+	f := Finding{Key: df.path, Folder: df.path, Reason: reason, Members: []Member{}, FolderDate: df.prefix,
+		Outside: len(off), Total: total, From: off[0].date, To: off[len(off)-1].date}
+	f.Suggest = df.suggest(f.From)
+	step := max(1, len(off)/5)
+	for i := 0; i < len(off) && len(f.Samples) < 5; i += step {
+		a := off[i].a
+		f.Samples = append(f.Samples, Member{SHA256: a.SHA256, RelPath: a.RelPath, Size: a.Size, Kind: a.Kind})
+	}
+	return f
 }
 
 // covers is the span of folder dates (YYYY-MM-DD, inclusive) the folder's
@@ -192,7 +269,7 @@ func runFolderDates(r *run) ([]Finding, error) {
 // after (a trip filed under its first day); a month folder its month, a
 // day either side.
 func (df datedFolder) covers(span int) (from, to string) {
-	const layout = "2006-01-02"
+	const layout = dateLayout
 	if df.day == 0 {
 		start := time.Date(df.year, time.Month(df.mon), 1, 0, 0, 0, 0, time.UTC)
 		return start.AddDate(0, 0, -1).Format(layout), start.AddDate(0, 1, 0).Format(layout)
@@ -212,4 +289,43 @@ func (df datedFolder) suggest(date string) string {
 		}
 	}
 	return repl + strings.TrimPrefix(df.name, df.prefix)
+}
+
+// date is a day folder's date, YYYY-MM-DD (2007-09-31 reads as 2007-10-01),
+// or a month folder's first day.
+func (df datedFolder) date() string {
+	return time.Date(df.year, time.Month(df.mon), max(df.day, 1), 0, 0, 0, 0, time.UTC).Format(dateLayout)
+}
+
+// offset is how far the date from (YYYY-MM-DD) is off df's name, in days,
+// and the group that puts it in. A month folder counts its days from its
+// first day. Both kinds are a wrong year from yearMonths calendar months
+// off, as the review page words it; below that a day folder is a wrong
+// month from 32 days, and a month folder from a month however few days
+// that is.
+func (df datedFolder) offset(from string) (days int, group string) {
+	days = daysBetween(df.date(), from)
+	t, _ := time.Parse(dateLayout, from)
+	months := abs((t.Year()-df.year)*12 + int(t.Month()) - df.mon)
+	switch {
+	case months >= yearMonths:
+		return days, groupYear
+	case df.day == 0 && months >= 1, df.day != 0 && days >= 32:
+		return days, groupMonth
+	}
+	return days, groupDays
+}
+
+// daysBetween is how many days a is from b (both YYYY-MM-DD), never negative.
+func daysBetween(a, b string) int {
+	ta, _ := time.Parse(dateLayout, a)
+	tb, _ := time.Parse(dateLayout, b)
+	return abs(int(tb.Sub(ta).Hours()) / 24)
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }

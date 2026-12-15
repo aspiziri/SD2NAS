@@ -5,7 +5,7 @@
   import { live } from '../lib/live.svelte.js';
   import { formatBytes, formatWhen } from '../lib/format.js';
   import { plural } from '../lib/messages.js';
-  import { checkTitle, countLabel, countClass, checkState, nightlyLine } from '../lib/checks.js';
+  import { checkTitle, countLabel, countClass, checkState, nightlyLine, groupCounts } from '../lib/checks.js';
 
   let loaded = $state(null); // GET /api/checks until the stream has spoken
   $effect(() => {
@@ -30,7 +30,7 @@
         {@const state = checkState(st, c.id)}
         <li>
           <a href="/archive/checks/{c.id}">
-            <span class="n">{checkTitle(c.id)}</span>
+            <span class="n">{checkTitle(c.id)}{#if state === 'idle' && c.open > 0 && groupCounts(c)}<span class="grp muted small">{groupCounts(c)}</span>{/if}</span>
             {#if state === 'running' || state === 'paused'}
               <span class="c acc">{state === 'paused' ? 'Paused' : 'Running…'}</span>
             {:else if state === 'queued'}
