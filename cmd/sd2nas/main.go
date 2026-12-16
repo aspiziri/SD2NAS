@@ -12,10 +12,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/aspiziri/SD2NAS/internal/api"
+	"github.com/aspiziri/SD2NAS/internal/archiveops"
 	"github.com/aspiziri/SD2NAS/internal/cardwatch"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/checks"
@@ -201,9 +203,11 @@ func run(log *slog.Logger) error {
 		srv.MountIngest(mgr, db, api.DefaultMaxWait)
 		srv.MountStaging(svc) // srv.Close closes svc
 		srv.MountForget(mgr, db, svc)
-		busy := func() bool { // Decision 13: imports and promotes go first
+		var opsRef atomic.Pointer[archiveops.Engine] // set below; a change being applied makes the indexer and the checks wait
+		busy := func() bool {                        // Decision 13: imports and promotes go first
 			running, queued := mgr.Current()
-			return running != nil || len(queued) > 0 || svc.Promotes().Running != nil
+			ops := opsRef.Load()
+			return running != nil || len(queued) > 0 || svc.Promotes().Running != nil || (ops != nil && ops.Applying())
 		}
 		// M8: the archive checks. Quarantine moves take the archive folders'
 		// name locks, so a promote and a move never share a folder.
@@ -239,6 +243,36 @@ func run(log *slog.Logger) error {
 			log.Error("archive indexer unavailable", "err", idxErr)
 			srv.AddProblem("archive indexer: " + idxErr.Error())
 		} else {
+			// MYPR-586: changes to the archive (a folder rename from
+			// Folder/date mismatch), behind the "Let SD2NAS change the
+			// archive" switch. A change takes the same folder locks as a
+			// promote and waits for an index pass and a check run. It is
+			// built whenever the indexer is, before the indexer starts: its
+			// recovery settles a change a stop interrupted before any pass
+			// can read the archive (even when the checks failed to start).
+			ocfg := archiveops.Config{DB: db, PhotosRoot: cfg.Photos, Log: log,
+				Lock: func(names []string) (func(), error) {
+					return locks.TryLockSet(staging.HolderChanges, staging.LockSet{Names: names})
+				},
+				Held:     locks.NameHeld,
+				Scanning: func() bool { return idx.Status().Running != nil },
+				Rewrite:  checks.RewriteFinding}
+			if chkErr == nil {
+				ocfg.Checking = func() string { return checksActivity(chk.Status()) }
+				ocfg.Changed = func() {
+					if err := chk.Refresh(context.Background()); err != nil {
+						log.Error("refresh the checks after an archive change", "err", err)
+					}
+				}
+			}
+			ops, opsErr := archiveops.New(ocfg, checks.Actions()...)
+			if opsErr != nil {
+				log.Error("archive changes unavailable", "err", opsErr)
+				srv.AddProblem("archive changes: " + opsErr.Error())
+			} else {
+				opsRef.Store(ops)
+				srv.MountChanges(ops) // /healthz lists its stuck changes, live
+			}
 			srv.MountArchive(idx) // srv.Close closes idx (after the staging service)
 			srv.MountSettings(db, idx, cfg.Photos)
 			idx.Start() // nightly backup and rescan; nothing runs at startup (Decision 14)
@@ -341,4 +375,21 @@ type thumbnailer struct{ cache *thumbs.Cache }
 
 func (t thumbnailer) Thumb(ctx context.Context, sha, path string, kind media.Kind) (string, error) {
 	return t.cache.Get(ctx, thumbs.Source{SHA256: sha, Path: path, Kind: kind}, thumbs.ThumbSize)
+}
+
+// checksActivity is what the archive checks are doing, as the changeset
+// engine words its refusal: a running check paused by the owner, one
+// waiting for an import or promote, one running, or one queued.
+func checksActivity(st checks.Status) string {
+	switch {
+	case st.Running != nil && st.Running.PausedBy == "user":
+		return archiveops.CheckPaused
+	case st.Running != nil && st.Running.PausedBy != "":
+		return archiveops.CheckWaiting
+	case st.Running != nil:
+		return archiveops.CheckRunning
+	case len(st.Queued) > 0:
+		return archiveops.CheckQueued
+	}
+	return ""
 }

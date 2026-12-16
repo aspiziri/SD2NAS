@@ -155,3 +155,16 @@ details.set[open] { flex-basis: 100%; margin-top: calc(-1 * var(--hit) + 7px); }
 .cell.q .pick span { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700;
   background: var(--accent); border: 2px solid var(--accent); color: #fff; }
 .review .lead { margin: 0 0 12px; }
+
+/* Folder/date mismatch: the folder's dated files by camera (MYPR-586). */
+.cams { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.cams li { overflow-wrap: anywhere; }
+
+/* The Fixed tab: one card per change, Revert at the end of the row. */
+.review .lrow.fixed .lbody { padding: 10px 12px; align-items: center; }
+.review .lrow.fixed .step { overflow-wrap: anywhere; }
+.review .lrow.fixed .note { margin: 4px 0 0; }
+@media (max-width: 760px) {
+  .review .lrow.fixed .lbody { flex-direction: column; align-items: stretch; }
+  .review .lrow.fixed .lbody > .btn { justify-content: center; }
+}

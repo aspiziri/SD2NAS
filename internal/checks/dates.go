@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strconv"
@@ -168,7 +169,9 @@ func runFolderDates(r *run) ([]Finding, error) {
 		}
 		r.res.Checked++
 		folders[df.path] = df
-		files[df.path] = append(files[df.path], datedOf(a, m.CaptureTime, set.DayStartsAt))
+		d := datedOf(a, m.CaptureTime, set.DayStartsAt)
+		d.camera = m.Camera
+		files[df.path] = append(files[df.path], d)
 	}
 	var out []Finding
 	for _, path := range slices.Sorted(func(yield func(string) bool) {
@@ -191,10 +194,11 @@ func runFolderDates(r *run) ([]Finding, error) {
 
 // datedFile is one dated file of a session folder.
 type datedFile struct {
-	a    catalog.Asset
-	date string // the folder date (day cutoff applied), YYYY-MM-DD
-	day  string // the wall-clock calendar date, YYYY-MM-DD
-	utc  string // the UTC calendar date, YYYY-MM-DD
+	a      catalog.Asset
+	camera string // the EXIF or video header's camera; "" = none
+	date   string // the folder date (day cutoff applied), YYYY-MM-DD
+	day    string // the wall-clock calendar date, YYYY-MM-DD
+	utc    string // the UTC calendar date, YYYY-MM-DD
 }
 
 func datedOf(a catalog.Asset, t time.Time, dayStartsAt time.Duration) datedFile {
@@ -219,7 +223,7 @@ func mismatchFinding(df datedFolder, ff []datedFile, span int) (Finding, bool) {
 	if 2*len(outside) <= len(ff) {
 		return Finding{}, false
 	}
-	f := folderFinding(df, folderMismatch, outside, len(ff))
+	f := folderFinding(df, folderMismatch, outside, ff)
 	f.OffsetDays, f.Group = df.offset(f.From)
 	return f, true
 }
@@ -244,17 +248,18 @@ func utcFinding(df datedFolder, ff []datedFile) (Finding, bool) {
 	if !slices.ContainsFunc(ff[:n], func(d datedFile) bool { return d.utc == day && d.day != day }) {
 		return Finding{}, false
 	}
-	f := folderFinding(df, folderUTC, ff[:n], len(ff))
+	f := folderFinding(df, folderUTC, ff[:n], ff)
 	f.OffsetDays, f.Group = 1, groupUTC
 	return f, true
 }
 
 // folderFinding is df's finding for its files off its date (sorted by
-// date) out of total: their dates, up to five samples spread over them,
-// and the name the earliest of them suggests.
-func folderFinding(df datedFolder, reason string, off []datedFile, total int) Finding {
+// date) out of all its dated files: their dates, up to five samples spread
+// over them, the name the earliest of them suggests, and every dated file
+// by camera.
+func folderFinding(df datedFolder, reason string, off, all []datedFile) Finding {
 	f := Finding{Key: df.path, Folder: df.path, Reason: reason, Members: []Member{}, FolderDate: df.prefix,
-		Outside: len(off), Total: total, From: off[0].date, To: off[len(off)-1].date}
+		Outside: len(off), Total: len(all), From: off[0].date, To: off[len(off)-1].date, Cameras: cameras(all)}
 	f.Suggest = df.suggest(f.From)
 	step := max(1, len(off)/5)
 	for i := 0; i < len(off) && len(f.Samples) < 5; i += step {
@@ -262,6 +267,28 @@ func folderFinding(df datedFolder, reason string, off []datedFile, total int) Fi
 		f.Samples = append(f.Samples, Member{SHA256: a.SHA256, RelPath: a.RelPath, Size: a.Size, Kind: a.Kind})
 	}
 	return f
+}
+
+// cameras groups a folder's dated files (sorted by date) by camera, each
+// with its date range: the earliest camera first, then by name.
+func cameras(ff []datedFile) []Camera {
+	at := map[string]int{}
+	var out []Camera
+	for _, d := range ff {
+		i, ok := at[d.camera]
+		if !ok {
+			i = len(out)
+			at[d.camera] = i
+			out = append(out, Camera{Camera: d.camera, From: d.date})
+		}
+		c := &out[i]
+		c.Files++
+		c.From, c.To = min(c.From, d.date), max(c.To, d.date)
+	}
+	slices.SortStableFunc(out, func(a, b Camera) int {
+		return cmp.Or(strings.Compare(a.From, b.From), strings.Compare(a.Camera, b.Camera))
+	})
+	return out
 }
 
 // covers is the span of folder dates (YYYY-MM-DD, inclusive) the folder's

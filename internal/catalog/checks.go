@@ -14,6 +14,7 @@ const (
 	FindingOpen      = "open"
 	FindingDismissed = "dismissed"
 	FindingResolved  = "resolved" // acted on (quarantined); dropped by the next run
+	FindingFixed     = "fixed"    // a changeset fixed it (MYPR-586); kept, with its changeset, until reverted
 )
 
 // CheckConfig is one check's stored settings.
@@ -56,7 +57,7 @@ type FindingInput struct {
 
 // FindingCount is how many findings of a check are in each state.
 type FindingCount struct {
-	Open, Possible, Dismissed, Resolved int // Possible: open ones flagged possible (counted in Open too)
+	Open, Possible, Dismissed, Resolved, Fixed int // Possible: open ones flagged possible (counted in Open too)
 }
 
 // runKeep is how many finished runs of each check are kept.
@@ -198,7 +199,9 @@ func (d *DB) UnfinishedCheckRuns(ctx context.Context) ([]CheckRun, error) {
 // gets the new data; a resolved one found again is open again, unless it
 // was resolved after the run started (the run read the files before they
 // moved); a new key is open; every earlier finding not found again is
-// deleted.
+// deleted. A fixed finding is history, linked to the changeset that fixed
+// it, and is never deleted; it sits off its live key (FixedKey), so a run
+// that finds the same problem again opens a new finding beside it.
 func (d *DB) ReplaceFindings(ctx context.Context, checkID string, found []FindingInput, started, at time.Time) error {
 	now := formatTime(at)
 	since := formatTime(started)
@@ -226,7 +229,7 @@ func (d *DB) ReplaceFindings(ctx context.Context, checkID string, found []Findin
 				return fmt.Errorf("replace findings %s: %w", checkID, err)
 			}
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM check_findings WHERE check_id = ? AND key NOT IN (SELECT key FROM found_keys)", checkID); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM check_findings WHERE check_id = ? AND state != 'fixed' AND key NOT IN (SELECT key FROM found_keys)", checkID); err != nil {
 			return fmt.Errorf("replace findings %s: %w", checkID, err)
 		}
 		_, err := tx.ExecContext(ctx, "DELETE FROM found_keys")
@@ -317,7 +320,7 @@ func (d *DB) SetFindingState(ctx context.Context, checkID string, ids []int64, f
 	in := make([]string, 0, len(from))
 	for _, s := range from {
 		switch s {
-		case FindingOpen, FindingDismissed, FindingResolved:
+		case FindingOpen, FindingDismissed, FindingResolved, FindingFixed:
 			in = append(in, "'"+s+"'")
 		default:
 			return 0, fmt.Errorf("set finding state: unknown state %q", s)
@@ -377,6 +380,8 @@ func (d *DB) FindingCounts(ctx context.Context) (map[string]FindingCount, error)
 			c.Dismissed += n
 		case FindingResolved:
 			c.Resolved += n
+		case FindingFixed:
+			c.Fixed += n
 		}
 		out[id] = c
 	}

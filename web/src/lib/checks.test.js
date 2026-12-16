@@ -163,3 +163,44 @@ test('folder/date mismatch groups', () => {
   assert.deepEqual(secs.map((s) => s.findings.map((x) => x.id)), [[4, 3], [2], [5, 1], [6]]);
   assert.deepEqual(FOLDER_GROUPS.map((g) => g.key), ['year', 'month', 'days', 'utc']);
 });
+
+test('Rename folder helpers mirror the Go planner', async () => {
+  const { validFolderDate, splitFolderName, renamedFolder, renameStart, renamedPath } = await import('./checks.js');
+  for (const [d, want] of Object.entries({
+    '2015-06-18': true, '2015-06': true, '2015-06-00': true, '2016-02-29': true,
+    '2015-02-29': false, '2015-06-31': false, '2015-13': false, '2015-00-01': false, '15-06-18': false, '2015-6-18': false, '': false, '1899-01-01': false,
+  })) assert.equal(validFolderDate(d), want, d);
+  assert.deepEqual(splitFolderName('2014-07-04 - BBQ', '2014-07-04'), { sep: ' - ', title: 'BBQ' });
+  assert.deepEqual(splitFolderName('2015-06-21_Lake', '2015-06-21'), { sep: '_', title: 'Lake' });
+  assert.deepEqual(splitFolderName('2015-06-21', '2015-06-21'), { sep: '', title: '' });
+  assert.equal(renamedFolder('2015-06-21 - Lake Chelan', '2015-06-21', '2015-06-18', 'Lake Chelan'), '2015-06-18 - Lake Chelan');
+  assert.equal(renamedFolder('2015-06-21_Lake', '2015-06-21', '2015-06-18', 'Lake'), '2015-06-18_Lake');
+  assert.equal(renamedFolder('2015-06-21', '2015-06-21', '2015-06-18', 'Lake'), '2015-06-18 - Lake');
+  assert.equal(renamedFolder('2015-06-21 - Lake', '2015-06-21', '2015-06-18', ''), '2015-06-18');
+  const f = { folder: 'Archive/2015/2015-06-21 - Lake Chelan', folder_date: '2015-06-21', suggest: '2015-06-18 - Lake Chelan' };
+  assert.deepEqual(renameStart(f), { date: '2015-06-18', title: 'Lake Chelan' });
+  assert.deepEqual(renameStart({ folder: 'Archive/2020-12 - Phone', folder_date: '2020-12', suggest: '2021-01 - Phone' }), { date: '2021-01', title: 'Phone' });
+  assert.equal(renamedPath(f.folder, '2015-06-18 - Lake'), '2015/2015-06-18 - Lake');
+  assert.equal(renamedPath('Archive/X', 'Y'), 'Y');
+});
+
+test('cameraLines, changeToast, fixedLine, revertLeft, leadOf, handledCount', async () => {
+  const { cameraLines, changeToast, fixedLine, revertLeft, leadOf, handledCount } = await import('./checks.js');
+  assert.deepEqual(cameraLines({ cameras: [
+    { camera: 'GoPro HERO3', files: 63, from: '2010-01-21', to: '2010-01-23' },
+    { camera: '', files: 1, from: '2015-06-18', to: '2015-06-18' },
+  ] }), ['GoPro HERO3: 63 files, 2010-01-21 – 2010-01-23', 'Unknown camera: 1 file, 2015-06-18']);
+  assert.deepEqual(cameraLines({}), []);
+  const cs = { title: 'Renamed folder A to B' };
+  assert.deepEqual(changeToast('Applied', { done: 1, skipped: [], changeset: cs }), { text: 'Renamed folder A to B. You can revert it from the Fixed tab.', kind: 'ok' });
+  assert.equal(changeToast('Applied', { done: 0, skipped: [{ reason: 'Something is there.' }], changeset: cs }).kind, 'bad');
+  assert.deepEqual(changeToast('Reverted', { done: 0, skipped: [{ reason: 'It changed.' }], changeset: cs }), { text: 'Nothing was reverted: It changed.', kind: 'bad' });
+  assert.equal(changeToast('Applied', { done: 1, skipped: [], warning: 'No log.', changeset: cs }).kind, 'warn');
+  assert.match(fixedLine({ applied_at: '2026-12-16T10:00:00Z', log: 'Management/SD2NAS/Changes/2026-12-16-3.tsv' }), /^Applied \d{4}-\d{2}-\d{2} \d{2}:\d{2} · undo log Management\/SD2NAS\/Changes\/2026-12-16-3\.tsv$/);
+  assert.equal(revertLeft({ steps: [{ state: 'done', reason: 'Taken.' }, { state: 'undone', reason: '' }] }), 'Taken.');
+  assert.equal(revertLeft({ steps: [{ state: 'done', reason: '' }] }), '');
+  assert.match(leadOf(CHECKS.folder_dates, true), /^Rename folder…/);
+  assert.match(leadOf(CHECKS.folder_dates, false), /Let SD2NAS change the archive/);
+  assert.equal(leadOf(CHECKS.broken, true), CHECKS.broken.lead);
+  assert.equal(handledCount({ resolved: 1, dismissed: 2, fixed: 3 }), 6);
+});

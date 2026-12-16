@@ -2,7 +2,7 @@ package catalog
 
 // migrations[i] upgrades a database from user_version i to i+1. Append only;
 // never edit a migration that has shipped.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9}
 
 const schemaV1 = `
 CREATE TABLE ingests (
@@ -295,4 +295,70 @@ ALTER TABLE asset_meta ADD COLUMN dhash          TEXT NOT NULL DEFAULT '';   -- 
 // trace: at startup the checks move a pending row's file back.
 const schemaV8 = `
 ALTER TABLE quarantine ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
+`
+
+// schemaV9 (MYPR-586): archive changes. A changeset is one action on one
+// folder, started from a check's finding: its steps are planned (the
+// preview), then each is journalled as pending before it runs and done
+// after, in the same transaction as the catalog paths it moves. A finding a
+// changeset fixed is 'fixed' (the Fixed tab) until the change is reverted;
+// SQLite can't change a CHECK constraint, so check_findings is rebuilt,
+// keeping every id.
+const schemaV9 = `
+CREATE TABLE check_findings_new (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  check_id   TEXT NOT NULL,
+  key        TEXT NOT NULL,
+  state      TEXT NOT NULL CHECK (state IN ('open','dismissed','resolved','fixed')),
+  possible   INTEGER NOT NULL DEFAULT 0,
+  folder     TEXT NOT NULL DEFAULT '',
+  data       TEXT NOT NULL,
+  found_at   TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (check_id, key)
+);
+INSERT INTO check_findings_new (id, check_id, key, state, possible, folder, data, found_at, updated_at)
+  SELECT id, check_id, key, state, possible, folder, data, found_at, updated_at FROM check_findings;
+DROP TABLE check_findings;
+ALTER TABLE check_findings_new RENAME TO check_findings;
+CREATE INDEX check_findings_state ON check_findings(check_id, state);
+
+-- input and the steps are owned by internal/archiveops; finding_id is the
+-- finding the changeset fixes (NULL: none). log is the undo log's path
+-- below the photos root ('' until written).
+CREATE TABLE changesets (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  action      TEXT NOT NULL,
+  check_id    TEXT NOT NULL,
+  finding_id  INTEGER,
+  finding_key TEXT NOT NULL DEFAULT '',
+  title       TEXT NOT NULL,
+  input       TEXT NOT NULL DEFAULT '',
+  state       TEXT NOT NULL CHECK (state IN ('planned','applying','applied','reverting','reverted','skipped')),
+  created_at  TEXT NOT NULL,
+  applied_at  TEXT,
+  reverted_at TEXT,
+  log         TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX changesets_finding ON changesets(finding_id);
+CREATE INDEX changesets_state ON changesets(state);
+
+-- One step of a changeset, in order. sha256 is a file's content hash, or
+-- for a folder a digest of what the catalog lists under it; size and files
+-- are its bytes and file count. A step goes planned -> pending -> done (or
+-- skipped, with a reason), and on revert done -> undoing -> undone.
+CREATE TABLE changeset_steps (
+  changeset_id INTEGER NOT NULL REFERENCES changesets(id) ON DELETE CASCADE,
+  seq          INTEGER NOT NULL,
+  op           TEXT NOT NULL,
+  dir          INTEGER NOT NULL DEFAULT 0,
+  from_path    TEXT NOT NULL,
+  to_path      TEXT NOT NULL,
+  sha256       TEXT NOT NULL DEFAULT '',
+  size         INTEGER NOT NULL DEFAULT 0,
+  files        INTEGER NOT NULL DEFAULT 0,
+  state        TEXT NOT NULL CHECK (state IN ('planned','pending','done','skipped','undoing','undone')),
+  reason       TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (changeset_id, seq)
+);
 `

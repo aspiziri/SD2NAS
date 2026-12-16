@@ -199,6 +199,17 @@
     </div>
   </div>
 
+  <div class="card">
+    <h2>Archive changes</h2>
+    <label class="switch" for="s-archive_changes">
+      <input id="s-archive_changes" type="checkbox" checked={form.archive_changes === 'on'}
+        onchange={(e) => { form.archive_changes = e.currentTarget.checked ? 'on' : 'off'; edit('archive_changes'); }} />
+      <span>{FIELDS.archive_changes.label}</span>
+    </label>
+    <div class="muted small">{FIELDS.archive_changes.help} Off by default: with it off, the checks only list what they find.</div>
+    {#if problem('archive_changes')}<div class="field-error" role="alert">{problem('archive_changes')}</div>{/if}
+  </div>
+
   {#if saveError}<div class="note bad" role="alert">{saveError}</div>{/if}
   </fieldset>
   <div class="row savebar">
@@ -236,6 +247,8 @@
   .nowrap { flex-wrap: nowrap; }
   .nowrap input { flex: 1; min-width: 0; }
   .savebar { margin-bottom: 16px; }
+  .switch { display: flex; align-items: center; gap: 10px; min-height: var(--hit, 44px); cursor: pointer; font-weight: 600; }
+  .switch input { width: 20px; height: 20px; flex: none; margin: 0; }
   @media (max-width: 760px) {
     .form2 { grid-template-columns: minmax(0, 1fr); }
   }

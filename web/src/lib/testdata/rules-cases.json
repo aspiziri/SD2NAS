@@ -15,7 +15,9 @@
     { "key": "archive_skip", "value": "Output/, *.xmp", "ok": true },
     { "key": "archive_skip", "value": "a/b", "ok": false },
     { "key": "staging_notice_at", "value": "09:00", "ok": true },
-    { "key": "staging_notice_at", "value": "9:00", "ok": false }
+    { "key": "staging_notice_at", "value": "9:00", "ok": false },
+    { "key": "archive_changes", "value": "on", "ok": true },
+    { "key": "archive_changes", "value": "yes", "ok": false }
   ],
   "shiftWall": [
     { "capture": "2025-03-09T01:30:00", "seconds": 3600, "want": "2025-03-09T02:30:00" },

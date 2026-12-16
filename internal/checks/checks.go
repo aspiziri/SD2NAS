@@ -131,6 +131,7 @@ type Summary struct {
 	Possible  int            `json:"possible"`
 	Dismissed int            `json:"dismissed"`
 	Resolved  int            `json:"resolved"`
+	Fixed     int            `json:"fixed"`            // fixed by a change to the archive (the Fixed tab)
 	Groups    map[string]int `json:"groups,omitempty"` // open findings by Finding.Group, for a check that groups them
 	Last      *RunResult     `json:"last"`             // nil before the first run
 }
@@ -292,7 +293,7 @@ func (s *Service) refresh(ctx context.Context) error {
 		cfg := configs[c.id]
 		n := counts[c.id]
 		sum := Summary{ID: c.id, Nightly: cfg.Nightly, Options: c.effective(cfg.Options, s.log),
-			Open: n.Open, Possible: n.Possible, Dismissed: n.Dismissed, Resolved: n.Resolved}
+			Open: n.Open, Possible: n.Possible, Dismissed: n.Dismissed, Resolved: n.Resolved, Fixed: n.Fixed}
 		if c.grouped {
 			if sum.Groups, err = s.db.OpenFindingGroups(ctx, c.id); err != nil {
 				return err
@@ -316,6 +317,10 @@ func (s *Service) refresh(ctx context.Context) error {
 	s.reportLocked(true)
 	return nil
 }
+
+// Refresh reloads the summaries after something else changed the findings
+// (an archive change fixed or reopened one) and publishes them.
+func (s *Service) Refresh(ctx context.Context) error { return s.refresh(ctx) }
 
 // effective is c's options: the defaults overlaid with the stored JSON.
 // Stored keys the check no longer has are ignored.
@@ -717,6 +722,13 @@ func (r *run) intOpt(key string) int   { n, _ := r.opts[key].(int); return n }
 // start checks that Archive/ is there, runs the header pass when the check
 // needs it, then the check.
 func (r *run) start() ([]Finding, error) {
+	// Wait before reading the catalog: a change to the archive being
+	// applied (Busy) moves paths, and this run would store its findings
+	// with the old ones. The engine won't start one while a run is going
+	// (MYPR-586).
+	if err := r.wait(); err != nil {
+		return nil, err
+	}
 	if _, err := os.Stat(filepath.Join(r.s.photos, ArchiveDir)); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, errors.New("Archive/ isn't there. Is the photos share mounted?")

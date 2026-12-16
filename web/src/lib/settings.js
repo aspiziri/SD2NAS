@@ -16,6 +16,7 @@ export const FIELDS = {
   archive_rescan_at: { label: 'Nightly scan and backup at', help: 'The archive is scanned and the index backed up then.' },
   backup_dir: { label: 'Backup folder', help: 'Must be outside Archive/ and Staging/.' },
   archive_skip: { label: 'Skip in the archive', help: 'Comma-separated names or patterns, such as Output/, *.xmp.' },
+  archive_changes: { label: 'Let SD2NAS change the archive', help: 'Lets the checks rename archive folders, one at a time, after you see the old and new paths. Every change can be reverted from the check’s Fixed tab, and is also logged in Management/SD2NAS/Changes.' },
 };
 
 // checkField returns '' when value looks fine, else a short message.
@@ -27,6 +28,8 @@ export function checkField(key, value) {
       return clock(value);
     case 'verify_known':
       return value === 'quick' || value === 'full' ? '' : 'Choose Quick or Full.';
+    case 'archive_changes':
+      return value === 'on' || value === 'off' ? '' : 'Choose on or off.';
     case 'free_space_reserve_gb':
       return /^\d+$/.test(value) ? '' : 'Use a whole number of GB.';
     case 'staging_warn_days':
