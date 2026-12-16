@@ -93,15 +93,15 @@ func TestShiftWall(t *testing.T) {
 	}
 	// 02:30 on that day doesn't exist in Los Angeles (the clocks jump from
 	// 02:00 to 03:00), but a capture time is a wall clock: it stays 02:30.
-	got := shiftWall(time.Date(2025, 3, 9, 1, 30, 0, 0, la), time.Hour)
+	got := media.ShiftWall(time.Date(2025, 3, 9, 1, 30, 0, 0, la), time.Hour)
 	if s := got.Format(catalog.CaptureLayout); s != "2025-03-09T02:30:00" {
 		t.Errorf("DST gap: %s, want 2025-03-09T02:30:00", s)
 	}
-	got = shiftWall(time.Date(2025, 6, 1, 10, 0, 0, 0, la), -24*time.Hour)
+	got = media.ShiftWall(time.Date(2025, 6, 1, 10, 0, 0, 0, la), -24*time.Hour)
 	if s := got.Format(catalog.CaptureLayout); s != "2025-05-31T10:00:00" {
 		t.Errorf("month end: %s, want 2025-05-31T10:00:00", s)
 	}
-	got = shiftWall(time.Date(2025, 11, 2, 0, 30, 0, 0, la), 2*time.Hour)
+	got = media.ShiftWall(time.Date(2025, 11, 2, 0, 30, 0, 0, la), 2*time.Hour)
 	if s := got.Format(catalog.CaptureLayout); s != "2025-11-02T02:30:00" {
 		t.Errorf("DST end: %s, want 2025-11-02T02:30:00 (two wall-clock hours)", s)
 	}
@@ -120,9 +120,9 @@ func TestShiftedName(t *testing.T) {
 		{"IMG_0001.JPG", "IMG_0001.JPG", false},
 		{"2025-05-30 09.00.00.JPG", "2025-05-30 09.00.00.JPG", false}, // a stamp, but not the capture time
 	} {
-		got, ok := shiftedName(c.name, old, later)
+		got, ok := media.ShiftedName(c.name, old, later)
 		if got != c.want || ok != c.ok {
-			t.Errorf("shiftedName(%q) = %q, %v; want %q, %v", c.name, got, ok, c.want, c.ok)
+			t.Errorf("media.ShiftedName(%q) = %q, %v; want %q, %v", c.name, got, ok, c.want, c.ok)
 		}
 	}
 }
@@ -172,14 +172,14 @@ func TestShiftRuleCases(t *testing.T) {
 		return v
 	}
 	for _, c := range cases.ShiftWall {
-		if got := shiftWall(parse(c.Capture), time.Duration(c.Seconds)*time.Second).Format(catalog.CaptureLayout); got != c.Want {
-			t.Errorf("shiftWall(%s, %d) = %s, want %s", c.Capture, c.Seconds, got, c.Want)
+		if got := media.ShiftWall(parse(c.Capture), time.Duration(c.Seconds)*time.Second).Format(catalog.CaptureLayout); got != c.Want {
+			t.Errorf("media.ShiftWall(%s, %d) = %s, want %s", c.Capture, c.Seconds, got, c.Want)
 		}
 	}
 	for _, c := range cases.ShiftedName {
 		old := parse(c.Capture)
-		if got, _ := shiftedName(c.Name, old, shiftWall(old, time.Duration(c.Seconds)*time.Second)); got != c.Want {
-			t.Errorf("shiftedName(%q, %s, %d) = %q, want %q", c.Name, c.Capture, c.Seconds, got, c.Want)
+		if got, _ := media.ShiftedName(c.Name, old, media.ShiftWall(old, time.Duration(c.Seconds)*time.Second)); got != c.Want {
+			t.Errorf("media.ShiftedName(%q, %s, %d) = %q, want %q", c.Name, c.Capture, c.Seconds, got, c.Want)
 		}
 	}
 	for _, c := range cases.FolderDate {

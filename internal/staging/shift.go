@@ -19,26 +19,6 @@ import (
 // MaxShift is the largest shift, in seconds (100 years of 365.25 days).
 const MaxShift = 3155760000
 
-const stampLayout = "2006-01-02 15.04.05"
-
-// shiftWall adds d to t's wall clock, ignoring t's location's DST rules:
-// capture times are naive wall clocks (catalog.CaptureLayout). The result
-// carries that wall clock in UTC, so a time that doesn't exist in t's zone
-// (a DST gap) is kept as it is; callers use only its wall fields.
-func shiftWall(t time.Time, d time.Duration) time.Time {
-	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC).Add(d)
-}
-
-// shiftedName replaces base's leading stamp when it is old's; anything
-// after it (video details, a "-1" burst suffix, the extension) is kept.
-func shiftedName(base string, old, new time.Time) (string, bool) {
-	s := old.Format(stampLayout)
-	if !strings.HasPrefix(base, s) {
-		return base, false
-	}
-	return new.Format(stampLayout) + base[len(s):], true
-}
-
 // wholeFolderName is the name a folder takes when all its files are
 // shifted and now cover dates: a name starting with a date takes the
 // earliest of them, title kept; any other name stays (M7 Decision 19), and
@@ -108,7 +88,7 @@ func (s *Service) planShift(ctx context.Context, files []located, d time.Duratio
 			p.skipped++
 			continue
 		}
-		nc := shiftWall(f.asset.CaptureTime, d)
+		nc := media.ShiftWall(f.asset.CaptureTime, d)
 		if y := nc.Year(); y < 1970 || y > 2099 {
 			return shiftPlan{}, fmt.Errorf("%w: Shifting by that much would put %s outside 1970–2099", ErrBadRequest, path.Base(f.rel))
 		}
@@ -376,7 +356,7 @@ func (s *Service) renameWhole(ctx context.Context, src catalog.StagingFolder, wa
 func (s *Service) shiftOne(ctx context.Context, f shiftFile, target catalog.StagingFolder, touched map[string]bool) (done, renamed bool, err error) {
 	sha := f.asset.SHA256
 	oldBase := path.Base(f.rel)
-	base, _ := shiftedName(oldBase, f.asset.CaptureTime, f.newCapture)
+	base, _ := media.ShiftedName(oldBase, f.asset.CaptureTime, f.newCapture)
 	from := s.abs(f.asset.RelPath)
 	to, newRel := from, f.asset.RelPath
 	var moveErr error
