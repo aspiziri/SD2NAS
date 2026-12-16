@@ -1207,3 +1207,82 @@ func TestGroupsMustFollowEachOther(t *testing.T) {
 		t.Error("a split group was planned")
 	}
 }
+
+// Review, Could fix 3: a step that fails to go back after its partner went
+// back (something appeared in its way after the checks) moves the partner
+// forward again, so the pair stays together where the change put it; a
+// later Revert, with the way clear, brings both back.
+func TestGroupRevertMovesPartnerForwardAgain(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	cs, _ := e.pairs()
+	if res, err := e.ops.Apply(ctx, cs.ID); err != nil || res.Done != 4 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	archiveops.SetCrash(e.ops, func(p string, st catalog.ChangeStep) bool {
+		if p == "pending" && st.Seq == 1 && len(e.there("A.ARW")) == 0 {
+			e.write("Archive/X/A.ARW", "in the way")
+		}
+		return false
+	})
+	res, err := e.ops.Revert(ctx, cs.ID)
+	if err != nil || res.Done != 2 {
+		t.Fatalf("revert: %+v, %v; want only pair B back", res, err)
+	}
+	if got := e.there("2024-01-01 10.00.00.ARW", "2024-01-01 10.00.00.JPG", "A.JPG"); !slices.Equal(got, []string{"2024-01-01 10.00.00.ARW", "2024-01-01 10.00.00.JPG"}) {
+		t.Errorf("pair A on disk: %q; want both where the change put them", got)
+	}
+	if !slices.ContainsFunc(res.Skipped, func(s archiveops.Skip) bool {
+		return s.To == "Archive/X/A.JPG" && strings.Contains(s.Reason, "moved forward again")
+	}) {
+		t.Errorf("skipped: %+v", res.Skipped)
+	}
+	got, _ := e.ops.Changeset(ctx, cs.ID)
+	if got.State != catalog.ChangeApplied || got.Steps[0].State != catalog.StepDone || got.Steps[1].State != catalog.StepDone {
+		t.Fatalf("change: %s %+v", got.State, got.Steps)
+	}
+	if a, err := e.db.ArchivePathAt(ctx, "Archive/X/2024-01-01 10.00.00.JPG"); err != nil || a.RelPath == "" {
+		t.Errorf("catalog: %+v, %v", a, err)
+	}
+	archiveops.SetCrash(e.ops, nil)
+	if err := os.Remove(e.abs("Archive/X/A.ARW")); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := e.ops.Revert(ctx, cs.ID); err != nil || res.Done != 2 {
+		t.Fatalf("second revert: %+v, %v", res, err)
+	}
+	if got := e.there("A.ARW", "A.JPG", "B.ARW", "B.JPG"); len(got) != 4 {
+		t.Errorf("after the second revert: %q", got)
+	}
+	e.scanClean()
+}
+
+// Review, Could fix 4: the undo script moves a pair back together or not
+// at all: with one old name taken, both halves stay; the other pair goes back.
+func TestUndoScriptMovesPairsTogether(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	e := newEnv(t)
+	ctx := t.Context()
+	cs, _ := e.pairs()
+	res, err := e.ops.Apply(ctx, cs.ID)
+	if err != nil || res.Done != 4 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	script := e.abs(strings.TrimSuffix(res.Changeset.Log, ".tsv") + "-undo.sh")
+	b, err := os.ReadFile(script)
+	if err != nil || strings.Count(string(b), "\nundo_group '") != 2 {
+		t.Fatalf("script: %v\n%s", err, b)
+	}
+	e.write("Archive/X/A.JPG", "in the way")
+	out, err := exec.Command(sh, script).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "skipped with the rest of its group: Archive/X/A.JPG is taken") {
+		t.Errorf("undo script: %v\n%s", err, out)
+	}
+	if got := e.there("2024-01-01 10.00.00.ARW", "2024-01-01 10.00.00.JPG", "A.ARW", "B.ARW", "B.JPG"); !slices.Equal(got,
+		[]string{"2024-01-01 10.00.00.ARW", "2024-01-01 10.00.00.JPG", "B.ARW", "B.JPG"}) {
+		t.Errorf("on disk: %q; want pair A left together, pair B back\n%s", got, out)
+	}
+}

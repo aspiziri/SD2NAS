@@ -95,12 +95,14 @@ func logTSV(cs catalog.Changeset, base string, at time.Time, revert bool) string
 }
 
 // undoScript is a shell script that moves cs's done steps back, newest
-// first, from the photos root, never over anything.
+// first, from the photos root, never over anything, and a group's steps
+// together or not at all.
 func undoScript(cs catalog.Changeset) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	fmt.Fprintf(&b, "# Undoes SD2NAS changeset %d: %s\n", cs.ID, oneLine(cs.Title))
 	b.WriteString("# Moves each changed path back, newest first. Nothing is overwritten: a path that is taken is skipped.\n")
+	b.WriteString("# Paths that go together (a RAW and its JPG) move back together or not at all.\n")
 	b.WriteString("# Afterwards run the archive scan in SD2NAS, so its index follows.\n")
 	b.WriteString("cd \"$(dirname \"$0\")/../../..\" || exit 1\n")
 	b.WriteString("status=0\n")
@@ -109,14 +111,65 @@ func undoScript(cs catalog.Changeset) string {
 	b.WriteString("  if [ -e \"$2\" ]; then echo \"skipped: $2 is taken\" >&2; status=1; return; fi\n")
 	b.WriteString("  mv -- \"$1\" \"$2\" && echo \"moved back: $2\" || status=1\n")
 	b.WriteString("}\n")
-	for i := len(cs.Steps) - 1; i >= 0; i-- {
-		if s := cs.Steps[i]; s.State == catalog.StepDone {
-			fmt.Fprintf(&b, "undo %s %s\n", shQuote(s.To), shQuote(s.From))
+	b.WriteString(undoGroupFunc)
+	for i := len(cs.Steps) - 1; i >= 0; {
+		// A group's done steps (they follow each other) go back together.
+		j := i
+		for j > 0 && cs.Steps[i].Group != 0 && cs.Steps[j-1].Group == cs.Steps[i].Group {
+			j--
 		}
+		var done []catalog.ChangeStep
+		for _, s := range cs.Steps[j : i+1] {
+			if s.State == catalog.StepDone {
+				done = append(done, s)
+			}
+		}
+		switch len(done) {
+		case 0:
+		case 1:
+			fmt.Fprintf(&b, "undo %s %s\n", shQuote(done[0].To), shQuote(done[0].From))
+		default:
+			b.WriteString("undo_group")
+			for _, s := range done {
+				fmt.Fprintf(&b, " %s %s", shQuote(s.To), shQuote(s.From))
+			}
+			b.WriteString("\n")
+		}
+		i = j - 1
 	}
 	b.WriteString("exit $status\n")
 	return b.String()
 }
+
+// undoGroupFunc moves a group's paths back together (arguments: from to
+// from to …) or not at all: every source must be there and every target
+// free before anything moves, and a move that fails puts back the ones
+// before it.
+const undoGroupFunc = `undo_group() {
+  x=""
+  for p in "$@"; do
+    if [ -z "$x" ]; then x=$p; continue; fi
+    if [ ! -e "$x" ]; then echo "skipped with the rest of its group: $x is not there" >&2; status=1; return; fi
+    if [ -e "$p" ]; then echo "skipped with the rest of its group: $p is taken" >&2; status=1; return; fi
+    x=""
+  done
+  m=0; x=""; failed=0
+  for p in "$@"; do
+    if [ -z "$x" ]; then x=$p; continue; fi
+    if mv -- "$x" "$p"; then m=$((m+1)); else failed=1; break; fi
+    x=""
+  done
+  k=0; x=""
+  for p in "$@"; do
+    if [ -z "$x" ]; then x=$p; continue; fi
+    if [ "$failed" = 0 ]; then echo "moved back: $p"
+    elif [ "$k" -lt "$m" ]; then mv -- "$p" "$x" && echo "put forward again with its group: $x" >&2 || echo "could not put forward again: $x" >&2
+    fi
+    k=$((k+1)); x=""
+  done
+  [ "$failed" = 0 ] || status=1
+}
+`
 
 // shQuote quotes s for sh: inside single quotes nothing is special but the quote itself.
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
