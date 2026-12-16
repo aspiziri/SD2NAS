@@ -108,16 +108,32 @@ func TestFolderDatesCamerasAndFixed(t *testing.T) {
 	if !slices.Equal(ff[0].Cameras, want) {
 		t.Fatalf("cameras = %+v; want %+v", ff[0].Cameras, want)
 	}
-	// Fixed (as an applied change marks it): the folder is gone from that name,
-	// so the next run doesn't find it, and it stays.
-	if _, err := e.db.SetFindingState(t.Context(), CheckFolderDates, []int64{ff[0].ID}, []string{catalog.FindingOpen}, catalog.FindingFixed, e.now); err != nil {
+	// Fixed the way an applied change marks it, while the folder is still
+	// there with the same mismatch (a fix that didn't take, or the problem
+	// came back): the next run lists it again as a new open finding, and
+	// the fixed one stays with its change.
+	ctx := t.Context()
+	cs, err := e.db.AddChangeset(ctx, catalog.Changeset{Action: ActionRenameFolder, CheckID: CheckFolderDates, FindingID: ff[0].ID,
+		FindingKey: ff[0].Key, Title: "Renamed folder", CreatedAt: e.now,
+		Steps: []catalog.ChangeStep{{Op: catalog.OpRename, Dir: true, From: ff[0].Key, To: "Archive/2015-06-18 - Lake Chelan"}}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if sum := e.run(CheckFolderDates); sum.Fixed != 1 || sum.Open != 0 {
-		t.Fatalf("after a run: %+v; want the fixed finding kept and not open again", sum)
+	if err := e.db.SetChangesetState(ctx, cs, catalog.ChangePlanned, catalog.ChangeApplying); err != nil {
+		t.Fatal(err)
 	}
-	fixed, _, err := e.s.Findings(t.Context(), CheckFolderDates, catalog.FindingFixed)
-	if err != nil || len(fixed) != 1 || fixed[0].ID != ff[0].ID || fixed[0].Change != nil {
-		t.Fatalf("fixed findings: %+v, %v", fixed, err)
+	if err := e.db.FinishChangeset(ctx, cs, catalog.ChangeApplying, catalog.ChangeApplied, e.now); err != nil {
+		t.Fatal(err)
+	}
+	if sum := e.run(CheckFolderDates); sum.Fixed != 1 || sum.Open != 1 {
+		t.Fatalf("after a run: %+v; want one fixed and one open", sum)
+	}
+	fixed, _, err := e.s.Findings(ctx, CheckFolderDates, catalog.FindingFixed)
+	if err != nil || len(fixed) != 1 || fixed[0].ID != ff[0].ID || fixed[0].Change == nil || fixed[0].Change.ID != cs || fixed[0].Key != ff[0].Key {
+		t.Fatalf("fixed findings: %+v, %v; want the old one, with its change and its own key shown", fixed, err)
+	}
+	open := e.findings(CheckFolderDates, catalog.FindingOpen)
+	if len(open) != 1 || open[0].ID == ff[0].ID || open[0].Key != ff[0].Key {
+		t.Fatalf("open findings: %+v; want a new finding for the same folder", open)
 	}
 }

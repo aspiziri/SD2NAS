@@ -343,8 +343,8 @@ func TestRenameFolderAndRevert(t *testing.T) {
 	}
 	e.at(renamed, lake)
 	// The finding is fixed and linked; the other check's finding follows the files.
-	if f := e.finding(checks.CheckFolderDates, l.folderID); f.State != catalog.FindingFixed || f.Key != lake {
-		t.Errorf("folder finding: %s %s, want fixed and still keyed by the old path", f.State, f.Key)
+	if f := e.finding(checks.CheckFolderDates, l.folderID); f.State != catalog.FindingFixed || f.Key != catalog.FixedKey(lake, cs.ID) {
+		t.Errorf("folder finding: %s %q, want fixed and moved off its live key", f.State, f.Key)
 	}
 	dup := e.finding(checks.CheckDuplicates, l.dupID)
 	if !strings.Contains(dup.Data, renamed+"/dup.jpg") || strings.Contains(dup.Data, lake+"/") || dup.Folder != "Archive/2015-06-20 - Other\n"+renamed {
@@ -382,8 +382,8 @@ func TestRenameFolderAndRevert(t *testing.T) {
 		t.Fatalf("revert: %+v", res)
 	}
 	e.at(lake, renamed)
-	if f := e.finding(checks.CheckFolderDates, l.folderID); f.State != catalog.FindingOpen {
-		t.Errorf("folder finding after revert: %s, want open", f.State)
+	if f := e.finding(checks.CheckFolderDates, l.folderID); f.State != catalog.FindingOpen || f.Key != lake {
+		t.Errorf("folder finding after revert: %s %q, want open under its key again", f.State, f.Key)
 	}
 	dup = e.finding(checks.CheckDuplicates, l.dupID)
 	if !strings.Contains(dup.Data, lake+"/dup.jpg") || dup.Folder != "Archive/2015-06-20 - Other\n"+lake {

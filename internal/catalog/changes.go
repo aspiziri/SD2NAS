@@ -305,17 +305,31 @@ func setStep(ctx context.Context, tx *sql.Tx, id int64, seq int, from, to, reaso
 	return nil
 }
 
+// FixedKey is the key a fixed finding is kept under: off its live key, so
+// a later run that finds the same problem again opens a new finding
+// instead of meeting the fixed one (the live key is in
+// changesets.finding_key).
+func FixedKey(key string, changeset int64) string {
+	return fmt.Sprintf("%s\x00fixed:%d", key, changeset)
+}
+
 // FinishChangeset moves changeset id from state from to state to at at,
 // in one transaction with its finding: applied marks the finding fixed
-// (from open), reverted opens it again (from fixed). applied sets
-// applied_at, reverted reverted_at. A finding that is gone, or in another
-// state, is left alone.
+// (from open) and moves it to FixedKey; reverted opens it again (from
+// fixed) under its live key. When a newer finding of the check holds that
+// key by then (the problem came back while fixed), the newer one stays: its
+// data is from a later run and it keeps any dismissal, and the reverted
+// one is dropped. applied sets applied_at, reverted reverted_at. A finding
+// that is gone, or in another state, is left alone.
 func (d *DB) FinishChangeset(ctx context.Context, id int64, from, to string, at time.Time) error {
 	now := formatTime(at)
 	err := d.tx(ctx, func(tx *sql.Tx) error {
-		var finding sql.NullInt64
-		var check string
-		err := tx.QueryRowContext(ctx, "SELECT finding_id, check_id FROM changesets WHERE id = ? AND state = ?", id, from).Scan(&finding, &check)
+		var (
+			finding    sql.NullInt64
+			check, key string
+		)
+		err := tx.QueryRowContext(ctx, "SELECT finding_id, check_id, finding_key FROM changesets WHERE id = ? AND state = ?", id, from).
+			Scan(&finding, &check, &key)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("changeset %d is not %s: %w", id, from, ErrWrongState)
 		}
@@ -335,18 +349,26 @@ func (d *DB) FinishChangeset(ctx context.Context, id int64, from, to string, at 
 		if !finding.Valid {
 			return nil
 		}
-		var fromState, toState string
 		switch to {
 		case ChangeApplied:
-			fromState, toState = FindingOpen, FindingFixed
+			_, err = tx.ExecContext(ctx, "UPDATE check_findings SET state = 'fixed', key = ?, updated_at = ? WHERE id = ? AND check_id = ? AND state = 'open'",
+				FixedKey(key, id), now, finding.Int64, check)
+			return err
 		case ChangeReverted:
-			fromState, toState = FindingFixed, FindingOpen
-		default:
-			return nil
+			var newer int
+			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM check_findings WHERE check_id = ? AND key = ? AND id != ?",
+				check, key, finding.Int64).Scan(&newer); err != nil {
+				return err
+			}
+			if newer > 0 {
+				_, err = tx.ExecContext(ctx, "DELETE FROM check_findings WHERE id = ? AND check_id = ? AND state = 'fixed'", finding.Int64, check)
+				return err
+			}
+			_, err = tx.ExecContext(ctx, "UPDATE check_findings SET state = 'open', key = ?, updated_at = ? WHERE id = ? AND check_id = ? AND state = 'fixed'",
+				key, now, finding.Int64, check)
+			return err
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE check_findings SET state = ?, updated_at = ? WHERE id = ? AND check_id = ? AND state = ?",
-			toState, now, finding.Int64, check, fromState)
-		return err
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("finish changeset %d as %s: %w", id, to, err)

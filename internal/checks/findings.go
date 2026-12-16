@@ -110,6 +110,7 @@ func (s *Service) Findings(ctx context.Context, id, state string) ([]Finding, in
 		for i := range out {
 			if c, ok := changes[out[i].ID]; ok {
 				out[i].Change = &c
+				out[i].Key = c.FindingKey // stored under catalog.FixedKey
 			}
 		}
 	}

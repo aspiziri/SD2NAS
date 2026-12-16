@@ -51,32 +51,75 @@ func TestMigrateV8ToV9(t *testing.T) {
 	}
 }
 
-// A fixed finding is history: a run that no longer finds it keeps it, and
-// one that finds its key again leaves it fixed with its data.
+// fix marks finding key of check c fixed the way an applied changeset does,
+// and returns the changeset's id.
+func fix(t *testing.T, d *DB, c, key string) int64 {
+	t.Helper()
+	ctx := t.Context()
+	ff, _, err := d.Findings(ctx, c, FindingOpen, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fid int64
+	for _, f := range ff {
+		if f.Key == key {
+			fid = f.ID
+		}
+	}
+	id, err := d.AddChangeset(ctx, Changeset{Action: "x", CheckID: c, FindingID: fid, FindingKey: key, Title: "t", CreatedAt: t0,
+		Steps: []ChangeStep{{Op: OpRename, From: "Archive/a.jpg", To: "Archive/b.jpg"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetChangesetState(ctx, id, ChangePlanned, ChangeApplying); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FinishChangeset(ctx, id, ChangeApplying, ChangeApplied, t0); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// A fixed finding is history, off its live key: a run that no longer finds
+// it keeps it, and one that finds the same key again opens a new finding
+// beside it (the problem came back).
 func TestReplaceFindingsKeepsFixed(t *testing.T) {
 	d := openTest(t)
 	ctx := t.Context()
 	if err := d.ReplaceFindings(ctx, "c", []FindingInput{{Key: "a", Data: `{"v":1}`}, {Key: "b", Data: `{"v":1}`}}, t0, t0); err != nil {
 		t.Fatal(err)
 	}
-	ff, _, err := d.Findings(ctx, "c", FindingOpen, 10)
-	if err != nil || len(ff) != 2 {
-		t.Fatal(ff, err)
-	}
-	if _, err := d.SetFindingState(ctx, "c", []int64{ff[0].ID, ff[1].ID}, []string{FindingOpen}, FindingFixed, t0); err != nil {
-		t.Fatal(err)
-	}
+	fix(t, d, "c", "a")
+	csB := fix(t, d, "c", "b")
 	t1 := t0.Add(time.Hour)
 	if err := d.ReplaceFindings(ctx, "c", []FindingInput{{Key: "b", Data: `{"v":2}`}}, t1, t1); err != nil {
 		t.Fatal(err)
 	}
 	fixed, _, err := d.Findings(ctx, "c", FindingFixed, 10)
-	if err != nil || len(fixed) != 2 || fixed[1].Data != `{"v":1}` {
-		t.Fatalf("fixed findings after a run: %+v, %v; want both, b's data unchanged", fixed, err)
+	if err != nil || len(fixed) != 2 || fixed[1].Data != `{"v":1}` || fixed[1].Key != FixedKey("b", csB) {
+		t.Fatalf("fixed findings after a run: %+v, %v; want both kept, b's data unchanged, off its key", fixed, err)
+	}
+	open, _, err := d.Findings(ctx, "c", FindingOpen, 10)
+	if err != nil || len(open) != 1 || open[0].Key != "b" || open[0].Data != `{"v":2}` {
+		t.Fatalf("open findings: %+v, %v; want b found again as a new finding", open, err)
 	}
 	counts, err := d.FindingCounts(ctx)
-	if err != nil || counts["c"].Fixed != 2 || counts["c"].Open != 0 {
-		t.Fatalf("counts: %+v, %v", counts, err)
+	if err != nil || counts["c"].Fixed != 2 || counts["c"].Open != 1 {
+		t.Fatalf("counts: %+v, %v; want 2 fixed, 1 open", counts, err)
+	}
+	// Reverting b while the new b holds the key: the newer finding stays, the reverted one goes.
+	if err := d.SetChangesetState(ctx, csB, ChangeApplied, ChangeReverting); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FinishChangeset(ctx, csB, ChangeReverting, ChangeReverted, t1); err != nil {
+		t.Fatal(err)
+	}
+	counts, err = d.FindingCounts(ctx)
+	if err != nil || counts["c"].Fixed != 1 || counts["c"].Open != 1 {
+		t.Fatalf("after reverting b: %+v, %v; want 1 fixed (a), 1 open (the newer b)", counts, err)
+	}
+	if open, _, _ := d.Findings(ctx, "c", FindingOpen, 10); open[0].Data != `{"v":2}` {
+		t.Errorf("the open b: %+v; want the newer one", open)
 	}
 }
 
@@ -172,8 +215,8 @@ func TestFinishChangesetFixesAndReopens(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := d.FindingsByID(ctx, "c", []int64{ff[0].ID})
-	if got[ff[0].ID].State != FindingFixed {
-		t.Fatalf("finding after applied: %s", got[ff[0].ID].State)
+	if got[ff[0].ID].State != FindingFixed || got[ff[0].ID].Key != FixedKey("k", id) {
+		t.Fatalf("finding after applied: %s %q", got[ff[0].ID].State, got[ff[0].ID].Key)
 	}
 	byFinding, err := d.ChangesetsOfFindings(ctx, []int64{ff[0].ID})
 	if err != nil || byFinding[ff[0].ID].ID != id || byFinding[ff[0].ID].AppliedAt.IsZero() {
@@ -186,7 +229,7 @@ func TestFinishChangesetFixesAndReopens(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ = d.FindingsByID(ctx, "c", []int64{ff[0].ID})
-	if got[ff[0].ID].State != FindingOpen {
-		t.Fatalf("finding after reverted: %s", got[ff[0].ID].State)
+	if got[ff[0].ID].State != FindingOpen || got[ff[0].ID].Key != "k" {
+		t.Fatalf("finding after reverted: %s %q; want open under its key again", got[ff[0].ID].State, got[ff[0].ID].Key)
 	}
 }

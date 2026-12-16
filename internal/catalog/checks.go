@@ -200,8 +200,8 @@ func (d *DB) UnfinishedCheckRuns(ctx context.Context) ([]CheckRun, error) {
 // was resolved after the run started (the run read the files before they
 // moved); a new key is open; every earlier finding not found again is
 // deleted. A fixed finding is history, linked to the changeset that fixed
-// it: it is never deleted, and keeps its state and data when its key is
-// found again (Revert opens it again).
+// it, and is never deleted; it sits off its live key (FixedKey), so a run
+// that finds the same problem again opens a new finding beside it.
 func (d *DB) ReplaceFindings(ctx context.Context, checkID string, found []FindingInput, started, at time.Time) error {
 	now := formatTime(at)
 	since := formatTime(started)
@@ -223,8 +223,7 @@ func (d *DB) ReplaceFindings(ctx context.Context, checkID string, found []Findin
 				VALUES (?,?,'open',?,?,?,?,?)
 				ON CONFLICT(check_id, key) DO UPDATE SET possible = excluded.possible, folder = excluded.folder,
 				data = excluded.data, updated_at = excluded.updated_at,
-				state = CASE WHEN check_findings.state = 'resolved' AND check_findings.updated_at <= ? THEN 'open' ELSE check_findings.state END
-				WHERE check_findings.state != 'fixed'`,
+				state = CASE WHEN check_findings.state = 'resolved' AND check_findings.updated_at <= ? THEN 'open' ELSE check_findings.state END`,
 				checkID, f.Key, f.Possible, f.Folder, f.Data, now, now, since)
 			if err != nil {
 				return fmt.Errorf("replace findings %s: %w", checkID, err)
