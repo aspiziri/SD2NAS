@@ -53,8 +53,53 @@ func TestMigrateV8ToV9(t *testing.T) {
 
 // fix marks finding key of check c fixed the way an applied changeset does,
 // and returns the changeset's id.
-func fix(t *testing.T, d *DB, c, key string) int64 {
+// Schema 10 rebuilds changeset_steps for the redoing state and the group
+// column: every step stays, in group 0, and redoing is a state a step can have.
+func TestMigrateV9ToV10(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sd2nas.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := append([]string{}, migrations[:9]...)
+	stmts = append(stmts, "PRAGMA user_version = 9",
+		`INSERT INTO changesets (id, action, check_id, title, state, created_at) VALUES (3, 'rename_folder', 'folder_dates', 't', 'applied', '2026-01-01T12:00:00.000Z')`,
+		`INSERT INTO changeset_steps (changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, state, reason)
+		 VALUES (3, 1, 'rename', 1, 'Archive/a', 'Archive/b', 'abc', 5, 2, 'done', 'r')`)
+	for _, q := range stmts {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	ctx := t.Context()
+	cs, err := d.Changeset(ctx, 3)
+	if err != nil || len(cs.Steps) != 1 {
+		t.Fatalf("changeset after the migration: %+v, %v", cs, err)
+	}
+	if s := cs.Steps[0]; !s.Dir || s.From != "Archive/a" || s.SHA256 != "abc" || s.Files != 2 || s.Group != 0 || s.State != StepDone || s.Reason != "r" {
+		t.Errorf("step: %+v", s)
+	}
+	if err := d.SetStepState(ctx, 3, 1, StepDone, StepRedoing, ""); err != nil {
+		t.Errorf("redoing: %v", err)
+	}
+}
+
+// fix applies a changeset to finding key of check c: a folder rename, or
+// with files a file rename.
+func fix(t *testing.T, d *DB, c, key string, files ...bool) int64 {
 	t.Helper()
+	step := ChangeStep{Op: OpRename, Dir: true, From: "Archive/a", To: "Archive/b"}
+	if len(files) > 0 && files[0] {
+		step = ChangeStep{Op: OpRename, From: "Archive/a/IMG_0001.HEIC", To: "Archive/a/2024-11-14 01.04.22.HEIC", Group: 1}
+	}
 	ctx := t.Context()
 	ff, _, err := d.Findings(ctx, c, FindingOpen, 100)
 	if err != nil {
@@ -67,7 +112,7 @@ func fix(t *testing.T, d *DB, c, key string) int64 {
 		}
 	}
 	id, err := d.AddChangeset(ctx, Changeset{Action: "x", CheckID: c, FindingID: fid, FindingKey: key, Title: "t", CreatedAt: t0,
-		Steps: []ChangeStep{{Op: OpRename, From: "Archive/a.jpg", To: "Archive/b.jpg"}}})
+		Steps: []ChangeStep{step}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +152,7 @@ func TestReplaceFindingsKeepsFixed(t *testing.T) {
 	if err != nil || counts["c"].Fixed != 2 || counts["c"].Open != 1 {
 		t.Fatalf("counts: %+v, %v; want 2 fixed, 1 open", counts, err)
 	}
-	// Reverting b while the new b holds the key: the original b opens again, with its id; the newer one goes.
+	// Reverting b (a folder rename) while the new b holds the key: the original b opens again, with its id; the newer one goes.
 	if err := d.SetChangesetState(ctx, csB, ChangeApplied, ChangeReverting); err != nil {
 		t.Fatal(err)
 	}
@@ -120,6 +165,105 @@ func TestReplaceFindingsKeepsFixed(t *testing.T) {
 	}
 	if open, _, _ := d.Findings(ctx, "c", FindingOpen, 10); open[0].ID != fixed[1].ID || open[0].Key != "b" || open[0].Data != `{"v":1}` {
 		t.Errorf("the open b: %+v; want the original finding (id %d) back under its key", open, fixed[1].ID)
+	}
+}
+
+// MYPR-587: reverting a change that renamed files only (the folder, and so
+// the key, stayed) keeps the newer finding a later run stored under the
+// key, with its id and the owner's decision on it (open or dismissed), and
+// gives it the reverted finding's data: the files the revert put back. The
+// reverted finding goes. With nobody holding the key, it opens again.
+func TestFinishChangesetRevertOfFileRenames(t *testing.T) {
+	for _, state := range []string{FindingOpen, FindingDismissed} {
+		t.Run(state, func(t *testing.T) {
+			d := openTest(t)
+			ctx := t.Context()
+			if err := d.ReplaceFindings(ctx, "c", []FindingInput{{Key: "Archive/a", Folder: "Archive/a", Data: `{"iphone":3,"decide":2}`}}, t0, t0); err != nil {
+				t.Fatal(err)
+			}
+			cs := fix(t, d, "c", "Archive/a", true)
+			t1 := t0.Add(time.Hour)
+			// The next run finds the files still waiting on the owner.
+			if err := d.ReplaceFindings(ctx, "c", []FindingInput{{Key: "Archive/a", Folder: "Archive/a", Data: `{"decide":2}`}}, t1, t1); err != nil {
+				t.Fatal(err)
+			}
+			open, _, _ := d.Findings(ctx, "c", FindingOpen, 10)
+			if len(open) != 1 {
+				t.Fatalf("open after the run: %+v", open)
+			}
+			newer := open[0].ID
+			if state == FindingDismissed {
+				if n, err := d.SetFindingState(ctx, "c", []int64{newer}, []string{FindingOpen}, FindingDismissed, t1); err != nil || n != 1 {
+					t.Fatalf("dismiss: %d, %v", n, err)
+				}
+			}
+			if err := d.SetChangesetState(ctx, cs, ChangeApplied, ChangeReverting); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.FinishChangeset(ctx, cs, ChangeReverting, ChangeReverted, t1); err != nil {
+				t.Fatal(err)
+			}
+			var all []Finding
+			for _, st := range []string{FindingOpen, FindingDismissed, FindingFixed} {
+				ff, _, _ := d.Findings(ctx, "c", st, 10)
+				all = append(all, ff...)
+			}
+			if len(all) != 1 || all[0].ID != newer || all[0].State != state || all[0].Key != "Archive/a" || all[0].Data != `{"iphone":3,"decide":2}` {
+				t.Fatalf("after the revert: %+v; want only the newer finding (id %d), still %s, with the reverted finding's data", all, newer, state)
+			}
+		})
+	}
+	t.Run("nobody holds the key", func(t *testing.T) {
+		d := openTest(t)
+		ctx := t.Context()
+		if err := d.ReplaceFindings(ctx, "c", []FindingInput{{Key: "Archive/a", Data: `{"v":1}`}}, t0, t0); err != nil {
+			t.Fatal(err)
+		}
+		open, _, _ := d.Findings(ctx, "c", FindingOpen, 10)
+		cs := fix(t, d, "c", "Archive/a", true)
+		if err := d.SetChangesetState(ctx, cs, ChangeApplied, ChangeReverting); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.FinishChangeset(ctx, cs, ChangeReverting, ChangeReverted, t0); err != nil {
+			t.Fatal(err)
+		}
+		got, _, _ := d.Findings(ctx, "c", FindingOpen, 10)
+		if len(got) != 1 || got[0].ID != open[0].ID || got[0].Key != "Archive/a" {
+			t.Fatalf("after the revert: %+v; want the original finding open again", got)
+		}
+	})
+}
+
+// The owner's "never rename files here" is kept outside the findings and
+// follows its folder (and a folder below a renamed one).
+func TestRenameNeverFollowsFolder(t *testing.T) {
+	d := openTest(t)
+	ctx := t.Context()
+	for _, f := range []string{"Archive/Lake", "Archive/Lake/Day 1", "Archive/Lakeside"} {
+		if err := d.SetRenameNever(ctx, f, true, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, err := d.AddChangeset(ctx, Changeset{Action: "x", CheckID: "c", Title: "t", CreatedAt: t0,
+		Steps: []ChangeStep{{Op: OpRename, Dir: true, From: "Archive/Lake", To: "Archive/Lake 2"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetStepState(ctx, id, 1, StepPlanned, StepPending, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.MoveStepPaths(ctx, id, 1, "Archive/Lake", "Archive/Lake 2", true, StepPending, StepDone, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.RenameNever(ctx)
+	if err != nil || len(got) != 3 || !got["Archive/Lake 2"] || !got["Archive/Lake 2/Day 1"] || !got["Archive/Lakeside"] {
+		t.Fatalf("never after the folder rename: %v, %v", got, err)
+	}
+	if err := d.SetRenameNever(ctx, "Archive/Lakeside", false, t0); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := d.RenameNever(ctx); got["Archive/Lakeside"] || len(got) != 2 {
+		t.Errorf("after forgetting one: %v", got)
 	}
 }
 

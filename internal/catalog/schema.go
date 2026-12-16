@@ -2,7 +2,7 @@ package catalog
 
 // migrations[i] upgrades a database from user_version i to i+1. Append only;
 // never edit a migration that has shipped.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10}
 
 const schemaV1 = `
 CREATE TABLE ingests (
@@ -360,5 +360,40 @@ CREATE TABLE changeset_steps (
   state        TEXT NOT NULL CHECK (state IN ('planned','pending','done','skipped','undoing','undone')),
   reason       TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (changeset_id, seq)
+);
+`
+
+// schemaV10 (MYPR-587): file renames. A step's grp ties steps that must
+// run together or not at all (a RAW and its JPG, a Live Photo and its
+// MOV): 0 is a step on its own. A step that went back and has to follow
+// its group forward again is journalled as redoing (undone -> redoing ->
+// done); SQLite can't change a CHECK constraint, so changeset_steps is
+// rebuilt. rename_never lists the folders whose files the owner said never
+// to rename (the Old file names check); it lives outside the findings, so a
+// finding dropped by a run or a revert can't lose it, and it follows a
+// folder rename.
+const schemaV10 = `
+CREATE TABLE changeset_steps_new (
+  changeset_id INTEGER NOT NULL REFERENCES changesets(id) ON DELETE CASCADE,
+  seq          INTEGER NOT NULL,
+  op           TEXT NOT NULL,
+  dir          INTEGER NOT NULL DEFAULT 0,
+  from_path    TEXT NOT NULL,
+  to_path      TEXT NOT NULL,
+  sha256       TEXT NOT NULL DEFAULT '',
+  size         INTEGER NOT NULL DEFAULT 0,
+  files        INTEGER NOT NULL DEFAULT 0,
+  grp          INTEGER NOT NULL DEFAULT 0,
+  state        TEXT NOT NULL CHECK (state IN ('planned','pending','done','skipped','undoing','undone','redoing')),
+  reason       TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (changeset_id, seq)
+);
+INSERT INTO changeset_steps_new (changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, state, reason)
+  SELECT changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, state, reason FROM changeset_steps;
+DROP TABLE changeset_steps;
+ALTER TABLE changeset_steps_new RENAME TO changeset_steps;
+CREATE TABLE rename_never (
+  folder TEXT PRIMARY KEY,
+  set_at TEXT NOT NULL
 );
 `

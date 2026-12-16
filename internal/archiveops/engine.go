@@ -58,11 +58,15 @@ func busy(format string, args ...any) error {
 
 // Step is what a planner asks for: one rename of a file, or with Dir of a
 // folder and everything in it. The engine fills in what it expects to find.
+// Steps with the same non-zero Group (a RAW and its JPG, a Live Photo and
+// its MOV) are applied and reverted together or not at all; a group's
+// steps follow each other in the plan.
 type Step struct {
-	Op   string // catalog.OpRename
-	Dir  bool
-	From string // slash paths below the photos root, inside Archive/
-	To   string
+	Op    string // catalog.OpRename
+	Dir   bool
+	From  string // slash paths below the photos root, inside Archive/
+	To    string
+	Group int
 }
 
 // Plan is a planner's answer: what the change does, in one line, and its steps.
@@ -84,6 +88,21 @@ type Action struct {
 	CheckID string
 	Title   string // the button's words, "Rename folder"
 	Plan    func(ctx context.Context, req PlanRequest) (Plan, error)
+	// Enabled, when set, is the action's own switch on top of the master
+	// switch: off, it isn't listed and can't be previewed or applied.
+	Enabled func(ctx context.Context) (bool, error)
+	// Recheck, when set, is asked again just before a planned change is
+	// applied (the folder locks held), for what the steps' own checks can't
+	// see: a reason ("" = go ahead) refuses the whole change.
+	Recheck func(ctx context.Context, cs catalog.Changeset) (why string, err error)
+}
+
+// enabled reports whether action a is switched on (the master switch aside).
+func (a Action) enabled(ctx context.Context) (bool, error) {
+	if a.Enabled == nil {
+		return true, nil
+	}
+	return a.Enabled(ctx)
 }
 
 // ActionInfo is an action as the review page lists it.
@@ -254,7 +273,12 @@ func (e *Engine) Actions(ctx context.Context, checkID string) ([]ActionInfo, err
 		return out, err
 	}
 	for _, a := range e.actions {
-		if a.CheckID == checkID {
+		if a.CheckID != checkID {
+			continue
+		}
+		if ok, err := a.enabled(ctx); err != nil {
+			return out, err
+		} else if ok {
 			out = append(out, ActionInfo{ID: a.ID, Title: a.Title})
 		}
 	}

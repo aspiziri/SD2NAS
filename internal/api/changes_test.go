@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -125,8 +126,10 @@ func TestRenameFolderOverHTTP(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.photos, "Archive", "2015-06-18 - Lake Chelan", "IMG_0000.JPG")); err != nil {
 		t.Fatal(err)
 	}
-	if st := checksStatus(t, f); st.Checks[len(st.Checks)-1].Fixed != 1 || st.Checks[len(st.Checks)-1].Open != 0 {
-		t.Errorf("summary after apply: %+v", st.Checks[len(st.Checks)-1])
+	st := checksStatus(t, f)
+	sum := st.Checks[slices.IndexFunc(st.Checks, func(c checks.Summary) bool { return c.ID == checks.CheckFolderDates })]
+	if sum.Fixed != 1 || sum.Open != 0 {
+		t.Errorf("summary after apply: %+v", sum)
 	}
 	fixed := findingsOf(t, f, checks.CheckFolderDates, "fixed")
 	if len(fixed.Findings) != 1 || fixed.Findings[0].Change == nil || fixed.Findings[0].Change.ID != cs.ID {
@@ -208,7 +211,7 @@ func TestHealthzListsStuckChangesLive(t *testing.T) {
 				t.Error(err)
 			}
 			return f, false, errors.New("disk full")
-		}}, checks.Actions()...)
+		}}, checks.Actions(db, photos)...)
 	if err != nil {
 		t.Fatal(err)
 	}

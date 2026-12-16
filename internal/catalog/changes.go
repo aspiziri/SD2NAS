@@ -32,6 +32,7 @@ const (
 	StepSkipped = "skipped" // it no longer held when it was to run; Reason says why
 	StepUndoing = "undoing" // journalled before the move back
 	StepUndone  = "undone"
+	StepRedoing = "redoing" // journalled before a step that went back follows its group forward again
 )
 
 // Step operations.
@@ -40,7 +41,8 @@ const OpRename = "rename"
 // ChangeStep is one step of a changeset. SHA256, Size and Files are what
 // the step expects to find at From (and, once done, at To): a file's
 // content hash and size, or for a folder a digest of what the catalog lists
-// under it, their bytes and their count.
+// under it, their bytes and their count. Steps of one Group (a RAW and its
+// JPG) are applied and reverted together or not at all.
 type ChangeStep struct {
 	Seq    int    `json:"seq"`
 	Op     string `json:"op"`
@@ -50,6 +52,7 @@ type ChangeStep struct {
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size"`
 	Files  int    `json:"files"`
+	Group  int    `json:"group,omitempty"` // steps with the same non-zero group run together or not at all
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`
 }
@@ -108,8 +111,8 @@ func (d *DB) AddChangeset(ctx context.Context, c Changeset) (int64, error) {
 			return err
 		}
 		for i, s := range c.Steps {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO changeset_steps (changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, state)
-				VALUES (?,?,?,?,?,?,?,?,?,'planned')`, id, i+1, s.Op, s.Dir, s.From, s.To, s.SHA256, s.Size, s.Files); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO changeset_steps (changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, grp, state)
+				VALUES (?,?,?,?,?,?,?,?,?,?,'planned')`, id, i+1, s.Op, s.Dir, s.From, s.To, s.SHA256, s.Size, s.Files, s.Group); err != nil {
 				return err
 			}
 		}
@@ -184,7 +187,7 @@ func (d *DB) changesets(ctx context.Context, q string, args ...any) ([]Changeset
 		for i, c := range chunk {
 			args[i] = c.ID
 		}
-		srows, err := d.db.QueryContext(ctx, `SELECT changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, state, reason
+		srows, err := d.db.QueryContext(ctx, `SELECT changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, grp, state, reason
 			FROM changeset_steps WHERE changeset_id IN (?`+strings.Repeat(",?", len(chunk)-1)+") ORDER BY changeset_id, seq", args...)
 		if err != nil {
 			return nil, fmt.Errorf("changeset steps: %w", err)
@@ -194,7 +197,7 @@ func (d *DB) changesets(ctx context.Context, q string, args ...any) ([]Changeset
 				id int64
 				s  ChangeStep
 			)
-			if err := srows.Scan(&id, &s.Seq, &s.Op, &s.Dir, &s.From, &s.To, &s.SHA256, &s.Size, &s.Files, &s.State, &s.Reason); err != nil {
+			if err := srows.Scan(&id, &s.Seq, &s.Op, &s.Dir, &s.From, &s.To, &s.SHA256, &s.Size, &s.Files, &s.Group, &s.State, &s.Reason); err != nil {
 				return nil, errors.Join(fmt.Errorf("changeset steps: %w", err), srows.Close())
 			}
 			c := &out[at[id]]
@@ -322,13 +325,25 @@ func FixedKey(key string, changeset int64) string {
 // FinishChangeset moves changeset id from state from to state to at at,
 // in one transaction with its finding: applied marks the finding fixed
 // (from open) and moves it to FixedKey; reverted opens it again (from
-// fixed) under its live key, with its id and history. Another finding of
-// the check holding that key by then is dropped: the revert moved the
-// folder back to a free name, so that finding is about the changed folder
-// (the revert's path rewrite moved it here from the new name, with any
-// dismissal the owner made about that name) or stale, and the next run
-// settles its data. applied sets applied_at, reverted reverted_at. A
-// finding that is gone, or in another state, is left alone.
+// fixed) under its live key, with its id and history.
+//
+// Another finding of the check may hold that key by then, and which one
+// stays depends on whether the change moved a folder:
+//   - It renamed a folder (a step with Dir): the revert moved the folder
+//     back to a free name, so the other finding is about the changed
+//     folder (the revert's path rewrite moved it here from the new name,
+//     with any dismissal the owner made about that name) or stale. It is
+//     dropped, and the reverted finding opens again.
+//   - It renamed files only (MYPR-587): the folder, and so the key, never
+//     moved, and the other finding is a later run's view of the same
+//     folder, with the owner's decision on it (an open finding, or a
+//     dismissal). It stays, with its id and state, and takes the reverted
+//     finding's data, which describes the files the revert put back; the
+//     reverted finding goes.
+//
+// The next run settles the data either way. applied sets applied_at,
+// reverted reverted_at. A finding that is gone, or in another state, is
+// left alone.
 func (d *DB) FinishChangeset(ctx context.Context, id int64, from, to string, at time.Time) error {
 	now := formatTime(at)
 	err := d.tx(ctx, func(tx *sql.Tx) error {
@@ -367,6 +382,28 @@ func (d *DB) FinishChangeset(ctx context.Context, id int64, from, to string, at 
 			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM check_findings WHERE id = ? AND check_id = ? AND state = 'fixed'",
 				finding.Int64, check).Scan(&fixed); err != nil || fixed == 0 {
 				return err // gone, or not fixed: left alone
+			}
+			var dirs int
+			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM changeset_steps WHERE changeset_id = ? AND dir != 0", id).Scan(&dirs); err != nil {
+				return err
+			}
+			if dirs == 0 {
+				var newer int64
+				err := tx.QueryRowContext(ctx, "SELECT id FROM check_findings WHERE check_id = ? AND key = ? AND id != ?",
+					check, key, finding.Int64).Scan(&newer)
+				switch {
+				case errors.Is(err, sql.ErrNoRows): // nobody holds the key: the reverted finding opens again, below
+				case err != nil:
+					return err
+				default:
+					if _, err := tx.ExecContext(ctx, `UPDATE check_findings SET (possible, folder, data) =
+						(SELECT possible, folder, data FROM check_findings WHERE id = ?), updated_at = ? WHERE id = ?`,
+						finding.Int64, now, newer); err != nil {
+						return err
+					}
+					_, err = tx.ExecContext(ctx, "DELETE FROM check_findings WHERE id = ?", finding.Int64)
+					return err
+				}
 			}
 			if _, err := tx.ExecContext(ctx, "DELETE FROM check_findings WHERE check_id = ? AND key = ? AND id != ?",
 				check, key, finding.Int64); err != nil {
@@ -516,6 +553,19 @@ func movePaths(ctx context.Context, tx *sql.Tx, from, to string, dir bool, rewri
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE "+col.table+" SET "+col.col+" = "+set+" WHERE "+where, append(sargs, wargs...)...); err != nil {
 			return fmt.Errorf("move %s.%s: %w", col.table, col.col, err)
+		}
+	}
+	if dir {
+		// The owner's "never rename files here" follows its folder (and the folders below it).
+		where, set, wargs, sargs, err := pathMatch("folder", from, to, true)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE OR REPLACE rename_never SET folder = "+set+" WHERE "+where, append(sargs, wargs...)...); err != nil {
+			return fmt.Errorf("move rename_never: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE OR REPLACE rename_never SET folder = ? WHERE folder = ?", to, from); err != nil {
+			return fmt.Errorf("move rename_never: %w", err)
 		}
 	}
 	return rewriteFindings(ctx, tx, from, to, dir, rewrite, except)

@@ -13,7 +13,7 @@
   import { prune } from '../lib/selection.js';
   import {
     CHECKS, checkTitle, checkState, progressPercent, runProblem, groupByFolder, defaultKeep, removals, removalBytes,
-    removalCount, actionToast, localDay, leadOf, handledCount, changeToast, bare,
+    removalCount, actionToast, localDay, leadOf, handledCount, changeToast, bare, shownSteps,
   } from '../lib/checks.js';
   import SelectionBar from '../components/SelectionBar.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -24,9 +24,11 @@
   import MismatchList from '../components/review/MismatchList.svelte';
   import FixedList from '../components/review/FixedList.svelte';
   import RenameFolderDialog from '../components/review/RenameFolderDialog.svelte';
+  import NamesList from '../components/review/NamesList.svelte';
+  import RenameFilesDialog from '../components/review/RenameFilesDialog.svelte';
 
   // Each action's dialog, by action id: a new action adds its dialog here.
-  const ACTION_DIALOGS = { rename_folder: RenameFolderDialog };
+  const ACTION_DIALOGS = { rename_folder: RenameFolderDialog, rename_files: RenameFilesDialog, rename_files_anyway: RenameFilesDialog };
 
   let { id } = $props();
   const meta = $derived(CHECKS[id]);
@@ -46,6 +48,8 @@
   let dialogError = $state('');
   let action = $state(null); // { id, finding }: the open action dialog
   let reverting = $state(null); // the fixed finding whose Revert is being confirmed
+  let report = $state(''); // Old file names: the dry-run report, once opened
+  let reportError = $state('');
 
   async function load(c) {
     ctl?.abort();
@@ -179,6 +183,28 @@
     if (ACTION_DIALOGS[actionId]) action = { id: actionId, finding };
   }
 
+  // setNever records (or forgets) "never rename files in this folder" for an Old file names finding.
+  async function setNever(f, never) {
+    try {
+      await api('/api/checks/old_names/never', { method: 'POST', body: { id: f.id, never } });
+      toast(never ? 'Files in this folder won’t be renamed. It moved to Dismissed.' : 'Files in this folder can be renamed again.', 'ok');
+    } catch (err) {
+      toast(describeError(err), 'warn', 6000);
+    } finally {
+      load(shownChip);
+    }
+  }
+
+  async function loadReport(e) {
+    if (!e.currentTarget.open) return;
+    reportError = '';
+    try {
+      report = (await api('/api/checks/old_names/report')).report;
+    } catch (err) {
+      reportError = describeError(err);
+    }
+  }
+
   async function revert() {
     working = true;
     dialogError = '';
@@ -218,7 +244,19 @@
     {/if}
   </p>
 
-  {#if leadOf(meta, changes)}<div class="note {meta.leadClass ?? ''}">{leadOf(meta, changes)}</div>{/if}
+  {#if leadOf(meta, changes, checkActions)}<div class="note {meta.leadClass ?? ''}">{leadOf(meta, changes, checkActions)}</div>{/if}
+  {#if id === 'old_names' && sum?.last}
+    <details class="report" ontoggle={loadReport}>
+      <summary>Dry-run report: tiers, the name patterns found, and every folder</summary>
+      {#if reportError}<div class="note bad" role="alert">{reportError}</div>{/if}
+      {#if report}
+        <a class="btn" href="/api/checks/old_names/report?download=1" download>Download as text</a>
+        <pre class="mono small">{report}</pre>
+      {:else if !reportError}
+        <p class="muted small">Loading…</p>
+      {/if}
+    </details>
+  {/if}
   {#if meta.aside}<p class="muted small">{meta.aside}</p>{/if}
   {#if running}
     <div class="note">This check is running{progressPercent(running) !== null ? ` (${progressPercent(running)}%)` : ''}. The list below is from the last run and refreshes when it finishes.</div>
@@ -296,21 +334,25 @@
         <DatesList {groups} {selected} ontoggle={toggle} onselect={setSelected} ondismiss={shownChip === 'dismissed' ? null : dismissIds} />
       {:else if id === 'folder_dates'}
         <MismatchList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' || shownChip === 'possible' ? openAction : null} />
+      {:else if id === 'old_names'}
+        <NamesList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' ? openAction : null} onnever={setNever} />
       {/if}
     </div>
     {#if data.total > all.length}<p class="muted">Showing the first {formatCount(all.length)} of {formatCount(data.total)}. Handle these and the rest appear.</p>{/if}
   {/if}
 
   {#if ActionDialog}
-    <ActionDialog finding={action.finding} onclose={() => (action = null)} ondone={() => load(shownChip)} />
+    <ActionDialog finding={action.finding} action={action.id} onclose={() => (action = null)} ondone={() => load(shownChip)} />
   {/if}
 
   <Dialog open={!!reverting} title="Revert this change?" onclose={() => !working && (reverting = null)} busy={working}>
     {#if reverting?.change}
       <p class="muted">{reverting.change.title}.</p>
-      {#each reverting.change.steps.filter((s) => s.state === 'done') as s (s.seq)}
+      {@const done = shownSteps(reverting.change.steps.filter((s) => s.state === 'done'), 8)}
+      {#each done.shown as s (s.seq)}
         <p class="mono small revert-step">{bare(s.to)} <span aria-label="goes back to">→</span> {bare(s.from)}</p>
       {/each}
+      {#if done.more}<p class="muted small">and {plural(done.more, 'more', 'more')}.</p>{/if}
       <div class="note">Each part goes back only if it is still as the change left it; anything that changed since stays as it is, and you can try again later. The finding opens again.</div>
     {/if}
     {#if dialogError}<div class="note bad" role="alert">{dialogError}</div>{/if}
@@ -334,4 +376,7 @@
 
 <style>
   .revert-step { overflow-wrap: anywhere; margin: 4px 0; }
+  .report { margin: 0 0 14px; }
+  .report > summary { cursor: pointer; min-height: var(--hit); display: flex; align-items: center; }
+  .report pre { white-space: pre; overflow: auto; max-height: 60vh; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 8px 0 0; }
 </style>

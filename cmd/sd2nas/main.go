@@ -265,7 +265,7 @@ func run(log *slog.Logger) error {
 					}
 				}
 			}
-			ops, opsErr := archiveops.New(ocfg, checks.Actions()...)
+			ops, opsErr := archiveops.New(ocfg, checks.Actions(db, cfg.Photos)...)
 			if opsErr != nil {
 				log.Error("archive changes unavailable", "err", opsErr)
 				srv.AddProblem("archive changes: " + opsErr.Error())

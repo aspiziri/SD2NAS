@@ -34,6 +34,8 @@ func (s *Server) MountChecks(svc *checks.Service) {
 	s.mux.HandleFunc("POST /api/checks/{id}/dismiss", h.dismiss)
 	s.mux.HandleFunc("POST /api/checks/{id}/undismiss", h.undismiss)
 	s.mux.HandleFunc("POST /api/checks/{id}/quarantine", h.quarantine)
+	s.mux.HandleFunc("POST /api/checks/old_names/never", h.never)
+	s.mux.HandleFunc("GET /api/checks/old_names/report", h.report)
 	s.mux.HandleFunc("GET /api/quarantine", h.list)
 	s.mux.HandleFunc("POST /api/quarantine/restore", h.restore)
 	s.mux.HandleFunc("POST /api/quarantine/purge/preview", h.purgePreview)
@@ -180,6 +182,48 @@ func (h *checksHandlers) setState(w http.ResponseWriter, r *http.Request, what s
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"changed": n})
+}
+
+// never records, or forgets, the owner's "never rename files in this
+// folder" for an Old file names finding (MYPR-587). It changes no file, so
+// the master switch doesn't gate it.
+func (h *checksHandlers) never(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID    int64 `json:"id"`
+		Never bool  `json:"never"`
+	}
+	if err := decodeBody(w, r, &body, smallBody); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.ID <= 0 {
+		writeError(w, http.StatusBadRequest, "Name a finding.")
+		return
+	}
+	if err := h.svc.SetRenameNever(opContext(r), body.ID, body.Never); err != nil {
+		h.fail(w, "never rename files", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// report is the Old file names dry run (MYPR-587): JSON {report} for the
+// page, or with ?download=1 the text as a file.
+func (h *checksHandlers) report(w http.ResponseWriter, r *http.Request) {
+	text, err := h.svc.NamesReport(r.Context())
+	if err != nil {
+		h.fail(w, "old file names report", err)
+		return
+	}
+	if r.URL.Query().Get("download") == "" {
+		writeJSON(w, http.StatusOK, map[string]string{"report": text})
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="sd2nas-old-file-names.txt"`)
+	if _, err := w.Write([]byte(text)); err != nil {
+		h.log.Warn("send the old file names report", "err", err)
+	}
 }
 
 func (h *checksHandlers) quarantine(w http.ResponseWriter, r *http.Request) {

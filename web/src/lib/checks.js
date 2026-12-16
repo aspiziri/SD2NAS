@@ -67,6 +67,21 @@ export const CHECKS = {
       help: 'A trip filed under its first day stays a match. A month folder (YYYY-MM) covers its month.' }],
     summary: (sum) => [plural(sum.open, 'folder', 'folders'), groupCounts(sum)].filter(Boolean).join(': '),
   },
+  old_names: {
+    title: 'Old file names',
+    blurb: 'Files that still have the names they arrived with (IMG_1234.HEIC), not SD2NAS’s date and time.',
+    unit: ['folder', 'folders'],
+    headers: true,
+    // lead depends on the master switch and on the check's own Rename switch (its actions).
+    lead: ({ changes, actions }) => {
+      if (actions) return 'Rename files… shows every old and new name before anything moves, and the Fixed tab can revert it. Names come from each file’s capture time, never from its old name (an iPhone’s are in UTC). Files that need your decision are left out, each folder says why; Rename anyway… takes them too.';
+      if (changes) return 'This is a dry run: nothing here renames anything yet. Look over the folders and the report below, then turn on “Show the Rename buttons” in this check’s settings.';
+      return 'This is a dry run: nothing here renames anything. Look over the folders and the report below. Renaming also needs “Let SD2NAS change the archive” in Settings.';
+    },
+    options: [{ key: 'rename', type: 'bool', label: 'Show the Rename buttons',
+      help: 'Off until you have looked over a run and its report. Renaming also needs “Let SD2NAS change the archive” in Settings.' }],
+    summary: (sum) => `${plural(sum.open, 'folder', 'folders')} with old file names`,
+  },
 };
 
 export const checkTitle = (id) => CHECKS[id]?.title ?? id;
@@ -420,8 +435,10 @@ export function mismatchGroups(findings) {
   return sections.filter((sec) => sec.findings.length);
 }
 
-// leadOf is a check's note above its findings; a lead may depend on whether changes are on.
-export const leadOf = (meta, changes) => (typeof meta?.lead === 'function' ? meta.lead({ changes: !!changes }) : (meta?.lead ?? ''));
+// leadOf is a check's note above its findings; a lead may depend on whether changes are on,
+// and whether the check offers actions.
+export const leadOf = (meta, changes, actions = []) =>
+  (typeof meta?.lead === 'function' ? meta.lead({ changes: !!changes, actions: actions.length > 0 }) : (meta?.lead ?? ''));
 
 // handledCount is what the check's findings no longer list as open: quarantined, dismissed or fixed.
 export const handledCount = (sum) => (sum?.resolved ?? 0) + (sum?.dismissed ?? 0) + (sum?.fixed ?? 0);
@@ -496,4 +513,82 @@ export function fixedLine(change) {
 export function revertLeft(change) {
   const steps = (change?.steps ?? []).filter((s) => s.state === 'done' && s.reason);
   return [...new Set(steps.map((s) => s.reason))].join(' ');
+}
+
+// NAME_REASONS words why an old file name needs the owner's decision (checks.why*).
+const NAME_REASONS = {
+  capture_one: 'Capture One',
+  unknown: 'a name no pattern knows',
+  sidecar: 'a sidecar file with the same name',
+  odd_date: 'a capture date that looks wrong',
+};
+
+// namesLine words an Old file names finding's tiers: "12 iPhone files · 3 camera files ready to rename".
+export function namesLine(f) {
+  const n = f.names ?? {};
+  const parts = [];
+  if (n.iphone) parts.push(`${formatCount(n.iphone)} iPhone`);
+  if (n.camera) parts.push(`${formatCount(n.camera)} camera`);
+  const ready = (n.iphone ?? 0) + (n.camera ?? 0);
+  return ready ? `${parts.join(' · ')} ${ready === 1 ? 'file' : 'files'} ready to rename` : 'Nothing to rename without your decision';
+}
+
+// namesDecideLine words the files that need a decision: "4 need your decision: Capture One (Session.cosessiondb) 3, a sidecar file with the same name 1".
+export function namesDecideLine(f) {
+  const n = f.names ?? {};
+  if (!n.decide) return '';
+  const why = (n.reasons ?? []).map((r) => {
+    const what = NAME_REASONS[r.reason] ?? r.reason;
+    const detail = r.reason === 'capture_one' && n.traces ? ` (${leaf(n.traces)})` : r.detail ? ` (${r.detail})` : '';
+    return `${what}${detail} ${formatCount(r.files)}`;
+  });
+  return `${formatCount(n.decide)} ${n.decide === 1 ? 'needs' : 'need'} your decision: ${why.join(', ')}`;
+}
+
+// ANYWAY_NOTES says what renaming anyway risks, by reason.
+const ANYWAY_NOTES = {
+  capture_one: 'Renaming files in a Capture One session can cost their edits there.',
+  unknown: 'A name SD2NAS doesn’t know may be one you gave the file.',
+  sidecar: 'A sidecar with the same name keeps its old name, so it no longer goes with its file.',
+  odd_date: 'A wrong capture date gives a wrong name.',
+};
+
+// anywayNotes is why Rename files left a finding's files out, one sentence per reason it has.
+export function anywayNotes(f) {
+  return [...new Set((f.names?.reasons ?? []).map((r) => ANYWAY_NOTES[r.reason]).filter(Boolean))].join(' ');
+}
+
+// namesUnindexedLine words the files held back because a file with the same name isn't indexed.
+export function namesUnindexedLine(f) {
+  const k = f.names?.unindexed ?? 0;
+  if (!k) return '';
+  const exts = (f.names?.held ?? []).map((h) => h.detail || 'no extension').join(', ');
+  return `${formatCount(k)} ${k === 1 ? 'keeps its' : 'keep their'} name for now: a file with the same name${exts ? ` (${exts})` : ''} isn't in the archive index, and pairs are renamed together. Run the archive scan; a kind SD2NAS doesn't import stays this way.`;
+}
+
+// namesSkipLine words the files never renamed: "2 have no capture time".
+export function namesSkipLine(f) {
+  const k = f.names?.no_date ?? 0;
+  return k ? `${formatCount(k)} ${k === 1 ? 'has' : 'have'} no capture time, so ${k === 1 ? 'it keeps its' : 'they keep their'} name` : '';
+}
+
+// renameGroups gathers a rename preview's steps by group: pairs together, in plan order.
+export function renameGroups(steps) {
+  const out = [];
+  const at = new Map();
+  for (const s of steps ?? []) {
+    if (s.group && at.has(s.group)) {
+      out[at.get(s.group)].push(s);
+      continue;
+    }
+    if (s.group) at.set(s.group, out.length);
+    out.push([s]);
+  }
+  return out;
+}
+
+// shownSteps caps a change's steps for a card or a dialog: { shown, more }.
+export function shownSteps(steps, max = 6) {
+  const list = steps ?? [];
+  return { shown: list.slice(0, max), more: Math.max(0, list.length - max) };
 }

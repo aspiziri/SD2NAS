@@ -23,6 +23,7 @@ type Member struct {
 	Height  int        `json:"height,omitempty"`
 	Capture string     `json:"capture_time,omitempty"` // YYYY-MM-DDTHH:MM:SS wall clock
 	Note    string     `json:"note,omitempty"`         // e.g. "modified later", "edited in Photoshop"
+	NewName string     `json:"new_name,omitempty"`     // old file names: the name a rename gives it
 }
 
 // IngestRef is the import a file came from.
@@ -61,6 +62,9 @@ type Finding struct {
 	Group      string   `json:"group,omitempty"`       // year | month | days | utc: how urgent; Summary.Groups counts them
 	Cameras    []Camera `json:"cameras,omitempty"`     // the folder's dated files by camera: is the name wrong, or one camera's clock?
 
+	// old file names: the folder's files by tier (MYPR-587)
+	Names *NameCounts `json:"names,omitempty"`
+
 	// Change is the changeset that fixed a fixed finding (the Fixed tab);
 	// set when listed, never stored.
 	Change *catalog.Changeset `json:"change,omitempty"`
@@ -97,6 +101,17 @@ func (s *Service) Findings(ctx context.Context, id, state string) ([]Finding, in
 			return nil, 0, err
 		}
 		out = append(out, f)
+	}
+	if id == CheckOldNames && len(out) > 0 {
+		never, err := s.db.RenameNever(ctx)
+		if err != nil {
+			return nil, 0, err
+		}
+		for i := range out {
+			if out[i].Names != nil {
+				out[i].Names.Never = never[out[i].Folder]
+			}
+		}
 	}
 	if state == catalog.FindingFixed && len(out) > 0 {
 		ids := make([]int64, len(out))
