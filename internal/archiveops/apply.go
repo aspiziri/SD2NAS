@@ -455,12 +455,80 @@ func (e *Engine) revertSteps(ctx context.Context, cs catalog.Changeset, res *Res
 			}
 		}
 		for k := len(done) - 1; k >= 0; k-- {
+			before, skipped := res.Done, len(res.Skipped)
 			if err := e.revertStep(ctx, cs.ID, cs.FindingID, done[k], res); err != nil {
 				return err
 			}
+			if res.Done > before || len(res.Skipped) == skipped {
+				continue
+			}
+			// done[k] couldn't go back (something appeared in its way after
+			// the checks): the group stays where the change put it.
+			if err := e.keepGroup(ctx, cs, done, k, res.Skipped[len(res.Skipped)-1].Reason, res); err != nil {
+				return err
+			}
+			break
 		}
 	}
 	return nil
+}
+
+// keepGroup leaves a group where the change put it after its step done[k]
+// failed to go back for why: the steps that went back already (done[k+1:],
+// newest first) move forward again, and those not tried yet stay, each
+// with the reason.
+func (e *Engine) keepGroup(ctx context.Context, cs catalog.Changeset, done []catalog.ChangeStep, k int, why string, res *Result) error {
+	reason := partner(done[k].To, why, true)
+	for _, o := range done[k+1:] {
+		ok, err := e.redoStep(ctx, cs.ID, cs.FindingID, o, reason)
+		if err != nil {
+			return err
+		}
+		if ok {
+			res.Done--
+			res.Skipped = append(res.Skipped, Skip{From: o.To, To: o.From, Reason: reason + " So it was moved forward again."})
+			continue
+		}
+		e.log.Error("archive change: a step of a group went back, and couldn't follow its partner forward again", "changeset", cs.ID,
+			"from", o.From, "to", o.To, "partner", done[k].To)
+		res.Skipped = append(res.Skipped, Skip{From: o.To, To: o.From, Reason: reason + " It went back by itself, and couldn't be moved forward again."})
+	}
+	for _, o := range done[:k] {
+		res.Skipped = append(res.Skipped, Skip{From: o.To, To: o.From, Reason: reason})
+		if err := e.db.SetStepState(ctx, cs.ID, o.Seq, catalog.StepDone, catalog.StepDone, reason); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// redoStep moves an undone step forward again (From to To), with the
+// journal and the catalog in step as applyStep does, and records it done
+// with reason. false: it couldn't (it stays undone, and the log says why).
+// A stop part way is settled at the next start (settle: pending).
+func (e *Engine) redoStep(ctx context.Context, id, fixes int64, st catalog.ChangeStep, reason string) (bool, error) {
+	why, err := e.check(ctx, &st, true, false)
+	if err != nil || why != "" {
+		e.log.Warn("archive change: a step can't move forward again", "changeset", id, "from", st.From, "why", why, "err", err)
+		return false, nil
+	}
+	if err := e.db.SetStepState(ctx, id, st.Seq, catalog.StepUndone, catalog.StepPending, ""); err != nil {
+		return false, err
+	}
+	if e.stop(pointPending, st) {
+		return false, errCrashed
+	}
+	if err := e.move(st.From, st.To, st.Dir); err != nil {
+		e.log.Warn("archive change: a step was not moved forward again", "changeset", id, "from", st.From, "err", err)
+		return false, e.db.SetStepState(ctx, id, st.Seq, catalog.StepPending, catalog.StepUndone, "")
+	}
+	if err := e.db.MoveStepPaths(ctx, id, st.Seq, st.From, st.To, st.Dir, catalog.StepPending, catalog.StepDone, e.rewrite, fixes); err != nil {
+		if back := e.move(st.To, st.From, st.Dir); back != nil {
+			return false, fmt.Errorf("%w; and moving %s back failed: %v", err, bare(st.To), back)
+		}
+		return false, e.db.SetStepState(ctx, id, st.Seq, catalog.StepPending, catalog.StepUndone, "")
+	}
+	return true, e.db.SetStepState(ctx, id, st.Seq, catalog.StepDone, catalog.StepDone, reason)
 }
 
 // groupHeld checks a group's done steps before they go back: the first one
