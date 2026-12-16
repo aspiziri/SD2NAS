@@ -49,6 +49,9 @@ func planRenameFolder(_ context.Context, req archiveops.PlanRequest) (archiveops
 		return archiveops.Plan{}, archiveops.BadInput("Use a date such as 2015-06-18, or 2015-06 for a month folder.")
 	}
 	name := RenamedFolder(df.name, df.prefix, date, strings.TrimSpace(in.Title))
+	if i := strings.IndexAny(name, `/\`); i >= 0 {
+		return archiveops.Plan{}, archiveops.BadInput("The title contains %q, which can't be used in a folder name.", name[i:i+1])
+	}
 	if name == df.name {
 		return archiveops.Plan{}, archiveops.BadInput("The new name is the same as the old one.")
 	}
