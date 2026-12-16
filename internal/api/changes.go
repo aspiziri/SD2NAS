@@ -24,6 +24,7 @@ type changesHandlers struct {
 func (s *Server) MountChanges(ops *archiveops.Engine) {
 	h := &changesHandlers{ops: ops, log: s.log}
 	s.ops = ops
+	s.mux.HandleFunc("POST /api/changes/inspect", h.inspect)
 	s.mux.HandleFunc("POST /api/changes/preview", h.preview)
 	s.mux.HandleFunc("GET /api/changes/{id}", h.get)
 	s.mux.HandleFunc("DELETE /api/changes/{id}", h.discard)
@@ -89,6 +90,30 @@ func (h *changesHandlers) preview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, cs)
+}
+
+// inspect answers an action's dialog before a preview (MYPR-588: Shift
+// times lists the folder's dated files by camera).
+func (h *changesHandlers) inspect(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Action    string          `json:"action"`
+		FindingID int64           `json:"finding_id"`
+		Input     json.RawMessage `json:"input"`
+	}
+	if err := decodeBody(w, r, &body, smallBody); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.Action == "" || body.FindingID <= 0 {
+		writeError(w, http.StatusBadRequest, "Name an action and a finding.")
+		return
+	}
+	out, err := h.ops.Inspect(opContext(r), body.Action, body.FindingID, body.Input)
+	if err != nil {
+		h.fail(w, "inspect a change", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *changesHandlers) get(w http.ResponseWriter, r *http.Request) {

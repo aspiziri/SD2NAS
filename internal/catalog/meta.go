@@ -73,28 +73,36 @@ func (d *DB) PutAssetMeta(ctx context.Context, m AssetMeta) error {
 func (d *DB) PutAssetMetas(ctx context.Context, ms []AssetMeta) error {
 	return d.tx(ctx, func(tx *sql.Tx) error {
 		for _, m := range ms {
-			sha, err := hexToBlob(m.SHA256)
-			if err != nil {
+			if err := putMeta(ctx, tx, m); err != nil {
 				return err
-			}
-			var capture any
-			if !m.CaptureTime.IsZero() {
-				capture = m.CaptureTime.Format(CaptureLayout)
-			}
-			_, err = tx.ExecContext(ctx, "INSERT INTO asset_meta ("+metaCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"+
-				` ON CONFLICT (sha256) DO UPDATE SET reader = excluded.reader, read_at = excluded.read_at,
-				problem = excluded.problem, detail = excluded.detail, expected_size = excluded.expected_size,
-				capture_time = excluded.capture_time, capture_source = excluded.capture_source, camera = excluded.camera,
-				width = excluded.width, height = excluded.height, software = excluded.software, duration = excluded.duration,
-				dhash = COALESCE(NULLIF(excluded.dhash, ''), asset_meta.dhash)`,
-				sha, m.Reader, formatTime(m.ReadAt), m.Problem, m.Detail, m.ExpectedSize, capture, m.CaptureSource,
-				m.Camera, m.Width, m.Height, m.Software, m.Duration, m.DHash)
-			if err != nil {
-				return fmt.Errorf("put asset meta %s: %w", m.SHA256, err)
 			}
 		}
 		return nil
 	})
+}
+
+// putMeta stores m in tx (PutAssetMetas).
+func putMeta(ctx context.Context, tx *sql.Tx, m AssetMeta) error {
+	sha, err := hexToBlob(m.SHA256)
+	if err != nil {
+		return err
+	}
+	var capture any
+	if !m.CaptureTime.IsZero() {
+		capture = m.CaptureTime.Format(CaptureLayout)
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO asset_meta ("+metaCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"+
+		` ON CONFLICT (sha256) DO UPDATE SET reader = excluded.reader, read_at = excluded.read_at,
+		problem = excluded.problem, detail = excluded.detail, expected_size = excluded.expected_size,
+		capture_time = excluded.capture_time, capture_source = excluded.capture_source, camera = excluded.camera,
+		width = excluded.width, height = excluded.height, software = excluded.software, duration = excluded.duration,
+		dhash = COALESCE(NULLIF(excluded.dhash, ''), asset_meta.dhash)`,
+		sha, m.Reader, formatTime(m.ReadAt), m.Problem, m.Detail, m.ExpectedSize, capture, m.CaptureSource,
+		m.Camera, m.Width, m.Height, m.Software, m.Duration, m.DHash)
+	if err != nil {
+		return fmt.Errorf("put asset meta %s: %w", m.SHA256, err)
+	}
+	return nil
 }
 
 // MetaToRead returns the archived assets under Archive/ that the header

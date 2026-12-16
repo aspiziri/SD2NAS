@@ -30,6 +30,10 @@ type QuarantineFile struct {
 	AssetCulled bool       `json:"asset_culled"` // the move culled its asset
 	At          time.Time  `json:"quarantined_at"`
 	Kind        media.Kind `json:"kind"` // the asset's kind; "" when the asset is gone
+	// ChangesetID is the archive change that moved it here (a rewrite's
+	// original, or its edited copy after a revert); 0 = a check's move.
+	// Only that change's Revert brings a rewrite's original back.
+	ChangesetID int64 `json:"changeset_id,omitempty"`
 }
 
 // QuarantineMove is one move into quarantine as the catalog records it.
@@ -212,11 +216,11 @@ func (d *DB) DropQuarantine(ctx context.Context, id int64) error {
 }
 
 const quarantineCols = `q.id, q.check_id, q.day, q.sha256, q.rel_path, q.qpath, q.size, q.mtime, q.kept_sha256,
-	q.kept_rel_path, q.asset_culled, q.quarantined_at, COALESCE(a.kind, '')`
+	q.kept_rel_path, q.asset_culled, q.quarantined_at, COALESCE(a.kind, ''), COALESCE(q.changeset_id, 0)`
 
 func (d *DB) quarantineFiles(ctx context.Context, where string, args ...any) ([]QuarantineFile, error) {
 	rows, err := d.db.QueryContext(ctx, "SELECT "+quarantineCols+
-		" FROM quarantine q LEFT JOIN assets a ON a.sha256 = q.sha256 "+where+" ORDER BY q.day DESC, q.check_id, q.rel_path, q.id", args...)
+		" FROM quarantine q LEFT JOIN assets a ON a.sha256 = q.sha256 "+where+" ORDER BY q.day DESC, q.check_id, COALESCE(q.changeset_id, 0), q.rel_path, q.id", args...)
 	if err != nil {
 		return nil, fmt.Errorf("quarantined files: %w", err)
 	}
@@ -229,7 +233,7 @@ func (d *DB) quarantineFiles(ctx context.Context, where string, args ...any) ([]
 			kind, at  string
 		)
 		if err := rows.Scan(&f.ID, &f.CheckID, &f.Day, &sha, &f.RelPath, &f.QPath, &f.Size, &f.Mtime, &kept,
-			&keptPath, &f.AssetCulled, &at, &kind); err != nil {
+			&keptPath, &f.AssetCulled, &at, &kind, &f.ChangesetID); err != nil {
 			return nil, errors.Join(fmt.Errorf("quarantined files: %w", err), rows.Close())
 		}
 		f.SHA256 = blobToHex(sha)

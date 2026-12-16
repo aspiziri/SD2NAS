@@ -41,6 +41,9 @@ type env struct {
 	rewrite  catalog.FindingRewrite // nil: checks.RewriteFinding
 	groupOff atomic.Bool            // test_groups is switched off
 	recheck  atomic.Value           // string: test_groups' Recheck reason
+	pics     checks.Thumbnailer     // Shift times compares photos through it; nil: it refuses photos
+	exiftool string                 // Config.Exiftool; "": exiftool
+	free     func(string) (uint64, error)
 }
 
 func newEnv(t *testing.T) *env {
@@ -129,11 +132,13 @@ func (e *env) engine() *archiveops.Engine {
 			h := e.held.Load().(string)
 			return h != "" && strings.HasPrefix(rel, h)
 		},
-		Scanning: e.scanning.Load,
-		Checking: func() string { s, _ := e.checking.Load().(string); return s },
-		Rewrite:  rewrite,
-		Changed:  func() { e.changed.Add(1) },
-		Now:      func() time.Time { return e.now }}, append(checks.Actions(e.db, e.photos), testRename, e.testGroups())...)
+		Scanning:  e.scanning.Load,
+		Checking:  func() string { s, _ := e.checking.Load().(string); return s },
+		Rewrite:   rewrite,
+		Changed:   func() { e.changed.Add(1) },
+		Exiftool:  e.exiftool,
+		FreeSpace: e.free,
+		Now:       func() time.Time { return e.now }}, append(checks.Actions(e.db, e.photos, e.pics), testRename, e.testGroups())...)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -589,7 +594,8 @@ func TestMasterSwitchOff(t *testing.T) {
 	}
 	e.at(lake, renamed)
 	e.setSwitch("on")
-	if acts, err := e.ops.Actions(ctx, checks.CheckFolderDates); err != nil || len(acts) != 1 || acts[0].ID != checks.ActionRenameFolder {
+	if acts, err := e.ops.Actions(ctx, checks.CheckFolderDates); err != nil || len(acts) != 2 || acts[0].ID != checks.ActionRenameFolder ||
+		acts[1].ID != checks.ActionShiftTimes {
 		t.Errorf("actions with the switch on: %v, %v", acts, err)
 	}
 	if _, err := e.ops.Apply(ctx, cs.ID); err != nil {

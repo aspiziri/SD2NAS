@@ -256,7 +256,11 @@ func run(log *slog.Logger) error {
 				},
 				Held:     locks.NameHeld,
 				Scanning: func() bool { return idx.Status().Running != nil },
-				Rewrite:  checks.RewriteFinding}
+				Rewrite:  checks.RewriteFinding,
+				// MYPR-588: Shift times rewrites files with exiftool (the
+				// image's, as for RAW previews); each keeps its original in
+				// quarantine, so it needs room above the free-space reserve.
+				FreeSpace: ingest.FreeSpace}
 			if chkErr == nil {
 				ocfg.Checking = func() string { return checksActivity(chk.Status()) }
 				ocfg.Changed = func() {
@@ -265,7 +269,11 @@ func run(log *slog.Logger) error {
 					}
 				}
 			}
-			ops, opsErr := archiveops.New(ocfg, checks.Actions(db, cfg.Photos)...)
+			var pics checks.Thumbnailer // Shift times compares a photo's picture before and after
+			if cacheErr == nil {
+				pics = thumbnailer{cache}
+			}
+			ops, opsErr := archiveops.New(ocfg, checks.Actions(db, cfg.Photos, pics)...)
 			if opsErr != nil {
 				log.Error("archive changes unavailable", "err", opsErr)
 				srv.AddProblem("archive changes: " + opsErr.Error())

@@ -1,0 +1,533 @@
+package checks
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/bits"
+	"path"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/aspiziri/SD2NAS/internal/archiveops"
+	"github.com/aspiziri/SD2NAS/internal/catalog"
+	"github.com/aspiziri/SD2NAS/internal/media"
+)
+
+// Shift times on an archive folder (MYPR-588): one camera's clock was
+// wrong, so its files' capture dates are shifted inside the files, by the
+// same amount, with exiftool's relative shift: every date and time tag
+// moves, so the camera's own conventions are kept (some GoPro firmware
+// writes local time where UTC belongs). The engine writes each new copy,
+// the original goes to quarantine, and Revert brings it back.
+const (
+	ActionShiftTimes = "shift_times"
+	// ShiftTimesLabel is the quarantine batch the originals go to.
+	ShiftTimesLabel = "shift_times"
+)
+
+// maxShiftSeconds is the largest shift (100 years of 365.25 days), as in staging.
+const maxShiftSeconds = 3155760000
+
+// shiftExts are the file types Shift times rewrites (exiftool writes them,
+// and the checks can compare them): JPEG, HEIC, MP4 and MOV. RAW files are
+// never rewritten (parent decision).
+var shiftExts = map[string]bool{"jpg": true, "jpeg": true, "heic": true, "mp4": true, "mov": true}
+
+// shiftGroups are the tag groups whose date and time tags a shift moves.
+// GPS is left out: its date and time come from the satellites, not the
+// camera's clock, so they are right even when the clock was wrong (and a
+// separate date and time can't be shifted exactly by exiftool). The ICC
+// profile's date is the profile's, not the picture's.
+var shiftGroups = []string{"IFD0", "ExifIFD", "IFD1", "InteropIFD", "XMP", "IPTC", "QuickTime", "MakerNotes"}
+
+// ShiftTimesInput is the owner's input to Shift times: the camera whose
+// clock was wrong, and the shift in seconds (the dialog works it out from
+// one of its files and when it was really taken: Reference and Actual,
+// which the plan checks against Seconds).
+type ShiftTimesInput struct {
+	Camera    *string `json:"camera"`
+	Seconds   *int64  `json:"seconds"`
+	Reference string  `json:"reference,omitempty"` // rel_path of one of the camera's files
+	Actual    string  `json:"actual,omitempty"`    // when it was really taken, 2006-01-02T15:04:05
+}
+
+// ShiftCamera is one camera's dated files in a folder, as the dialog lists them.
+type ShiftCamera struct {
+	Camera    string      `json:"camera"` // "" = the files name none
+	Files     []ShiftFile `json:"files"`
+	Shiftable int         `json:"shiftable"`
+}
+
+// ShiftFile is one dated file of a camera in the folder.
+type ShiftFile struct {
+	RelPath string     `json:"rel_path"`
+	SHA256  string     `json:"sha256"`
+	Kind    media.Kind `json:"kind"`
+	Capture string     `json:"capture"`        // its capture time by the camera's clock, 2006-01-02T15:04:05
+	Left    string     `json:"left,omitempty"` // why Shift times leaves it alone
+}
+
+// ShiftInspect is what the Shift times dialog shows: the folder's dated files by camera.
+type ShiftInspect struct {
+	Folder  string        `json:"folder"`
+	Cameras []ShiftCamera `json:"cameras"`
+}
+
+// shiftDeps is what Shift times plans and checks from.
+type shiftDeps struct {
+	db     *catalog.DB
+	thumbs Thumbnailer // compares a photo's picture before and after; nil: photos are refused
+	now    func() time.Time
+}
+
+// shiftFile is a dated file of the folder.
+type shiftFile struct {
+	a    catalog.Asset
+	meta catalog.AssetMeta
+	left string
+}
+
+// files reads the dated files of folder (a folder/date mismatch's key),
+// as the check counts them: archived, in the folder (not a dated folder
+// inside it), with an EXIF or video capture time.
+func (d shiftDeps) files(ctx context.Context, folder string) ([]shiftFile, error) {
+	as, err := d.db.AssetsUnder(ctx, folder+"/", catalog.StateArchived)
+	if err != nil {
+		return nil, err
+	}
+	var out []shiftFile
+	for _, a := range as {
+		if df, ok := folderOf(a.RelPath); !ok || df.path != folder {
+			continue
+		}
+		m, err := d.db.AssetMetaOf(ctx, a.SHA256)
+		if errors.Is(err, catalog.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if m.CaptureTime.IsZero() || m.CaptureSource != string(media.SourceExif) && m.CaptureSource != string(media.SourceMvhd) {
+			continue
+		}
+		f := shiftFile{a: a, meta: m}
+		ext := strings.ToLower(strings.TrimPrefix(path.Ext(a.RelPath), "."))
+		switch {
+		case a.Kind == media.KindRaw:
+			f.left = "RAW files are never rewritten."
+		case !shiftExts[ext]:
+			f.left = fmt.Sprintf("SD2NAS doesn't rewrite .%s files.", ext)
+		case m.Problem != catalog.ProblemNone:
+			f.left = "The Broken files check found a problem with it."
+		}
+		out = append(out, f)
+	}
+	slices.SortFunc(out, func(x, y shiftFile) int {
+		return cmp.Or(x.meta.CaptureTime.Compare(y.meta.CaptureTime), strings.Compare(x.a.RelPath, y.a.RelPath))
+	})
+	return out, nil
+}
+
+// inspect lists the finding's folder's dated files by camera, the cameras
+// in the order the finding's breakdown has them (earliest first).
+func (d shiftDeps) inspect(ctx context.Context, req archiveops.PlanRequest) (any, error) {
+	folder := req.Finding.Key
+	ff, err := d.files(ctx, folder)
+	if err != nil {
+		return nil, err
+	}
+	out := ShiftInspect{Folder: folder, Cameras: []ShiftCamera{}}
+	at := map[string]int{}
+	for _, f := range ff {
+		i, ok := at[f.meta.Camera]
+		if !ok {
+			i = len(out.Cameras)
+			at[f.meta.Camera] = i
+			out.Cameras = append(out.Cameras, ShiftCamera{Camera: f.meta.Camera, Files: []ShiftFile{}})
+		}
+		c := &out.Cameras[i]
+		c.Files = append(c.Files, ShiftFile{RelPath: f.a.RelPath, SHA256: f.a.SHA256, Kind: f.a.Kind,
+			Capture: f.meta.CaptureTime.Format(catalog.CaptureLayout), Left: f.left})
+		if f.left == "" {
+			c.Shiftable++
+		}
+	}
+	return out, nil
+}
+
+// parseShift reads the owner's input: the camera, and the shift (checked
+// against the reference file when one is named).
+func parseShift(raw json.RawMessage, ff []shiftFile) (camera string, secs int64, err error) {
+	var in ShiftTimesInput
+	if err := json.Unmarshal(raw, &in); err != nil || in.Camera == nil {
+		return "", 0, archiveops.BadInput("Pick the camera whose clock was wrong.")
+	}
+	if in.Seconds == nil {
+		return "", 0, archiveops.BadInput("Give the shift, or pick a file and when it was really taken.")
+	}
+	secs = *in.Seconds
+	if secs == 0 {
+		return "", 0, archiveops.BadInput("A shift of zero changes nothing.")
+	}
+	if secs > maxShiftSeconds || secs < -maxShiftSeconds {
+		return "", 0, archiveops.BadInput("A shift can be at most 100 years.")
+	}
+	if !slices.ContainsFunc(ff, func(f shiftFile) bool { return f.meta.Camera == *in.Camera }) {
+		return "", 0, archiveops.BadInput("No dated file in this folder is from that camera.")
+	}
+	if in.Reference != "" || in.Actual != "" {
+		i := slices.IndexFunc(ff, func(f shiftFile) bool { return f.a.RelPath == in.Reference && f.meta.Camera == *in.Camera })
+		if i < 0 {
+			return "", 0, archiveops.BadInput("The file you picked isn't one of that camera's files in this folder.")
+		}
+		actual, err := time.Parse(catalog.CaptureLayout, in.Actual)
+		if err != nil {
+			return "", 0, archiveops.BadInput("Give the time it was really taken as a date and a time.")
+		}
+		if want := wallSeconds(actual) - wallSeconds(ff[i].meta.CaptureTime); want != secs {
+			return "", 0, archiveops.BadInput("The shift doesn't match the file you picked. Open the dialog again.")
+		}
+	}
+	return *in.Camera, secs, nil
+}
+
+// wallSeconds is t's wall clock as seconds, whatever its zone.
+func wallSeconds(t time.Time) int64 {
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC).Unix()
+}
+
+// FormatShift words a shift for the owner: "+1974 days 3:00:00", "-0:00:05".
+func FormatShift(secs int64) string {
+	sign := "+"
+	if secs < 0 {
+		sign, secs = "-", -secs
+	}
+	days, rest := secs/86400, secs%86400
+	hms := fmt.Sprintf("%d:%02d:%02d", rest/3600, rest/60%60, rest%60)
+	switch {
+	case days == 1:
+		return fmt.Sprintf("%s1 day %s", sign, hms)
+	case days > 0:
+		return fmt.Sprintf("%s%d days %s", sign, days, hms)
+	}
+	return sign + hms
+}
+
+// cameraName words a camera for the owner.
+func cameraName(c string) string {
+	if c == "" {
+		return "files that name no camera"
+	}
+	return c
+}
+
+// plan shifts the chosen camera's files of the finding's folder by the
+// shift: each is a rewrite, renamed when its name starts with its old
+// capture stamp (as staging's Shift times does). A new name that is
+// taken, or that another file of the plan takes, gets -1, -2 ….
+func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiveops.Plan, error) {
+	folder := req.Finding.Key
+	ff, err := d.files(ctx, folder)
+	if err != nil {
+		return archiveops.Plan{}, err
+	}
+	camera, secs, err := parseShift(req.Input, ff)
+	if err != nil {
+		return archiveops.Plan{}, err
+	}
+	shift := time.Duration(secs) * time.Second
+	taken := map[string]bool{} // lower-cased rel_paths in the folder, and the plan's new names
+	as, err := d.db.ArchivePathsUnder(ctx, folder)
+	if err != nil {
+		return archiveops.Plan{}, err
+	}
+	for _, p := range as {
+		taken[strings.ToLower(p.RelPath)] = true
+	}
+	plan := archiveops.Plan{Left: []catalog.LeftOut{}}
+	for _, f := range ff {
+		if f.meta.Camera != camera {
+			continue
+		}
+		if f.left != "" {
+			plan.Left = append(plan.Left, catalog.LeftOut{Path: f.a.RelPath, Reason: f.left})
+			continue
+		}
+		newCapture := media.ShiftWall(f.meta.CaptureTime, shift)
+		if y := newCapture.Year(); y < 1970 || y > 2099 {
+			return archiveops.Plan{}, archiveops.BadInput("That shift moves %s to %d; capture times stay between 1970 and 2099.", path.Base(f.a.RelPath), y)
+		}
+		dir, base := path.Split(f.a.RelPath)
+		to := f.a.RelPath
+		stamp := f.a.CaptureTime // the time import named it by; files the indexer found have none, so their header's
+		if stamp.IsZero() {
+			stamp = f.meta.CaptureTime
+		}
+		if name, ok := media.ShiftedName(base, stamp, media.ShiftWall(stamp, shift)); ok {
+			for n := 0; ; n++ {
+				to = dir + media.SuffixName(name, n)
+				if !taken[strings.ToLower(to)] {
+					break
+				}
+			}
+			taken[strings.ToLower(to)] = true
+		}
+		plan.Steps = append(plan.Steps, archiveops.Step{Op: catalog.OpRewrite, From: f.a.RelPath, To: to,
+			Note: f.meta.CaptureTime.Format(noteLayout) + " → " + newCapture.Format(noteLayout)})
+	}
+	if len(plan.Steps) == 0 {
+		return archiveops.Plan{}, archiveops.Refuse("None of %s's files here can be shifted.", cameraName(camera))
+	}
+	plan.Title = fmt.Sprintf("Shifted the times of %d %s from %s by %s", len(plan.Steps), plural(len(plan.Steps), "file", "files"),
+		cameraName(camera), FormatShift(secs))
+	return plan, nil
+}
+
+const noteLayout = "2006-01-02 15:04:05"
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// shiftSeconds reads the shift a changeset was planned with.
+func shiftSeconds(cs catalog.Changeset) (int64, error) {
+	var in ShiftTimesInput
+	if err := json.Unmarshal([]byte(cs.Input), &in); err != nil || in.Seconds == nil || *in.Seconds == 0 {
+		return 0, fmt.Errorf("changeset %d has no shift", cs.ID)
+	}
+	return *in.Seconds, nil
+}
+
+// exifShift is a shift in exiftool's form: "0:0:D H:M:S", unsigned.
+func exifShift(secs int64) string {
+	if secs < 0 {
+		secs = -secs
+	}
+	days, rest := secs/86400, secs%86400
+	return fmt.Sprintf("0:0:%d %d:%d:%d", days, rest/3600, rest/60%60, rest%60)
+}
+
+// args are exiftool's arguments for a shift: every existing date and time
+// tag of shiftGroups moves by the shift (-wm w: no tag is created). -P
+// keeps the modified time (the engine sets it to the nanosecond too).
+func (d shiftDeps) args(cs catalog.Changeset, _ catalog.ChangeStep) ([]string, error) {
+	secs, err := shiftSeconds(cs)
+	if err != nil {
+		return nil, err
+	}
+	op := "+="
+	if secs < 0 {
+		op = "-="
+	}
+	out := []string{"-q", "-P", "-wm", "w", "-api", "LargeFileSupport=1"}
+	for _, g := range shiftGroups {
+		out = append(out, "-"+g+":time:all"+op+exifShift(secs))
+	}
+	return out, nil
+}
+
+// verify checks a shifted copy against its original before it takes the
+// original's place:
+//   - every tag exiftool reads is the same, except date and time tags,
+//     which moved by exactly the shift (a date without a time, or a time
+//     without a date, only by whole days);
+//   - the header pass finds nothing wrong with the copy, and reads the
+//     same camera, size, Software and length, and a capture time moved by
+//     the shift;
+//   - a photo's picture hash (dHash) is the same.
+func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (archiveops.Verified, error) {
+	secs, err := shiftSeconds(req.Changeset)
+	if err != nil {
+		return archiveops.Verified{}, err
+	}
+	refuse := func(format string, args ...any) (archiveops.Verified, error) {
+		return archiveops.Verified{Why: "The shifted copy was not used: " + fmt.Sprintf(format, args...)}, nil
+	}
+	if why := compareTags(req.Before, req.After, secs); why != "" {
+		return refuse("%s", why)
+	}
+	found, err := d.db.AssetsByHash(ctx, []string{req.Step.SHA256})
+	if err != nil {
+		return archiveops.Verified{}, err
+	}
+	a, ok := found[req.Step.SHA256]
+	if !ok {
+		return refuse("the archive index no longer lists it.")
+	}
+	h, err := readHeader(req.Copy)
+	if err != nil {
+		return archiveops.Verified{}, err
+	}
+	if h.Problem != catalog.ProblemNone {
+		return refuse("it looks broken (%s).", h.Detail)
+	}
+	before, after := catalog.AssetMeta{}, catalog.AssetMeta{SHA256: req.NewSHA256, Reader: headerReader, ReadAt: d.now()}
+	readMeta(req.Original, a.Kind, &before)
+	readMeta(req.Copy, a.Kind, &after)
+	shift := time.Duration(secs) * time.Second
+	switch {
+	case before.CaptureTime.IsZero() || after.CaptureTime.IsZero():
+		return refuse("its capture time can't be read.")
+	case after.Camera != before.Camera || after.Software != before.Software:
+		return refuse("its camera or software tag changed.")
+	case after.Width != before.Width || after.Height != before.Height:
+		return refuse("its size changed from %d×%d to %d×%d.", before.Width, before.Height, after.Width, after.Height)
+	case after.Duration != before.Duration:
+		return refuse("its length changed from %gs to %gs.", before.Duration, after.Duration)
+	}
+	if a.Kind == media.KindVideo {
+		vb, err1 := media.ReadVideoMeta(req.Original)
+		va, err2 := media.ReadVideoMeta(req.Copy)
+		if err := errors.Join(err1, err2); err != nil {
+			return refuse("its video header can't be read: %v", err)
+		}
+		if va.CreationTime.Sub(vb.CreationTime) != shift {
+			return refuse("its capture time moved by %s, not %s.", FormatShift(int64(va.CreationTime.Sub(vb.CreationTime)/time.Second)), FormatShift(secs))
+		}
+	} else if want := media.ShiftWall(before.CaptureTime, shift); wallSeconds(after.CaptureTime) != wallSeconds(want) {
+		return refuse("its capture time is %s, not %s.", after.CaptureTime.Format(noteLayout), want.Format(noteLayout))
+	}
+	if isPhoto(a.Kind) {
+		if d.thumbs == nil {
+			return refuse("SD2NAS can't render thumbnails here, so it can't check that the picture is the same.")
+		}
+		hb, err := d.pictureHash(ctx, req.Step.SHA256, req.Original, a.Kind)
+		if err != nil {
+			return refuse("its picture can't be compared: %v", err)
+		}
+		ha, err := d.pictureHash(ctx, req.NewSHA256, req.Copy, a.Kind)
+		if err != nil {
+			return refuse("its picture can't be compared: %v", err)
+		}
+		if ha != hb {
+			return refuse("its picture changed (dHash %016x, was %016x; %d bits differ).", ha, hb, bits.OnesCount64(ha^hb))
+		}
+		after.DHash = fmt.Sprintf("%016x", ha)
+	}
+	after.Problem, after.Detail, after.ExpectedSize = h.Problem, h.Detail, h.Expected
+	out := archiveops.Verified{Meta: after}
+	if !a.CaptureTime.IsZero() {
+		out.Capture = media.ShiftWall(a.CaptureTime, shift) // its wall clock is what the catalog stores
+	}
+	return out, nil
+}
+
+// pictureHash is the dHash of the picture of the file at p (content sha), from its thumbnail.
+func (d shiftDeps) pictureHash(ctx context.Context, sha, p string, kind media.Kind) (uint64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	t, err := d.thumbs.Thumb(ctx, sha, p, kind)
+	if err != nil {
+		return 0, err
+	}
+	return dhashFile(t)
+}
+
+// exifDate is a date and time value as exiftool writes it: a date, a time,
+// or both, with optional fractions of a second and a zone.
+var exifDate = regexp.MustCompile(`^(?:(\d{4}):(\d{2}):(\d{2}))?(?: ?(\d{2}):(\d{2}):(\d{2})(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$`)
+
+// dateValue is a parsed exifDate.
+type dateValue struct {
+	t          time.Time // the date and time as a naive wall clock (UTC)
+	date, time bool      // which parts it has
+	frac, zone string
+}
+
+func parseDate(v any) (dateValue, bool) {
+	s, ok := v.(string)
+	if !ok || len(s) < 8 {
+		return dateValue{}, false
+	}
+	m := exifDate.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil || m[1] == "" && m[4] == "" {
+		return dateValue{}, false
+	}
+	n := func(i int) int { x, _ := strconv.Atoi(m[i]); return x }
+	out := dateValue{date: m[1] != "", time: m[4] != "", frac: m[7], zone: m[8]}
+	y, mo, day := 2000, 1, 1
+	if out.date {
+		y, mo, day = n(1), n(2), n(3)
+	}
+	out.t = time.Date(y, time.Month(mo), day, n(4), n(5), n(6), 0, time.UTC)
+	if out.date && (out.t.Year() != y || int(out.t.Month()) != mo || out.t.Day() != day) {
+		return dateValue{}, false // 0000:00:00 and other placeholders
+	}
+	return out, true
+}
+
+// compareTags says what is wrong ("" = nothing) when after isn't before
+// with its date and time tags shifted by secs. The ExifTool group (its
+// version, its warnings about the file) isn't compared.
+func compareTags(before, after map[string]any, secs int64) string {
+	keys := map[string]bool{}
+	for k := range before {
+		keys[k] = true
+	}
+	for k := range after {
+		keys[k] = true
+	}
+	var problems []string
+	for _, k := range slices.Sorted(func(yield func(string) bool) {
+		for k := range keys {
+			if !yield(k) {
+				return
+			}
+		}
+	}) {
+		if strings.HasPrefix(k, "ExifTool:") {
+			continue
+		}
+		b, inB := before[k]
+		a, inA := after[k]
+		switch {
+		case !inA:
+			problems = append(problems, k+" is gone")
+			continue
+		case !inB:
+			problems = append(problems, k+" was added")
+			continue
+		case reflect.DeepEqual(a, b):
+			continue
+		}
+		db, okB := parseDate(b)
+		da, okA := parseDate(a)
+		if !okA || !okB || db.date != da.date || db.time != da.time || db.frac != da.frac || db.zone != da.zone {
+			problems = append(problems, fmt.Sprintf("%s changed from %v to %v", k, b, a))
+			continue
+		}
+		if !db.date || !db.time {
+			if secs%86400 != 0 || !db.date || da.t.Sub(db.t) != time.Duration(secs)*time.Second {
+				problems = append(problems, fmt.Sprintf("%s (%v) has no time or no date, so it can't move by part of a day", k, b))
+			}
+			continue
+		}
+		if da.t.Sub(db.t) != time.Duration(secs)*time.Second {
+			problems = append(problems, fmt.Sprintf("%s moved from %v to %v, not by %s", k, b, a, FormatShift(secs)))
+		}
+	}
+	switch len(problems) {
+	case 0:
+		return ""
+	case 1:
+		return problems[0] + "."
+	}
+	return fmt.Sprintf("%s, and %d other %s.", problems[0], len(problems)-1, plural(len(problems)-1, "difference", "differences"))
+}
+
+// shiftAction is the Shift times action on Folder/date mismatch findings.
+func shiftAction(db *catalog.DB, thumbs Thumbnailer) archiveops.Action {
+	d := shiftDeps{db: db, thumbs: thumbs, now: time.Now}
+	return archiveops.Action{ID: ActionShiftTimes, CheckID: CheckFolderDates, Title: "Shift times", Plan: d.plan, Inspect: d.inspect,
+		Rewrite: &archiveops.Rewrite{Label: ShiftTimesLabel, Args: d.args, Verify: d.verify}}
+}

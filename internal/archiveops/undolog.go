@@ -83,13 +83,14 @@ func logTSV(cs catalog.Changeset, base string, at time.Time, revert bool) string
 	if !revert {
 		fmt.Fprintf(&b, "# To undo it without SD2NAS, run %s-undo.sh (it never overwrites), then run the archive scan.\n", base)
 	}
-	b.WriteString("state\top\tfrom\tto\tsha256\tsize\tfiles\treason\n")
+	b.WriteString("state\top\tfrom\tto\tsha256\tsize\tfiles\treason\toriginal_in_quarantine\tnew_sha256\tnew_size\n")
 	for _, s := range cs.Steps {
 		kind := s.Op
 		if s.Dir {
 			kind += " folder"
 		}
-		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n", s.State, kind, tsv(s.From), tsv(s.To), s.SHA256, s.Size, s.Files, tsv(s.Reason))
+		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%d\n", s.State, kind, tsv(s.From), tsv(s.To), s.SHA256, s.Size, s.Files,
+			tsv(s.Reason), tsv(s.QPath), s.NewSHA256, s.NewSize)
 	}
 	return b.String()
 }
@@ -103,6 +104,7 @@ func undoScript(cs catalog.Changeset) string {
 	fmt.Fprintf(&b, "# Undoes SD2NAS changeset %d: %s\n", cs.ID, oneLine(cs.Title))
 	b.WriteString("# Moves each changed path back, newest first. Nothing is overwritten: a path that is taken is skipped.\n")
 	b.WriteString("# Paths that go together (a RAW and its JPG) move back together or not at all.\n")
+	b.WriteString("# A rewritten file (Shift times) gets its original back from quarantine; the edited file goes next to it there.\n")
 	b.WriteString("# Afterwards run the archive scan in SD2NAS, so its index follows.\n")
 	b.WriteString("cd \"$(dirname \"$0\")/../../..\" || exit 1\n")
 	b.WriteString("status=0\n")
@@ -112,6 +114,7 @@ func undoScript(cs catalog.Changeset) string {
 	b.WriteString("  mv -- \"$1\" \"$2\" && echo \"moved back: $2\" || status=1\n")
 	b.WriteString("}\n")
 	b.WriteString(undoGroupFunc)
+	b.WriteString(undoRewriteFunc)
 	for i := len(cs.Steps) - 1; i >= 0; {
 		// A group's done steps (they follow each other) go back together.
 		j := i
@@ -124,9 +127,11 @@ func undoScript(cs catalog.Changeset) string {
 				done = append(done, s)
 			}
 		}
-		switch len(done) {
-		case 0:
-		case 1:
+		switch {
+		case len(done) == 1 && done[0].Op == catalog.OpRewrite:
+			fmt.Fprintf(&b, "undo_rewrite %s %s %s\n", shQuote(done[0].To), shQuote(done[0].QPath), shQuote(done[0].From))
+		case len(done) == 0:
+		case len(done) == 1:
 			fmt.Fprintf(&b, "undo %s %s\n", shQuote(done[0].To), shQuote(done[0].From))
 		default:
 			b.WriteString("undo_group")
@@ -168,6 +173,23 @@ const undoGroupFunc = `undo_group() {
     k=$((k+1)); x=""
   done
   [ "$failed" = 0 ] || status=1
+}
+`
+
+// undoRewriteFunc undoes a rewrite (arguments: the edited file, its
+// original in quarantine, where the original goes back): the edited file
+// moves next to the original in quarantine (its name + ".edited"), then
+// the original moves back; nothing is overwritten, and if the original
+// can't move the edited file is put back.
+const undoRewriteFunc = `undo_rewrite() {
+  aside="$2.edited"
+  if [ ! -e "$1" ]; then echo "skipped: $1 is not there" >&2; status=1; return; fi
+  if [ ! -e "$2" ]; then echo "skipped: its original $2 is not in quarantine (purged?)" >&2; status=1; return; fi
+  if [ -e "$aside" ]; then echo "skipped: $aside is taken" >&2; status=1; return; fi
+  if [ "$1" != "$3" ] && [ -e "$3" ]; then echo "skipped: $3 is taken" >&2; status=1; return; fi
+  mv -- "$1" "$aside" || { status=1; return; }
+  if mv -- "$2" "$3"; then echo "put the original back: $3 (the edited file is $aside)"
+  else mv -- "$aside" "$1"; echo "could not put the original back: $3" >&2; status=1; fi
 }
 `
 

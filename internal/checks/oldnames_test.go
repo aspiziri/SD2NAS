@@ -190,7 +190,7 @@ func (e *env) engine() *archiveops.Engine {
 		e.t.Fatal(err)
 	}
 	ops, err := archiveops.New(archiveops.Config{DB: e.db, PhotosRoot: e.photos, Log: slog.New(slog.DiscardHandler),
-		Rewrite: RewriteFinding, Now: func() time.Time { return e.now }}, Actions(e.db, e.photos)...)
+		Rewrite: RewriteFinding, Now: func() time.Time { return e.now }}, Actions(e.db, e.photos, nil)...)
 	if err != nil {
 		e.t.Fatal(err)
 	}

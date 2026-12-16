@@ -270,59 +270,8 @@ func (d *DB) RecordArchiveChange(ctx context.Context, old ArchiveEntry, sha, qui
 	}
 	rel, ts := old.RelPath, formatTime(at)
 	err = d.tx(ctx, func(tx *sql.Tx) error {
-		// 1. The new content becomes the asset.
-		res, err := tx.ExecContext(ctx, `INSERT INTO assets (sha256, size, kind, capture_time, tz_offset, state, rel_path, mtime,
-				first_ingest, updated_at, checked_at, promoted_at)
-			SELECT ?, ?, kind, capture_time, tz_offset, 'archived', ?, ?, first_ingest, ?, ?, promoted_at
-			FROM assets WHERE sha256 = ? AND state = 'archived'`, newB, size, rel, mtime, ts, ts, oldB)
-		if err != nil {
+		if err := changeContent(ctx, tx, rel, old.SHA256, oldB, newB, fpB, size, mtime, ts, nil); err != nil {
 			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			var state string
-			err := tx.QueryRowContext(ctx, "SELECT state FROM assets WHERE sha256 = ?", oldB).Scan(&state)
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
-			if err != nil {
-				return err
-			}
-			return &WrongStateError{Verb: "old content", SHA256: old.SHA256, State: AssetState(state)}
-		}
-		// 2. Fingerprints: the old content's values find the new asset.
-		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO fingerprints (quick_fp, sha256) SELECT quick_fp, ? FROM fingerprints WHERE sha256 = ?", newB, oldB); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM fingerprints WHERE sha256 = ?", oldB); err != nil {
-			return err
-		}
-		if fpB != nil {
-			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO fingerprints (quick_fp, sha256) VALUES (?, ?)", fpB, newB); err != nil {
-				return err
-			}
-		}
-		// 3. Aliases: the new hash may be an earlier version of some asset (a revert).
-		for _, s := range []struct {
-			q    string
-			args []any
-		}{
-			{"DELETE FROM aliases WHERE old_sha256 = ?", []any{newB}},
-			{"UPDATE aliases SET sha256 = ? WHERE sha256 = ?", []any{newB, oldB}},
-			{"INSERT INTO aliases (old_sha256, sha256, seen_at) VALUES (?, ?, ?)", []any{oldB, newB, ts}},
-			// 4. History and warnings follow the content.
-			{"UPDATE ingest_files SET sha256 = ? WHERE sha256 = ?", []any{newB, oldB}},
-			{"UPDATE clock_warnings SET sha256 = ? WHERE sha256 = ?", []any{newB, oldB}},
-			{"DELETE FROM archive_copies WHERE sha256 = ?", []any{oldB}},
-			// 5. The old row.
-			{"DELETE FROM assets WHERE sha256 = ?", []any{oldB}},
-		} {
-			if _, err := tx.ExecContext(ctx, s.q, s.args...); err != nil {
-				return err
-			}
 		}
 		// 6. The change entry: a re-change keeps the first old hash, size and indexed time.
 		firstOld, firstSize := old.SHA256, old.Size
@@ -361,6 +310,76 @@ func (d *DB) RecordArchiveChange(ctx context.Context, old ArchiveEntry, sha, qui
 	})
 	if err != nil {
 		return fmt.Errorf("record archive change %s: %w", rel, err)
+	}
+	return nil
+}
+
+// changeContent records, in tx, that the archived file at rel changed from
+// content oldB (oldHex) to newB: the new content becomes the asset (at rel,
+// with size and mtime; capture, when set, is its capture_time), and the old
+// one an alias of it. The old content's fingerprints (and quickFP fpB, when
+// set) find the new asset; aliases, ingest history and clock warnings
+// follow it; the old content's archive copies and row go. It is shared by
+// a change the indexer finds (RecordArchiveChange) and a rewrite SD2NAS
+// makes itself (RecordRewrite, RecordUnrewrite).
+func changeContent(ctx context.Context, tx *sql.Tx, rel, oldHex string, oldB, newB, fpB []byte, size, mtime int64, ts string, capture *string) error {
+	// 1. The new content becomes the asset.
+	var cap any
+	if capture != nil {
+		cap = *capture
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO assets (sha256, size, kind, capture_time, tz_offset, state, rel_path, mtime,
+			first_ingest, updated_at, checked_at, promoted_at)
+		SELECT ?, ?, kind, COALESCE(?, capture_time), tz_offset, 'archived', ?, ?, first_ingest, ?, ?, promoted_at
+		FROM assets WHERE sha256 = ? AND state = 'archived'`, newB, size, cap, rel, mtime, ts, ts, oldB)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		var state string
+		err := tx.QueryRowContext(ctx, "SELECT state FROM assets WHERE sha256 = ?", oldB).Scan(&state)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return &WrongStateError{Verb: "old content", SHA256: oldHex, State: AssetState(state)}
+	}
+	// 2. Fingerprints: the old content's values find the new asset.
+	if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO fingerprints (quick_fp, sha256) SELECT quick_fp, ? FROM fingerprints WHERE sha256 = ?", newB, oldB); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM fingerprints WHERE sha256 = ?", oldB); err != nil {
+		return err
+	}
+	if fpB != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO fingerprints (quick_fp, sha256) VALUES (?, ?)", fpB, newB); err != nil {
+			return err
+		}
+	}
+	// 3. Aliases: the new hash may be an earlier version of some asset (a revert).
+	for _, s := range []struct {
+		q    string
+		args []any
+	}{
+		{"DELETE FROM aliases WHERE old_sha256 = ?", []any{newB}},
+		{"UPDATE aliases SET sha256 = ? WHERE sha256 = ?", []any{newB, oldB}},
+		{"INSERT INTO aliases (old_sha256, sha256, seen_at) VALUES (?, ?, ?)", []any{oldB, newB, ts}},
+		// 4. History and warnings follow the content.
+		{"UPDATE ingest_files SET sha256 = ? WHERE sha256 = ?", []any{newB, oldB}},
+		{"UPDATE clock_warnings SET sha256 = ? WHERE sha256 = ?", []any{newB, oldB}},
+		{"DELETE FROM archive_copies WHERE sha256 = ?", []any{oldB}},
+		// 5. The old row.
+		{"DELETE FROM assets WHERE sha256 = ?", []any{oldB}},
+	} {
+		if _, err := tx.ExecContext(ctx, s.q, s.args...); err != nil {
+			return err
+		}
 	}
 	return nil
 }

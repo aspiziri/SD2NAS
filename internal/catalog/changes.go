@@ -36,13 +36,21 @@ const (
 )
 
 // Step operations.
-const OpRename = "rename"
+const (
+	OpRename  = "rename"
+	OpRewrite = "rewrite" // a file's content is rewritten in place (MYPR-588); its original goes to quarantine
+)
 
 // ChangeStep is one step of a changeset. SHA256, Size and Files are what
 // the step expects to find at From (and, once done, at To): a file's
 // content hash and size, or for a folder a digest of what the catalog lists
 // under it, their bytes and their count. Steps of one Group (a RAW and its
 // JPG) are applied and reverted together or not at all.
+//
+// A rewrite step (OpRewrite) also journals where its original went in
+// quarantine (QPath), the content that replaced it (NewSHA256, NewSize:
+// once done, what the catalog lists at To), and on revert where the
+// edited copy went (BackQPath). To may equal From.
 type ChangeStep struct {
 	Seq    int    `json:"seq"`
 	Op     string `json:"op"`
@@ -55,6 +63,19 @@ type ChangeStep struct {
 	Group  int    `json:"group,omitempty"` // steps with the same non-zero group run together or not at all
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`
+	Note   string `json:"note,omitempty"` // the planner's line for the preview
+
+	QPath         string `json:"qpath,omitempty"`
+	NewSHA256     string `json:"new_sha256,omitempty"`
+	NewSize       int64  `json:"new_size,omitempty"`
+	BackQPath     string `json:"back_qpath,omitempty"`
+	CaptureBefore string `json:"-"` // assets.capture_time before a rewrite (RecordRewrite keeps it for the revert)
+}
+
+// LeftOut is a file a plan leaves alone, and why: shown with the preview.
+type LeftOut struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
 }
 
 // Changeset is one action on the archive, started from a finding.
@@ -72,6 +93,7 @@ type Changeset struct {
 	RevertedAt time.Time    `json:"reverted_at,omitzero"`
 	Log        string       `json:"log,omitempty"` // the undo log, below the photos root
 	Steps      []ChangeStep `json:"steps"`
+	Left       []LeftOut    `json:"left,omitempty"` // files the plan leaves alone
 }
 
 // ArchivePath is one path the catalog lists under an archive folder: an
@@ -102,8 +124,16 @@ func (d *DB) AddChangeset(ctx context.Context, c Changeset) (int64, error) {
 				return err
 			}
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO changesets (action, check_id, finding_id, finding_key, title, input, state, created_at)
-			VALUES (?,?,?,?,?,?,'planned',?)`, c.Action, c.CheckID, nullID(c.FindingID), c.FindingKey, c.Title, c.Input, formatTime(c.CreatedAt))
+		notes := ""
+		if len(c.Left) > 0 {
+			b, err := json.Marshal(c.Left)
+			if err != nil {
+				return err
+			}
+			notes = string(b)
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO changesets (action, check_id, finding_id, finding_key, title, input, state, created_at, notes)
+			VALUES (?,?,?,?,?,?,'planned',?,?)`, c.Action, c.CheckID, nullID(c.FindingID), c.FindingKey, c.Title, c.Input, formatTime(c.CreatedAt), notes)
 		if err != nil {
 			return err
 		}
@@ -111,8 +141,8 @@ func (d *DB) AddChangeset(ctx context.Context, c Changeset) (int64, error) {
 			return err
 		}
 		for i, s := range c.Steps {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO changeset_steps (changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, grp, state)
-				VALUES (?,?,?,?,?,?,?,?,?,?,'planned')`, id, i+1, s.Op, s.Dir, s.From, s.To, s.SHA256, s.Size, s.Files, s.Group); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO changeset_steps (changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, grp, state, note)
+				VALUES (?,?,?,?,?,?,?,?,?,?,'planned',?)`, id, i+1, s.Op, s.Dir, s.From, s.To, s.SHA256, s.Size, s.Files, s.Group, s.Note); err != nil {
 				return err
 			}
 		}
@@ -131,7 +161,7 @@ func nullID(id int64) any {
 	return id
 }
 
-const changesetCols = "id, action, check_id, finding_id, finding_key, title, input, state, created_at, applied_at, reverted_at, log"
+const changesetCols = "id, action, check_id, finding_id, finding_key, title, input, state, created_at, applied_at, reverted_at, log, notes"
 
 func scanChangeset(s scanner) (Changeset, error) {
 	var (
@@ -139,10 +169,16 @@ func scanChangeset(s scanner) (Changeset, error) {
 		finding           sql.NullInt64
 		created           string
 		applied, reverted sql.NullString
+		notes             string
 	)
 	if err := s.Scan(&c.ID, &c.Action, &c.CheckID, &finding, &c.FindingKey, &c.Title, &c.Input, &c.State, &created,
-		&applied, &reverted, &c.Log); err != nil {
+		&applied, &reverted, &c.Log, &notes); err != nil {
 		return Changeset{}, err
+	}
+	if notes != "" {
+		if err := json.Unmarshal([]byte(notes), &c.Left); err != nil {
+			return Changeset{}, fmt.Errorf("changeset %d: notes: %w", c.ID, err)
+		}
 	}
 	c.FindingID = finding.Int64
 	var err error
@@ -187,8 +223,8 @@ func (d *DB) changesets(ctx context.Context, q string, args ...any) ([]Changeset
 		for i, c := range chunk {
 			args[i] = c.ID
 		}
-		srows, err := d.db.QueryContext(ctx, `SELECT changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, grp, state, reason
-			FROM changeset_steps WHERE changeset_id IN (?`+strings.Repeat(",?", len(chunk)-1)+") ORDER BY changeset_id, seq", args...)
+		srows, err := d.db.QueryContext(ctx, `SELECT changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, grp, state, reason,
+			note, qpath, new_sha256, new_size, back_qpath, capture_before FROM changeset_steps WHERE changeset_id IN (?`+strings.Repeat(",?", len(chunk)-1)+") ORDER BY changeset_id, seq", args...)
 		if err != nil {
 			return nil, fmt.Errorf("changeset steps: %w", err)
 		}
@@ -197,7 +233,8 @@ func (d *DB) changesets(ctx context.Context, q string, args ...any) ([]Changeset
 				id int64
 				s  ChangeStep
 			)
-			if err := srows.Scan(&id, &s.Seq, &s.Op, &s.Dir, &s.From, &s.To, &s.SHA256, &s.Size, &s.Files, &s.Group, &s.State, &s.Reason); err != nil {
+			if err := srows.Scan(&id, &s.Seq, &s.Op, &s.Dir, &s.From, &s.To, &s.SHA256, &s.Size, &s.Files, &s.Group, &s.State, &s.Reason,
+				&s.Note, &s.QPath, &s.NewSHA256, &s.NewSize, &s.BackQPath, &s.CaptureBefore); err != nil {
 				return nil, errors.Join(fmt.Errorf("changeset steps: %w", err), srows.Close())
 			}
 			c := &out[at[id]]
