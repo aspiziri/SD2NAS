@@ -1,8 +1,10 @@
 package archiveops
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -78,5 +80,70 @@ func TestRenameDirNoReplace(t *testing.T) {
 	}
 	if _, err := os.Lstat(src); !os.IsNotExist(err) {
 		t.Fatalf("the source is still there: %v", err)
+	}
+}
+
+// Where renameat2 refuses RENAME_NOREPLACE (an Unraid user share is FUSE:
+// EINVAL; an old kernel: ENOSYS), the folder move falls back to checking
+// and renaming, and still never moves onto anything, not even an empty
+// folder, which rename(2) alone would replace.
+func TestRenameDirNoReplaceFallback(t *testing.T) {
+	for _, refusal := range []error{syscall.EINVAL, syscall.ENOSYS, errNoRenameat2} {
+		t.Run(refusal.Error(), func(t *testing.T) {
+			calls := 0
+			was := renameAt2
+			renameAt2 = func(src, dst string) error {
+				calls++
+				return &os.LinkError{Op: "renameat2", Old: src, New: dst, Err: refusal}
+			}
+			t.Cleanup(func() { renameAt2 = was })
+			dir := t.TempDir()
+			src, dst := filepath.Join(dir, "2015-06-21 - Lake"), filepath.Join(dir, "2015-06-18 - Lake")
+			if err := os.MkdirAll(filepath.Join(src, "Capture"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(src, "Capture", "a.jpg"), []byte("a"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for name, put := range map[string]func() error{
+				"an empty folder": func() error { return os.Mkdir(dst, 0o755) },
+				"a file":          func() error { return os.WriteFile(dst, []byte("x"), 0o644) },
+			} {
+				if err := put(); err != nil {
+					t.Fatal(err)
+				}
+				if err := renameDirNoReplace(src, dst); !errors.Is(err, ErrTaken) {
+					t.Fatalf("onto %s: %v, want ErrTaken", name, err)
+				}
+				if _, err := os.Stat(filepath.Join(src, "Capture", "a.jpg")); err != nil {
+					t.Fatalf("onto %s: the source moved: %v", name, err)
+				}
+				if err := os.Remove(dst); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := renameDirNoReplace(src, dst); err != nil {
+				t.Fatal(err)
+			}
+			if b, err := os.ReadFile(filepath.Join(dst, "Capture", "a.jpg")); err != nil || string(b) != "a" {
+				t.Fatalf("after the fallback rename: %q, %v", b, err)
+			}
+			if calls != 3 {
+				t.Errorf("renameat2 asked %d times, want 3 (each try goes to it first)", calls)
+			}
+		})
+	}
+	// Any other error from renameat2 is passed on, not retried another way.
+	was := renameAt2
+	renameAt2 = func(src, dst string) error {
+		return &os.LinkError{Op: "renameat2", Old: src, New: dst, Err: syscall.EXDEV}
+	}
+	t.Cleanup(func() { renameAt2 = was })
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := renameDirNoReplace(filepath.Join(dir, "a"), filepath.Join(dir, "b")); !errors.Is(err, syscall.EXDEV) {
+		t.Errorf("EXDEV: %v", err)
 	}
 }

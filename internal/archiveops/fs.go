@@ -45,7 +45,7 @@ func MoveNoReplace(src, dst string) error {
 // only a tiny window, closed for SD2NAS's own writers by the folder locks.
 // ErrTaken when dst exists; a move across filesystems is syscall.EXDEV.
 func renameDirNoReplace(src, dst string) error {
-	err := renameNoReplace(src, dst)
+	err := renameAt2(src, dst)
 	switch {
 	case err == nil:
 		return nil
@@ -61,6 +61,10 @@ func renameDirNoReplace(src, dst string) error {
 	}
 	return os.Rename(src, dst)
 }
+
+// renameAt2 is renameNoReplace; tests replace it to take the fallback,
+// as an Unraid user share (FUSE, EINVAL for the flag) would.
+var renameAt2 = renameNoReplace
 
 // errNoRenameat2: this build can't ask for RENAME_NOREPLACE.
 var errNoRenameat2 = errors.New("archiveops: renameat2 is not available")
