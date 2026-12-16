@@ -243,37 +243,45 @@ func run(log *slog.Logger) error {
 			log.Error("archive indexer unavailable", "err", idxErr)
 			srv.AddProblem("archive indexer: " + idxErr.Error())
 		} else {
+			// MYPR-586: changes to the archive (a folder rename from
+			// Folder/date mismatch), behind the "Let SD2NAS change the
+			// archive" switch. A change takes the same folder locks as a
+			// promote and waits for an index pass and a check run. It is
+			// built whenever the indexer is, before the indexer starts: its
+			// recovery settles a change a stop interrupted before any pass
+			// can read the archive (even when the checks failed to start).
+			ocfg := archiveops.Config{DB: db, PhotosRoot: cfg.Photos, Log: log,
+				Lock: func(names []string) (func(), error) {
+					return locks.TryLockSet(staging.HolderChanges, staging.LockSet{Names: names})
+				},
+				Held:     locks.NameHeld,
+				Scanning: func() bool { return idx.Status().Running != nil },
+				Rewrite:  checks.RewriteFinding}
+			if chkErr == nil {
+				ocfg.Checking = func() bool { st := chk.Status(); return st.Running != nil || len(st.Queued) > 0 }
+				ocfg.Changed = func() {
+					if err := chk.Refresh(context.Background()); err != nil {
+						log.Error("refresh the checks after an archive change", "err", err)
+					}
+				}
+			}
+			ops, opsErr := archiveops.New(ocfg, checks.Actions()...)
+			if opsErr != nil {
+				log.Error("archive changes unavailable", "err", opsErr)
+				srv.AddProblem("archive changes: " + opsErr.Error())
+			} else {
+				for _, id := range ops.Stuck() {
+					srv.AddProblem(fmt.Sprintf("archive changes: change %d was interrupted and can't be finished or undone by itself; see the log", id))
+				}
+				opsRef.Store(ops)
+				srv.MountChanges(ops)
+			}
 			srv.MountArchive(idx) // srv.Close closes idx (after the staging service)
 			srv.MountSettings(db, idx, cfg.Photos)
 			idx.Start() // nightly backup and rescan; nothing runs at startup (Decision 14)
 		}
 		if chkErr == nil {
 			srv.MountChecks(chk) // srv.Close closes chk
-		}
-		// MYPR-586: changes to the archive (a folder rename from Folder/date
-		// mismatch), behind the "Let SD2NAS change the archive" switch. A
-		// change takes the same folder locks as a promote and waits for an
-		// index pass; recovery of a change a stop interrupted runs here.
-		if chkErr == nil && idxErr == nil {
-			ops, opsErr := archiveops.New(archiveops.Config{DB: db, PhotosRoot: cfg.Photos, Log: log,
-				Lock: func(names []string) (func(), error) {
-					return locks.TryLockSet(staging.HolderChanges, staging.LockSet{Names: names})
-				},
-				Held:     locks.NameHeld,
-				Scanning: func() bool { return idx.Status().Running != nil },
-				Rewrite:  checks.RewriteFinding,
-				Changed: func() {
-					if err := chk.Refresh(context.Background()); err != nil {
-						log.Error("refresh the checks after an archive change", "err", err)
-					}
-				}}, checks.Actions()...)
-			if opsErr != nil {
-				log.Error("archive changes unavailable", "err", opsErr)
-				srv.AddProblem("archive changes: " + opsErr.Error())
-			} else {
-				opsRef.Store(ops)
-				srv.MountChanges(ops)
-			}
 		}
 		ncfg := notices.Config{DB: db, Staging: svc.List, Log: log,
 			StagingReady: func() bool { st := svc.Status(); return !st.Rescanning && st.LastRescan != nil }} // PF21

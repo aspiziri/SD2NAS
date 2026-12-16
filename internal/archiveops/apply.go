@@ -59,16 +59,44 @@ func (e *Engine) Apply(ctx context.Context, id int64) (Result, error) {
 	res := Result{Skipped: []Skip{}}
 	for _, st := range cs.Steps {
 		if err := e.applyStep(ctx, id, cs.FindingID, st, &res); err != nil {
-			return res, err
+			return res, e.failed(ctx, id, err)
 		}
 	}
-	return e.finishApply(ctx, id, res)
+	out, err := e.finishApply(ctx, id, res)
+	if err != nil {
+		return out, e.failed(ctx, id, err)
+	}
+	return out, nil
 }
 
-// begin marks the engine applying, refuses while an index pass runs (it
-// works from the paths it read at its start; the indexer waits while we
-// apply, so one of the two always sees the other), and takes the folder
-// locks of every step's paths.
+// failed settles changeset id after an apply or revert failed part way (a
+// catalog failure, not a stop), as the next start would, so it doesn't stay
+// applying or reverting while index passes run.
+func (e *Engine) failed(ctx context.Context, id int64, err error) error {
+	if errors.Is(err, errCrashed) {
+		return err
+	}
+	e.log.Error("archive change failed part way; settling it now", "changeset", id, "err", err)
+	cs, gerr := e.db.Changeset(ctx, id)
+	if gerr != nil {
+		e.markStuck(id)
+		return errors.Join(err, gerr)
+	}
+	if cs.State != catalog.ChangeApplying && cs.State != catalog.ChangeReverting {
+		return err
+	}
+	if serr := e.settleChangeset(ctx, cs); serr != nil {
+		e.markStuck(id)
+		return errors.Join(err, serr)
+	}
+	return err
+}
+
+// begin marks the engine applying, refuses while an index pass or a check
+// runs (each works from the paths it read at its start, and a check would
+// store its findings with the old paths over the engine's rewrite; both
+// wait before reading while we apply, so one side always sees the other),
+// and takes the folder locks of every step's paths.
 func (e *Engine) begin(cs catalog.Changeset) (release func(), err error) {
 	e.applying.Store(true)
 	ok := false
@@ -79,6 +107,9 @@ func (e *Engine) begin(cs catalog.Changeset) (release func(), err error) {
 	}()
 	if e.scanning != nil && e.scanning() {
 		return nil, busy("The archive scan is running. Try again when it finishes.")
+	}
+	if e.checking != nil && e.checking() {
+		return nil, busy("A check is running. Try again when it finishes.")
 	}
 	var names []string
 	for _, st := range cs.Steps {
@@ -271,9 +302,13 @@ func (e *Engine) Revert(ctx context.Context, id int64) (Result, error) {
 	}
 	res := Result{Skipped: []Skip{}}
 	if err := e.revertSteps(ctx, cs, &res); err != nil {
-		return res, err
+		return res, e.failed(ctx, id, err)
 	}
-	return e.finishRevert(ctx, id, res)
+	out, err := e.finishRevert(ctx, id, res)
+	if err != nil {
+		return out, e.failed(ctx, id, err)
+	}
+	return out, nil
 }
 
 // revertSteps undoes cs's done steps, newest first.
@@ -377,60 +412,9 @@ func (e *Engine) recover(ctx context.Context) error {
 		return err
 	}
 	for _, cs := range open {
-		stuck := false
-		for _, st := range cs.Steps {
-			switch st.State {
-			case catalog.StepPending:
-				stuck = !e.settle(ctx, cs.ID, cs.FindingID, st, true) || stuck
-			case catalog.StepUndoing:
-				stuck = !e.settle(ctx, cs.ID, cs.FindingID, st, false) || stuck
-			}
-		}
-		if stuck {
-			e.log.Error("archive change: a stop left a step that can't be settled; the change stays as it is until it is sorted out by hand",
-				"changeset", cs.ID, "state", cs.State)
-			continue
-		}
-		if cs, err = e.db.Changeset(ctx, cs.ID); err != nil {
+		if err := e.settleChangeset(ctx, cs); err != nil {
 			return err
 		}
-		res := Result{Skipped: []Skip{}}
-		if cs.State == catalog.ChangeReverting {
-			if err := e.revertSteps(ctx, cs, &res); err != nil {
-				return err
-			}
-			if _, err := e.finishRevert(ctx, cs.ID, res); err != nil {
-				return err
-			}
-			e.log.Warn("archive change: finished a revert a stop interrupted", "changeset", cs.ID)
-			continue
-		}
-		if !slices.ContainsFunc(cs.Steps, func(s catalog.ChangeStep) bool { return s.State == catalog.StepPlanned }) {
-			if _, err := e.finishApply(ctx, cs.ID, res); err != nil {
-				return err
-			}
-			e.log.Warn("archive change: finished a change a stop interrupted after its last step", "changeset", cs.ID)
-			continue
-		}
-		// Steps never ran: undo the ones that did.
-		if err := e.revertSteps(ctx, cs, &res); err != nil {
-			return err
-		}
-		if cs, err = e.db.Changeset(ctx, cs.ID); err != nil {
-			return err
-		}
-		switch {
-		case slices.ContainsFunc(cs.Steps, func(s catalog.ChangeStep) bool { return s.State == catalog.StepDone }):
-			_, err = e.finishApply(ctx, cs.ID, res) // a step that can't go back: keep what is done, with its undo log
-		case res.Done > 0:
-			err = e.db.FinishChangeset(ctx, cs.ID, catalog.ChangeApplying, catalog.ChangeReverted, e.now())
-		default:
-			err = e.db.FinishChangeset(ctx, cs.ID, catalog.ChangeApplying, catalog.ChangeSkipped, e.now())
-		}
-		if err != nil {
-			return err
-		}
-		e.log.Warn("archive change: a stop interrupted a change; what it had done was undone", "changeset", cs.ID, "undone", res.Done)
 	}
 	// Every applied change has its undo log (safety rule 7), even one a
 	// stop interrupted between applying and writing it.
@@ -443,6 +427,69 @@ func (e *Engine) recover(ctx context.Context) error {
 			e.log.Warn("archive change: wrote the undo log a stop left unwritten", "changeset", cs.ID, "log", cs.Log)
 		}
 	}
+	return nil
+}
+
+// settleChangeset finishes an applying or reverting changeset that was
+// interrupted (a stop, or a failure part way): see recover. One with a step
+// that can't be settled is left as it is and listed by Stuck.
+func (e *Engine) settleChangeset(ctx context.Context, cs catalog.Changeset) error {
+	stuck := false
+	for _, st := range cs.Steps {
+		switch st.State {
+		case catalog.StepPending:
+			stuck = !e.settle(ctx, cs.ID, cs.FindingID, st, true) || stuck
+		case catalog.StepUndoing:
+			stuck = !e.settle(ctx, cs.ID, cs.FindingID, st, false) || stuck
+		}
+	}
+	if stuck {
+		e.log.Error("archive change: a stop left a step that can't be settled; the change stays as it is until it is sorted out by hand",
+			"changeset", cs.ID, "state", cs.State)
+		e.markStuck(cs.ID)
+		return nil
+	}
+	cs, err := e.db.Changeset(ctx, cs.ID)
+	if err != nil {
+		return err
+	}
+	res := Result{Skipped: []Skip{}}
+	if cs.State == catalog.ChangeReverting {
+		if err := e.revertSteps(ctx, cs, &res); err != nil {
+			return err
+		}
+		if _, err := e.finishRevert(ctx, cs.ID, res); err != nil {
+			return err
+		}
+		e.log.Warn("archive change: finished a revert a stop interrupted", "changeset", cs.ID)
+		return nil
+	}
+	if !slices.ContainsFunc(cs.Steps, func(s catalog.ChangeStep) bool { return s.State == catalog.StepPlanned }) {
+		if _, err := e.finishApply(ctx, cs.ID, res); err != nil {
+			return err
+		}
+		e.log.Warn("archive change: finished a change a stop interrupted after its last step", "changeset", cs.ID)
+		return nil
+	}
+	// Steps never ran: undo the ones that did.
+	if err := e.revertSteps(ctx, cs, &res); err != nil {
+		return err
+	}
+	if cs, err = e.db.Changeset(ctx, cs.ID); err != nil {
+		return err
+	}
+	switch {
+	case slices.ContainsFunc(cs.Steps, func(s catalog.ChangeStep) bool { return s.State == catalog.StepDone }):
+		_, err = e.finishApply(ctx, cs.ID, res) // a step that can't go back: keep what is done, with its undo log
+	case res.Done > 0:
+		err = e.db.FinishChangeset(ctx, cs.ID, catalog.ChangeApplying, catalog.ChangeReverted, e.now())
+	default:
+		err = e.db.FinishChangeset(ctx, cs.ID, catalog.ChangeApplying, catalog.ChangeSkipped, e.now())
+	}
+	if err != nil {
+		return err
+	}
+	e.log.Warn("archive change: a stop interrupted a change; what it had done was undone", "changeset", cs.ID, "undone", res.Done)
 	return nil
 }
 

@@ -35,8 +35,10 @@ type env struct {
 	now      time.Time
 	held     atomic.Value // string: a path prefix reported as held
 	scanning atomic.Bool
+	checking atomic.Bool
 	changed  atomic.Int32
 	ops      *archiveops.Engine
+	rewrite  catalog.FindingRewrite // nil: checks.RewriteFinding
 }
 
 func newEnv(t *testing.T) *env {
@@ -87,13 +89,18 @@ var testRename = archiveops.Action{ID: "test_rename_files", CheckID: "test", Tit
 // restart builds, recovering what a stop left.
 func (e *env) engine() *archiveops.Engine {
 	e.t.Helper()
+	rewrite := e.rewrite
+	if rewrite == nil {
+		rewrite = checks.RewriteFinding
+	}
 	ops, err := archiveops.New(archiveops.Config{DB: e.db, PhotosRoot: e.photos, Log: slog.New(slog.DiscardHandler),
 		Held: func(rel string) bool {
 			h := e.held.Load().(string)
 			return h != "" && strings.HasPrefix(rel, h)
 		},
 		Scanning: e.scanning.Load,
-		Rewrite:  checks.RewriteFinding,
+		Checking: e.checking.Load,
+		Rewrite:  rewrite,
 		Changed:  func() { e.changed.Add(1) },
 		Now:      func() time.Time { return e.now }}, append(checks.Actions(), testRename)...)
 	if err != nil {
@@ -577,6 +584,11 @@ func TestBusy(t *testing.T) {
 		t.Errorf("while a scan runs: %v, want ErrBusy", err)
 	}
 	e.scanning.Store(false)
+	e.checking.Store(true)
+	if _, err := e.ops.Apply(ctx, cs.ID); !errors.Is(err, archiveops.ErrBusy) {
+		t.Errorf("while a check runs: %v, want ErrBusy", err)
+	}
+	e.checking.Store(false)
 	e.held.Store(renamed)
 	if _, err := e.ops.Apply(ctx, cs.ID); !errors.Is(err, archiveops.ErrBusy) {
 		t.Errorf("while a promote writes into the target: %v, want ErrBusy", err)
@@ -922,4 +934,49 @@ func TestUndoLogNeverOverwrites(t *testing.T) {
 	if _, err := os.Lstat(e.abs(catalog.ChangesRoot + day + "-1-revert.tsv")); err != nil {
 		t.Errorf("revert log: %v", err)
 	}
+}
+
+// A failure part way (the catalog can't record a move, and the move back is
+// blocked) is settled at once, as a restart would; a change that can't be
+// settled is listed by Stuck, here and at the next start, and is left as it is.
+func TestFailurePartWayIsSettledOrStuck(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	l := e.lake()
+	cs, err := e.ops.Preview(ctx, checks.ActionRenameFolder, l.folderID, renameInput("2015-06-18", "Lake Chelan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The catalog write fails, and something takes the old name meanwhile,
+	// so the folder can't go back.
+	e.rewrite = func(f catalog.Finding, from, to string, dir bool) (catalog.Finding, bool, error) {
+		if err := os.MkdirAll(e.abs(lake), 0o755); err != nil {
+			t.Error(err)
+		}
+		return f, false, errors.New("disk full")
+	}
+	ops := e.engine()
+	if _, err := ops.Apply(ctx, cs.ID); err == nil {
+		t.Fatal("apply: no error")
+	}
+	if got := ops.Stuck(); !slices.Equal(got, []int64{cs.ID}) {
+		t.Fatalf("stuck = %v; want [%d]", got, cs.ID)
+	}
+	got, _ := ops.Changeset(ctx, cs.ID)
+	if got.State != catalog.ChangeApplying || got.Steps[0].State != catalog.StepPending {
+		t.Fatalf("a stuck change: %s, step %s; want it left as it is", got.State, got.Steps[0].State)
+	}
+	if again := e.engine().Stuck(); !slices.Equal(again, []int64{cs.ID}) {
+		t.Errorf("at the next start: stuck = %v", again)
+	}
+	// Sorted out by hand (the stray folder goes), the next start finishes it.
+	must(t, os.Remove(e.abs(lake)))
+	e.rewrite = nil
+	if again := e.engine().Stuck(); len(again) != 0 {
+		t.Fatalf("after sorting it out: stuck = %v", again)
+	}
+	if got, _ := ops.Changeset(ctx, cs.ID); got.State != catalog.ChangeApplied {
+		t.Errorf("after the start: %s, want applied", got.State)
+	}
+	e.at(renamed, lake)
 }

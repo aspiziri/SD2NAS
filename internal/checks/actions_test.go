@@ -1,11 +1,13 @@
 package checks
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/media/mediatest"
@@ -135,5 +137,49 @@ func TestFolderDatesCamerasAndFixed(t *testing.T) {
 	open := e.findings(CheckFolderDates, catalog.FindingOpen)
 	if len(open) != 1 || open[0].ID == ff[0].ID || open[0].Key != ff[0].Key {
 		t.Fatalf("open findings: %+v; want a new finding for the same folder", open)
+	}
+}
+
+// A run waits before it reads the catalog while a change to the archive is
+// being applied (Busy), so it never stores findings with the paths the
+// change is moving.
+func TestRunWaitsBeforeReadingWhileBusy(t *testing.T) {
+	e := newEnv(t)
+	b, err := mediatest.JPEG(mediatest.ExifSpec{Make: "Apple", Model: "iPhone 6", DateTimeOriginal: "2015:06:18 10:00:00"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		e.archive(fmt.Sprintf("Archive/2015-06-21 - Lake/IMG_%04d.jpg", i), append(slices.Clone(b), fmt.Sprint(i)...), 0)
+	}
+	e.busy.Store(true)
+	if ok, err := e.s.Run(CheckFolderDates); err != nil || !ok {
+		t.Fatalf("run: %v, %v", ok, err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		st := e.s.Status()
+		if st.Running != nil && st.Running.PausedBy == "busy" {
+			if st.Running.Phase != PhaseIndex || st.Running.Done != 0 {
+				t.Fatalf("waiting in %s with %d done; want it to wait before reading anything", st.Running.Phase, st.Running.Done)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the run never waited: %+v", st.Running)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if metas, err := e.db.AssetMetas(t.Context()); err != nil || len(metas) != 0 {
+		t.Fatalf("headers read while waiting: %d, %v", len(metas), err)
+	}
+	e.busy.Store(false)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := e.s.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if sum, _ := e.s.Summary(CheckFolderDates); sum.Open != 1 {
+		t.Errorf("after the wait: %+v", sum)
 	}
 }

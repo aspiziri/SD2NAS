@@ -106,6 +106,9 @@ type Config struct {
 	// waits for it, since the pass works from the paths it read at its
 	// start. nil: never.
 	Scanning func() bool
+	// Checking reports whether an archive check is running (or queued to
+	// run next): a change waits for it too, for the same reason. nil: never.
+	Checking func() bool
 	// Rewrite moves the paths a stored finding names (internal/checks owns
 	// their JSON). nil: findings are left as they are.
 	Rewrite catalog.FindingRewrite
@@ -122,6 +125,7 @@ type Engine struct {
 	lock     func([]string) (func(), error)
 	held     func(string) bool
 	scanning func() bool
+	checking func() bool
 	rewrite  catalog.FindingRewrite
 	changed  func()
 	now      func() time.Time
@@ -131,6 +135,9 @@ type Engine struct {
 
 	mu       sync.Mutex  // one apply or revert at a time
 	applying atomic.Bool // an apply or revert holds mu: the indexer and the checks wait
+
+	stuckMu sync.Mutex
+	stuck   []int64 // changesets interrupted with a step that couldn't be settled
 
 	// crash, when set (tests), is asked at each journal point; true stops
 	// the apply or revert right there, as a stop of SD2NAS would.
@@ -161,7 +168,7 @@ func New(cfg Config, actions ...Action) (*Engine, error) {
 	if cfg.PhotosRoot == "" {
 		return nil, errors.New("archiveops: no photos root")
 	}
-	e := &Engine{db: cfg.DB, photos: cfg.PhotosRoot, lock: cfg.Lock, held: cfg.Held, scanning: cfg.Scanning,
+	e := &Engine{db: cfg.DB, photos: cfg.PhotosRoot, lock: cfg.Lock, held: cfg.Held, scanning: cfg.Scanning, checking: cfg.Checking,
 		rewrite: cfg.Rewrite, changed: cfg.Changed, now: cfg.Now, log: cfg.Log, actions: map[string]Action{}}
 	if e.now == nil {
 		e.now = time.Now
@@ -186,6 +193,23 @@ func New(cfg Config, actions ...Action) (*Engine, error) {
 		return nil, err
 	}
 	return e, nil
+}
+
+// Stuck lists the changesets an interruption left with a step that is in
+// neither place on disk, or that the catalog couldn't record: they stay
+// applying or reverting, as they are, until sorted out by hand (see the log).
+func (e *Engine) Stuck() []int64 {
+	e.stuckMu.Lock()
+	defer e.stuckMu.Unlock()
+	return slices.Clone(e.stuck)
+}
+
+func (e *Engine) markStuck(id int64) {
+	e.stuckMu.Lock()
+	defer e.stuckMu.Unlock()
+	if !slices.Contains(e.stuck, id) {
+		e.stuck = append(e.stuck, id)
+	}
 }
 
 // Applying reports whether an apply or revert is running: the indexer and

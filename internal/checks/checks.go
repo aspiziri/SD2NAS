@@ -722,6 +722,13 @@ func (r *run) intOpt(key string) int   { n, _ := r.opts[key].(int); return n }
 // start checks that Archive/ is there, runs the header pass when the check
 // needs it, then the check.
 func (r *run) start() ([]Finding, error) {
+	// Wait before reading the catalog: a change to the archive being
+	// applied (Busy) moves paths, and this run would store its findings
+	// with the old ones. The engine won't start one while a run is going
+	// (MYPR-586).
+	if err := r.wait(); err != nil {
+		return nil, err
+	}
 	if _, err := os.Stat(filepath.Join(r.s.photos, ArchiveDir)); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, errors.New("Archive/ isn't there. Is the photos share mounted?")
