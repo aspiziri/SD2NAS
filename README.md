@@ -74,7 +74,7 @@ Then give the container the same value: Docker → SD2NAS → Edit. A new instal
 
 ## Settings
 
-Open the web UI's Settings page to change the day cutoff, verification, free-space reserve, staging warning, archive scan time, backup folder and skip list, and the time of the daily stale-staging notice. It replaces the terminal `curl`, which still works as a fallback (the `Authorization` header is needed only if you set a password):
+Open the web UI's Settings page to change the day cutoff, verification, free-space reserve, staging warning, archive scan time, backup folder and skip list, the time of the daily stale-staging notice, and whether SD2NAS may change the archive ("Let SD2NAS change the archive", off by default: it lets the Folder/date mismatch check rename folders, one at a time, each revertible from the check's Fixed tab and logged in `Management/SD2NAS/Changes/`). It replaces the terminal `curl`, which still works as a fallback (the `Authorization` header is needed only if you set a password):
 
 ```
 . /boot/config/plugins/unassigned.devices/sd2nas.cfg

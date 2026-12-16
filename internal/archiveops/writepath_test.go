@@ -64,7 +64,9 @@ func TestOneWritePathIntoArchive(t *testing.T) {
 			return err
 		}
 		if d.IsDir() {
-			if n := d.Name(); n == "node_modules" || n == "web" || n == "testdata" || strings.HasPrefix(n, ".") && p != root {
+			// tmp/ is local dev data (.gitignore), never built into SD2NAS.
+			if n := d.Name(); n == "node_modules" || n == "web" || n == "testdata" || n == "tmp" && filepath.Dir(p) == root ||
+				strings.HasPrefix(n, ".") && p != root {
 				return filepath.SkipDir
 			}
 			return nil
