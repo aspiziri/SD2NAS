@@ -485,7 +485,7 @@ func TestRecheckRefusesAPartnerThatAppeared(t *testing.T) {
 	}{
 		{"catalogued, Rename files", ActionRenameFiles, "now goes with DSC00004.ARW, which the preview didn't rename", true},
 		{"catalogued, Rename anyway", ActionRenameAnyway, "now goes with DSC00004.ARW, which the preview didn't rename", true},
-		{"on disk only, Rename anyway", ActionRenameAnyway, "DSC00004.ARW has the same name and isn't in the archive index yet", false},
+		{"on disk only, Rename anyway", ActionRenameAnyway, "DSC00004.ARW has the same name and isn't in the archive index", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -523,10 +523,15 @@ func TestUnindexedPartnerIsNeverRenamed(t *testing.T) {
 	ctx := t.Context()
 	e.oldNamesArchive()
 	e.write(hike+"/DSC00004.ARW", []byte("a RAW the index hasn't seen"))
+	// Review (second pass), Could fix 2: a format SD2NAS doesn't import is a partner too, not a sidecar.
+	e.write(hike+"/DSC00006.RW2", []byte("a Panasonic RAW"))
+	// A listed sidecar (.xmp) is still the owner's decision.
+	e.oldFiles(file{rel: hike + "/DSC00007.JPG", camera: "SONY ILCE-7M4", at: "2023-05-01 13:00:00"})
+	e.write(hike+"/DSC00007.xmp", []byte("<x:xmpmeta/>"))
 	e.run(CheckOldNames)
 	h := names(findingOf(t, e.findings(CheckOldNames, catalog.FindingOpen), hike))
-	if h.Camera != 4 || h.Unindexed != 1 || h.Decide != 2 || h.NoDate != 1 {
-		t.Fatalf("hike: %+v; want DSC00004.JPG held back, not a decision", h)
+	if h.Camera != 3 || h.Unindexed != 2 || h.Decide != 3 || h.NoDate != 1 {
+		t.Fatalf("hike: %+v; want DSC00004.JPG and DSC00006.JPG held back, DSC00007.JPG a decision", h)
 	}
 	ops := e.engine()
 	f := findingOf(t, e.findings(CheckOldNames, catalog.FindingOpen), hike)
@@ -535,15 +540,19 @@ func TestUnindexedPartnerIsNeverRenamed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := stepNames(cs); got["DSC00004.JPG"] != "" {
-			t.Errorf("%s renames DSC00004.JPG without its RAW: %v", action, got)
+		if got := stepNames(cs); got["DSC00004.JPG"] != "" || got["DSC00006.JPG"] != "" {
+			t.Errorf("%s renames a JPG without its RAW: %v", action, got)
 		}
-		if action == ActionRenameAnyway && stepNames(cs)["IMG_0002.JPG"] == "" {
-			t.Errorf("Rename anyway left out the file with a real sidecar: %v", stepNames(cs))
+		if action == ActionRenameAnyway && (stepNames(cs)["IMG_0002.JPG"] == "" || stepNames(cs)["DSC00007.JPG"] == "") {
+			t.Errorf("Rename anyway left out a file with a real sidecar: %v", stepNames(cs))
 		}
 	}
 	rep, err := e.s.NamesReport(ctx)
-	if err != nil || !strings.Contains(strings.Join(strings.Fields(rep), " "), "a file with the same name isn't indexed 1") {
-		t.Errorf("report: %v\n%s", err, rep)
+	flat := strings.Join(strings.Fields(rep), " ")
+	for _, want := range []string{"a file with the same name isn't indexed 2", "a sidecar file with the same name (.aae) 1",
+		"a sidecar file with the same name (.xmp) 1", ".arw 1", ".rw2 1"} {
+		if err != nil || !strings.Contains(flat, want) {
+			t.Errorf("report lacks %q: %v\n%s", want, err, rep)
+		}
 	}
 }

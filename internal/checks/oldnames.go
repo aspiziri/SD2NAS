@@ -299,7 +299,7 @@ func whyText(g nameGroup) string {
 	case skipNoDate:
 		return "it has no capture time"
 	case skipUnindexed:
-		return fmt.Sprintf("%s has the same name and isn't in the archive index yet (run the archive scan)", g.detail)
+		return fmt.Sprintf("%s has the same name and isn't in the archive index (run the archive scan; a kind SD2NAS doesn't import stays this way, so rename the pair by hand)", g.detail)
 	}
 	return "it needs your decision"
 }
@@ -412,7 +412,8 @@ func namesReport(sum Summary, ff []Finding) string {
 		fmt.Fprintln(&b, "The check hasn't run yet.")
 	}
 	var tot NameCounts
-	reasons := map[string]int{}
+	reasons := map[string]int{} // by reason, a sidecar's with its extension
+	held := map[string]int{}    // held back, by the other file's extension
 	pats := map[string]*NameMatch{}
 	type shapeKey struct {
 		shape string
@@ -432,7 +433,14 @@ func namesReport(sum Summary, ff []Finding) string {
 		tot.NoDate += n.NoDate
 		tot.Unindexed += n.Unindexed
 		for _, r := range n.Reasons {
-			reasons[r.Reason] += r.Files
+			k := r.Reason
+			if r.Reason == whySidecar && r.Detail != "" {
+				k += "\x00" + r.Detail
+			}
+			reasons[k] += r.Files
+		}
+		for _, h := range n.Held {
+			held[h.Detail] += h.Files
 		}
 		for _, m := range n.Patterns {
 			p, ok := pats[m.Pattern]
@@ -473,9 +481,30 @@ func namesReport(sum Summary, ff []Finding) string {
 		}
 	})
 	for _, r := range rs {
-		fmt.Fprintf(w, "  %s\t%d\n", cmp.Or(reasonTitles[r], r), reasons[r])
+		why, detail, _ := strings.Cut(r, "\x00")
+		title := cmp.Or(reasonTitles[why], why)
+		if detail != "" {
+			title += " (" + detail + ")"
+		}
+		fmt.Fprintf(w, "  %s\t%d\n", title, reasons[r])
 	}
 	if len(rs) == 0 {
+		fmt.Fprintln(w, "  none")
+	}
+	w.Flush()
+
+	fmt.Fprintln(&b, "\nNot renamed yet, by the extension of the same-name file the index doesn't list (files)")
+	hs := slices.Sorted(func(yield func(string) bool) {
+		for h := range held {
+			if !yield(h) {
+				return
+			}
+		}
+	})
+	for _, h := range hs {
+		fmt.Fprintf(w, "  %s\t%d\n", cmp.Or(h, "(no extension)"), held[h])
+	}
+	if len(hs) == 0 {
 		fmt.Fprintln(w, "  none")
 	}
 	w.Flush()

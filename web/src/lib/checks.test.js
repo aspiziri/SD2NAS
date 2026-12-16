@@ -217,7 +217,8 @@ test('old file names: tiers, reasons, groups and capped steps', async () => {
   assert.equal(namesSkipLine(f), '1 has no capture time, so it keeps its name');
   assert.equal(anywayNotes(f), 'Renaming files in a Capture One session can cost their edits there. A sidecar with the same name keeps its old name, so it no longer goes with its file.');
   assert.equal(anywayNotes({ names: {} }), '');
-  assert.match(namesUnindexedLine({ names: { unindexed: 2 } }), /^2 wait for the archive scan/);
+  assert.match(namesUnindexedLine({ names: { unindexed: 2, held: [{ detail: '.rw2', files: 1 }, { detail: '.arw', files: 1 }] } }),
+    /^2 keep their name for now: a file with the same name \(\.rw2, \.arw\) isn't in the archive index/);
   assert.equal(namesUnindexedLine({ names: {} }), '');
   assert.equal(namesSkipLine({ names: { no_date: 2 } }), '2 have no capture time, so they keep their name');
   const steps = [{ seq: 1, group: 1 }, { seq: 2, group: 1 }, { seq: 3, group: 2 }, { seq: 4 }];

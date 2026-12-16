@@ -558,10 +558,12 @@ export function anywayNotes(f) {
   return [...new Set((f.names?.reasons ?? []).map((r) => ANYWAY_NOTES[r.reason]).filter(Boolean))].join(' ');
 }
 
-// namesUnindexedLine words the files held back because a file with the same name isn't indexed yet.
+// namesUnindexedLine words the files held back because a file with the same name isn't indexed.
 export function namesUnindexedLine(f) {
   const k = f.names?.unindexed ?? 0;
-  return k ? `${formatCount(k)} ${k === 1 ? 'waits' : 'wait'} for the archive scan: a photo or video with the same name isn't in the index yet, and pairs are renamed together` : '';
+  if (!k) return '';
+  const exts = (f.names?.held ?? []).map((h) => h.detail || 'no extension').join(', ');
+  return `${formatCount(k)} ${k === 1 ? 'keeps its' : 'keep their'} name for now: a file with the same name${exts ? ` (${exts})` : ''} isn't in the archive index, and pairs are renamed together. Run the archive scan; a kind SD2NAS doesn't import stays this way.`;
 }
 
 // namesSkipLine words the files never renamed: "2 have no capture time".

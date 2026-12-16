@@ -41,8 +41,17 @@ const (
 	whySidecar    = "sidecar"     // a sidecar with the same name would keep the old one
 	whyOddDate    = "odd_date"    // its capture date looks wrong (a reset clock, the future)
 	skipNoDate    = "no_date"     // no capture time in the file (or it's broken): never renamed
-	skipUnindexed = "unindexed"   // a photo or video with the same name the index doesn't list (yet): never renamed
+	skipUnindexed = "unindexed"   // a file with the same name that isn't a known sidecar and isn't indexed: never renamed
 )
+
+// sidecarExts are the files that may share a photo's name without being
+// half of a pair: a group with one needs the owner's decision. Any other
+// file with the same name that the index doesn't list (a RAW copied in
+// since the scan, a format SD2NAS doesn't import such as .RW2) is taken
+// for the other half, and the group is never renamed.
+var sidecarExts = map[string]bool{
+	".xmp": true, ".aae": true, ".thm": true, ".lrv": true, ".srt": true, ".dop": true, ".pp3": true, ".json": true, ".cos": true,
+}
 
 // namePattern is an old name the check knows, matched on the name without
 // its extension. iPhone patterns make tier 1 (with an Apple camera); the
@@ -228,9 +237,10 @@ func tierOf(fn folderNames, g *nameGroup) (tier, why, detail string) {
 	for _, f := range g.files {
 		members[strings.ToLower(path.Base(f.rel))] = true
 	}
-	// Another file with the same name: a photo or video the index doesn't
-	// list (copied in since the last scan, or not archived) is the pair's
-	// other half, so nothing goes; anything else is a sidecar.
+	// Another file with the same name: a known sidecar (sidecarExts), or
+	// else the pair's other half, which the index doesn't list (copied in
+	// since the last scan, not archived, or a format SD2NAS doesn't
+	// import), so nothing goes.
 	prefix := strings.ToLower(g.stem) + "."
 	sidecar := ""
 	for _, n := range fn.entries[g.dir] {
@@ -238,11 +248,11 @@ func tierOf(fn folderNames, g *nameGroup) (tier, why, detail string) {
 		if !strings.HasPrefix(l, prefix) || members[l] {
 			continue
 		}
-		if _, isMedia := media.DefaultRules().KindOf(n); isMedia {
+		if !sidecarExts[strings.ToLower(path.Ext(n))] {
 			return "", skipUnindexed, path.Base(n)
 		}
 		if sidecar == "" {
-			sidecar = path.Ext(n)
+			sidecar = strings.ToLower(path.Ext(n))
 		}
 	}
 	lead := g.files[0]
@@ -362,7 +372,8 @@ type NameCounts struct {
 	Camera    int          `json:"camera"`
 	Decide    int          `json:"decide"`
 	NoDate    int          `json:"no_date"`
-	Unindexed int          `json:"unindexed,omitempty"` // held back: a photo or video with the same name isn't indexed yet
+	Unindexed int          `json:"unindexed,omitempty"` // held back: a file with the same name isn't indexed
+	Held      []NameReason `json:"held,omitempty"`      // the held-back files by the other file's extension (Detail)
 	Reasons   []NameReason `json:"reasons,omitempty"`   // the decide files by reason
 	Patterns  []NameMatch  `json:"patterns,omitempty"`  // files by the old-name pattern they matched
 	Shapes    []NameShape  `json:"shapes,omitempty"`    // names no pattern knows, by shape
@@ -403,6 +414,7 @@ const maxShapes = 12
 func countNames(fn folderNames, groups []nameGroup) NameCounts {
 	c := NameCounts{Traces: fn.traces.found}
 	reasons := map[[2]string]int{}
+	held := map[string]int{}
 	pats := map[string]*NameMatch{}
 	shapes := map[[2]string]*NameShape{}
 	for _, g := range groups {
@@ -414,14 +426,15 @@ func countNames(fn folderNames, groups []nameGroup) NameCounts {
 			c.Camera += k
 		case tierDecide:
 			c.Decide += k
-			detail := g.detail
-			if g.why == whySidecar || g.why == whyCaptureOne && strings.HasPrefix(detail, "Capture One keeps") {
+			detail := g.detail // a sidecar's extension stays: the report lists them
+			if g.why == whyCaptureOne && strings.HasPrefix(detail, "Capture One keeps") {
 				detail = "" // per file: summed up by reason
 			}
 			reasons[[2]string{g.why, detail}] += k
 		default:
 			if g.why == skipUnindexed {
 				c.Unindexed += k
+				held[strings.ToLower(path.Ext(g.detail))] += k
 			} else {
 				c.NoDate += k
 			}
@@ -457,6 +470,10 @@ func countNames(fn folderNames, groups []nameGroup) NameCounts {
 		c.Reasons = append(c.Reasons, NameReason{Reason: k[0], Detail: k[1], Files: n})
 	}
 	slices.SortFunc(c.Reasons, func(a, b NameReason) int { return cmp.Or(b.Files-a.Files, strings.Compare(a.Reason, b.Reason)) })
+	for ext, n := range held {
+		c.Held = append(c.Held, NameReason{Reason: skipUnindexed, Detail: ext, Files: n})
+	}
+	slices.SortFunc(c.Held, func(a, b NameReason) int { return cmp.Or(b.Files-a.Files, strings.Compare(a.Detail, b.Detail)) })
 	for _, p := range namePatterns {
 		if m, ok := pats[p.id]; ok {
 			c.Patterns = append(c.Patterns, *m)
