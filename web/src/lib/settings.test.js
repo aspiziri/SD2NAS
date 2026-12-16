@@ -40,8 +40,8 @@ test('checkField: numbers and paths', () => {
   assert.equal(checkField('unknown_key', 'anything'), '');
 });
 
-test('FIELDS lists the eight catalog keys', () => {
-  assert.equal(Object.keys(FIELDS).length, 8);
+test('FIELDS lists the nine catalog keys', () => {
+  assert.equal(Object.keys(FIELDS).length, 9);
 });
 
 test('checkField agrees with the shared rules table', () => {

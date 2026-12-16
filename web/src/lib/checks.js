@@ -59,7 +59,10 @@ export const CHECKS = {
     blurb: 'Folders whose name says one date while most of their photos say another.',
     unit: ['folder', 'folders'],
     headers: true,
-    lead: "Renaming is yours to do, in Capture One or on the share. SD2NAS doesn't rename archive folders. Copy the suggested name, or dismiss folders that are right as they are.",
+    // lead depends on the master switch (the findings' `changes`).
+    lead: ({ changes }) => (changes
+      ? 'Rename folder… shows the old and new paths before anything moves, and the Fixed tab can revert it. The cameras under each folder show whether its name is wrong or one camera\'s clock is. Dismiss folders that are right as they are.'
+      : 'Renaming from here is off. Turn on “Let SD2NAS change the archive” in Settings, or copy the suggested name and rename the folder yourself, then run the check again. Dismiss folders that are right as they are.'),
     options: [{ key: 'span_days', type: 'int', min: 1, max: 366, label: 'A dated folder covers', suffix: 'days after its date',
       help: 'A trip filed under its first day stays a match. A month folder (YYYY-MM) covers its month.' }],
     summary: (sum) => [plural(sum.open, 'folder', 'folders'), groupCounts(sum)].filter(Boolean).join(': '),
@@ -415,4 +418,82 @@ export function mismatchGroups(findings) {
   ];
   for (const sec of sections) sec.findings.sort((a, b) => (b.offset_days ?? 0) - (a.offset_days ?? 0) || a.folder.localeCompare(b.folder));
   return sections.filter((sec) => sec.findings.length);
+}
+
+// leadOf is a check's note above its findings; a lead may depend on whether changes are on.
+export const leadOf = (meta, changes) => (typeof meta?.lead === 'function' ? meta.lead({ changes: !!changes }) : (meta?.lead ?? ''));
+
+// handledCount is what the check's findings no longer list as open: quarantined, dismissed or fixed.
+export const handledCount = (sum) => (sum?.resolved ?? 0) + (sum?.dismissed ?? 0) + (sum?.fixed ?? 0);
+
+// cameraLines words a folder/date finding's cameras: ["GoPro HERO3: 63 files, 2010-01-21 – 2010-01-23", …].
+export function cameraLines(f) {
+  return (f.cameras ?? []).map((c) => {
+    const range = c.from === c.to ? c.from : `${c.from} – ${c.to}`;
+    return `${c.camera || 'Unknown camera'}: ${plural(c.files, 'file', 'files')}, ${range}`;
+  });
+}
+
+const FOLDER_DATE = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/;
+
+// validFolderDate mirrors checks.validFolderDate: a day (a real one), a month, or a month written YYYY-MM-00.
+export function validFolderDate(d) {
+  const m = FOLDER_DATE.exec(d);
+  if (!m || m[1] < '1900') return false;
+  if (m[3] === undefined || m[3] === '00') return m[2] >= '01' && m[2] <= '12';
+  const t = new Date(`${d}T00:00:00Z`);
+  return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === d;
+}
+
+// splitFolderName mirrors checks.SplitFolderName: what follows a dated folder's date, split into
+// the separator and the title ("2014-07-04 - BBQ" → " - ", "BBQ").
+export function splitFolderName(name, prefix) {
+  const rest = name.startsWith(prefix) ? name.slice(prefix.length) : name;
+  const title = rest.replace(/^[ \-_]+/, '');
+  return { sep: rest.slice(0, rest.length - title.length), title };
+}
+
+// renamedFolder mirrors checks.RenamedFolder: the name with a new date and title, keeping its separator.
+export function renamedFolder(name, prefix, date, title) {
+  if (!title) return date;
+  const { sep } = splitFolderName(name, prefix);
+  return date + (sep || ' - ') + title;
+}
+
+// renameStart is where the Rename folder dialog starts: the suggested date and the folder's own title.
+export function renameStart(f) {
+  const name = leaf(f.folder);
+  const date = /^\d{4}-\d{2}(?:-\d{2})?/.exec(f.suggest ?? '')?.[0] ?? f.folder_date ?? '';
+  return { date, title: splitFolderName(name, f.folder_date ?? '').title };
+}
+
+// renamedPath is the folder's path with a new name, without "Archive/".
+export function renamedPath(folder, name) {
+  const b = bare(folder);
+  const i = b.lastIndexOf('/');
+  return (i < 0 ? '' : b.slice(0, i + 1)) + name;
+}
+
+// changeToast sums up an apply or revert result: { text, kind }.
+export function changeToast(verb, res) {
+  const reasons = [...new Set((res.skipped ?? []).map((s) => s.reason))].join(' ');
+  if (res.done === 0) return { text: `Nothing was ${verb === 'Reverted' ? 'reverted' : 'changed'}: ${reasons}`, kind: 'bad' };
+  const text = verb === 'Reverted' ? `Reverted: ${res.changeset.title}.` : `${res.changeset.title}. You can revert it from the Fixed tab.`;
+  if (reasons) return { text: `${text} Not all of it: ${reasons}`, kind: 'warn' };
+  if (res.warning) return { text: `${text} ${res.warning}`, kind: 'warn' };
+  return { text, kind: 'ok' };
+}
+
+// fixedLine is a Fixed card's sub-line: "Applied 2026-12-16 10:00 · undo log Management/SD2NAS/Changes/….tsv".
+export function fixedLine(change) {
+  if (!change) return '';
+  const parts = [`Applied ${formatWhen(change.applied_at)}`];
+  if (change.log) parts.push(`undo log ${change.log}`);
+  return parts.join(' · ');
+}
+
+// revertLeft is why the last revert left steps of a change as they are, or ''.
+export function revertLeft(change) {
+  const steps = (change?.steps ?? []).filter((s) => s.state === 'done' && s.reason);
+  return [...new Set(steps.map((s) => s.reason))].join(' ');
 }

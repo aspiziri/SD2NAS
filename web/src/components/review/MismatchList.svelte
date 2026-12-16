@@ -2,14 +2,17 @@
   // Folder/date mismatch (screen 08): the folders in sections by how far
   // off they are (wrong year first, off by one day in UTC last), one row per
   // folder with sample thumbnails, how many photos fall outside its date,
-  // and a suggested name to copy. SD2NAS never renames archive folders.
+  // its dated files by camera (is the name wrong, or one camera's clock?)
+  // and a suggested name. With archive changes on, Rename folder… opens the
+  // check's dialog (onaction); otherwise the name can be copied.
   import Thumb from '../Thumb.svelte';
   import { toast } from '../../lib/toast.svelte.js';
   import { formatCount } from '../../lib/format.js';
-  import { leaf, bare, extOf, mismatchLine, mismatchGroups } from '../../lib/checks.js';
+  import { leaf, bare, extOf, mismatchLine, mismatchGroups, cameraLines } from '../../lib/checks.js';
 
-  let { findings, selected, ontoggle } = $props();
+  let { findings, selected, ontoggle, actions = [], onaction = null } = $props();
   const sections = $derived(mismatchGroups(findings));
+  const rename = $derived(onaction ? actions.find((a) => a.id === 'rename_folder') : null);
 
   async function copy(text) {
     try {
@@ -28,6 +31,7 @@
     <div class="rows">
       {#each sec.findings as f (f.id)}
         {@const on = selected.has(f.id)}
+        {@const cams = cameraLines(f)}
         <div class="lrow mm" class:sel={on}>
           <button class="lpick" onclick={() => ontoggle(f.id)} aria-pressed={on} aria-label="{on ? 'Unselect' : 'Select'} {leaf(f.folder)}">
             <span class="box" class:on>✓</span>
@@ -41,7 +45,19 @@
               </div>
               <div class="mbar" role="img" aria-label="{f.outside} of {f.total} outside the folder's date"><i style:width="{Math.round((100 * f.outside) / f.total)}%"></i></div>
               <span class="small">{mismatchLine(f)}</span>
-              <span class="sugg small"><span class="muted">Suggested name</span><span class="mono">{f.suggest}</span><button class="btn link" onclick={() => copy(f.suggest)}>Copy</button></span>
+              {#if cams.length}
+                <ul class="cams small" aria-label="Dated files by camera">
+                  {#each cams as line (line)}<li>{line}</li>{/each}
+                </ul>
+              {/if}
+              <span class="sugg small">
+                <span class="muted">Suggested name</span><span class="mono">{f.suggest}</span>
+                {#if rename}
+                  <button class="btn" onclick={() => onaction(rename.id, f)}>{rename.title}…</button>
+                {:else}
+                  <button class="btn link" onclick={() => copy(f.suggest)}>Copy</button>
+                {/if}
+              </span>
             </div>
           </div>
         </div>

@@ -1,6 +1,9 @@
 <script>
-  // One check's findings (screens 03, 05–08): Open/Possible/Dismissed chips,
-  // the selection bar, and the check's own layout (components/review/*).
+  // One check's findings (screens 03, 05–08): Open/Possible/Dismissed/Fixed
+  // chips, the selection bar, and the check's own layout
+  // (components/review/*). A check's actions (MYPR-586: the findings list
+  // them while archive changes are on) open their dialog from ACTION_DIALOGS;
+  // the Fixed tab and Revert are the same for every check.
   import { untrack } from 'svelte';
   import { api } from '../lib/api.js';
   import { live } from '../lib/live.svelte.js';
@@ -10,7 +13,7 @@
   import { prune } from '../lib/selection.js';
   import {
     CHECKS, checkTitle, checkState, progressPercent, runProblem, groupByFolder, defaultKeep, removals, removalBytes,
-    removalCount, actionToast, localDay,
+    removalCount, actionToast, localDay, leadOf, handledCount, changeToast, bare,
   } from '../lib/checks.js';
   import SelectionBar from '../components/SelectionBar.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -19,11 +22,16 @@
   import PairsList from '../components/review/PairsList.svelte';
   import DatesList from '../components/review/DatesList.svelte';
   import MismatchList from '../components/review/MismatchList.svelte';
+  import FixedList from '../components/review/FixedList.svelte';
+  import RenameFolderDialog from '../components/review/RenameFolderDialog.svelte';
+
+  // Each action's dialog, by action id: a new action adds its dialog here.
+  const ACTION_DIALOGS = { rename_folder: RenameFolderDialog };
 
   let { id } = $props();
   const meta = $derived(CHECKS[id]);
 
-  let chip = $state('open'); // open | possible | dismissed
+  let chip = $state('open'); // open | possible | dismissed | fixed
   let data = $state(null); // GET /api/checks/{id}/findings
   let shownChip = $state('open');
   let error = $state('');
@@ -36,12 +44,14 @@
   let confirm = $state(false); // the quarantine dialog
   let working = $state(false);
   let dialogError = $state('');
+  let action = $state(null); // { id, finding }: the open action dialog
+  let reverting = $state(null); // the fixed finding whose Revert is being confirmed
 
   async function load(c) {
     ctl?.abort();
     const mine = (ctl = new AbortController());
     try {
-      const state = c === 'dismissed' ? 'dismissed' : 'open';
+      const state = c === 'dismissed' || c === 'fixed' ? c : 'open';
       const res = await api(`/api/checks/${id}/findings?state=${state}`, { signal: mine.signal });
       if (mine.signal.aborted) return;
       const fresh = data === null || shownChip !== c;
@@ -90,7 +100,11 @@
   const items = $derived(removals(shown, selected, keep));
   const bytes = $derived(removalBytes(shown, items));
   const count = $derived(selected.size);
-  const canQuarantine = $derived(!!meta?.quarantine && shownChip !== 'dismissed');
+  const canQuarantine = $derived(!!meta?.quarantine && shownChip !== 'dismissed' && shownChip !== 'fixed');
+  const checkActions = $derived(data?.actions ?? []);
+  const changes = $derived(!!data?.changes);
+  const showFixed = $derived((sum?.fixed ?? 0) > 0 || checkActions.length > 0 || chip === 'fixed');
+  const ActionDialog = $derived(action ? ACTION_DIALOGS[action.id] : null);
   const problem = $derived(sum ? runProblem(sum) : '');
 
   function toggle(fid) {
@@ -161,6 +175,26 @@
     }
   }
 
+  function openAction(actionId, finding) {
+    if (ACTION_DIALOGS[actionId]) action = { id: actionId, finding };
+  }
+
+  async function revert() {
+    working = true;
+    dialogError = '';
+    try {
+      const res = await api(`/api/changes/${reverting.change.id}/revert`, { method: 'POST' });
+      const t = changeToast('Reverted', res);
+      toast(t.text, t.kind, t.kind === 'ok' ? 4000 : 9000);
+      reverting = null;
+    } catch (err) {
+      dialogError = describeError(err);
+    } finally {
+      working = false;
+      load(shownChip);
+    }
+  }
+
   const moving = $derived(removalCount(items));
   const noun = $derived(meta?.nounFor ? meta.nounFor(items) : (meta?.noun ?? ['file', 'files']));
   const nounN = (n) => plural(n, ...noun);
@@ -184,7 +218,7 @@
     {/if}
   </p>
 
-  {#if meta.lead}<div class="note {meta.leadClass ?? ''}">{meta.lead}</div>{/if}
+  {#if leadOf(meta, changes)}<div class="note {meta.leadClass ?? ''}">{leadOf(meta, changes)}</div>{/if}
   {#if meta.aside}<p class="muted small">{meta.aside}</p>{/if}
   {#if running}
     <div class="note">This check is running{progressPercent(running) !== null ? ` (${progressPercent(running)}%)` : ''}. The list below is from the last run and refreshes when it finishes.</div>
@@ -198,6 +232,9 @@
       <button class="chip" class:on={chip === 'possible'} onclick={() => (chip = 'possible')}>Possible {formatCount(sum?.possible ?? 0)}</button>
     {/if}
     <button class="chip" class:on={chip === 'dismissed'} onclick={() => (chip = 'dismissed')}>Dismissed {formatCount(sum?.dismissed ?? 0)}</button>
+    {#if showFixed}
+      <button class="chip" class:on={chip === 'fixed'} onclick={() => (chip = 'fixed')}>Fixed {formatCount(sum?.fixed ?? 0)}</button>
+    {/if}
   </div>
 
   {#if !data}
@@ -210,14 +247,22 @@
         <button class="btn primary" disabled={state !== 'idle'} onclick={runNow}>Run now</button>
       {:else if shownChip === 'dismissed'}
         <h2>Nothing dismissed</h2>
-      {:else if sum.resolved + sum.dismissed > 0}
-        <h2>All {formatCount(sum.resolved + sum.dismissed)} handled</h2>
-        <p class="muted">{formatCount(sum.resolved)} quarantined, {formatCount(sum.dismissed)} dismissed.</p>
-        <a class="btn" href="/archive/checks/quarantine">Open quarantine →</a>
+      {:else if shownChip === 'fixed'}
+        <h2>Nothing fixed yet</h2>
+        <p class="muted">Changes you make from the Open list show up here, each with Revert.</p>
+      {:else if handledCount(sum) > 0}
+        <h2>All {formatCount(handledCount(sum))} handled</h2>
+        <p class="muted">{formatCount(sum.resolved)} quarantined, {formatCount(sum.dismissed)} dismissed{sum.fixed ? `, ${formatCount(sum.fixed)} fixed` : ''}.</p>
+        {#if sum.resolved}<a class="btn" href="/archive/checks/quarantine">Open quarantine →</a>{/if}
       {:else}
         <h2>No {meta.title.toLowerCase()} found</h2>
         <p class="muted">Last run {formatWhen(sum.last.finished_at)} checked {plural(sum.last.checked, 'file', 'files')}.</p>
       {/if}
+    </div>
+  {:else if shownChip === 'fixed'}
+    {#if !changes}<p class="muted small">Turn on “Let SD2NAS change the archive” in Settings to revert these from here.</p>{/if}
+    <div class="review">
+      <FixedList findings={shown} canRevert={changes} onrevert={(f) => { dialogError = ''; reverting = f; }} />
     </div>
   {:else}
     {#if count > 0}
@@ -250,11 +295,30 @@
       {:else if id === 'bad_dates'}
         <DatesList {groups} {selected} ontoggle={toggle} onselect={setSelected} ondismiss={shownChip === 'dismissed' ? null : dismissIds} />
       {:else if id === 'folder_dates'}
-        <MismatchList findings={shown} {selected} ontoggle={toggle} />
+        <MismatchList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' || shownChip === 'possible' ? openAction : null} />
       {/if}
     </div>
     {#if data.total > all.length}<p class="muted">Showing the first {formatCount(all.length)} of {formatCount(data.total)}. Handle these and the rest appear.</p>{/if}
   {/if}
+
+  {#if ActionDialog}
+    <ActionDialog finding={action.finding} onclose={() => (action = null)} ondone={() => load(shownChip)} />
+  {/if}
+
+  <Dialog open={!!reverting} title="Revert this change?" onclose={() => !working && (reverting = null)} busy={working}>
+    {#if reverting?.change}
+      <p class="muted">{reverting.change.title}.</p>
+      {#each reverting.change.steps.filter((s) => s.state === 'done') as s (s.seq)}
+        <p class="mono small revert-step">{bare(s.to)} <span aria-label="goes back to">→</span> {bare(s.from)}</p>
+      {/each}
+      <div class="note">Each part goes back only if it is still as the change left it; anything that changed since stays as it is, and you can try again later. The finding opens again.</div>
+    {/if}
+    {#if dialogError}<div class="note bad" role="alert">{dialogError}</div>{/if}
+    {#snippet actions()}
+      <button class="btn" onclick={() => (reverting = null)} disabled={working}>Cancel</button>
+      <button class="btn primary" onclick={revert} disabled={working}>{working ? 'Reverting…' : 'Revert'}</button>
+    {/snippet}
+  </Dialog>
 
   <Dialog open={confirm} title="Quarantine {nounN(moving)}?" onclose={() => !working && (confirm = false)} busy={working}>
     <p class="muted">They move out of the archive to <span class="mono">Management/SD2NAS/Quarantine/{localDay()}/</span>, keeping their folder paths. {meta.keepLine ?? ''}</p>
@@ -267,3 +331,7 @@
     {/snippet}
   </Dialog>
 {/if}
+
+<style>
+  .revert-step { overflow-wrap: anywhere; margin: 4px 0; }
+</style>

@@ -20,6 +20,7 @@
 - Go 1.24 (no newer API), no new Go or npm dependencies. `go.mod`, `go.sum`, `web/package.json` and `web/package-lock.json` don't change.
 - **SD2NAS never edits a file in `Archive/`.** A check reads; the only writes are renames into and out of `Management/SD2NAS/Quarantine/`, and the delete of a purged file inside it.
 - `internal/checks` imports `internal/catalog`, `internal/media` and the standard library, plus a one-method thumbnail interface. It never imports `internal/staging`, `internal/ingest`, `internal/indexer` or `internal/api`.
+- (MYPR-586) `internal/checks` also imports `internal/archiveops`, the changeset engine: quarantine uses its never-overwrite move, and the checks register their actions (planners) with it. The engine imports only `internal/catalog`, `internal/staging` (folder-name rules) and the standard library, and knows no check. `internal/archiveops/writepath_test.go` pins which packages may change the filesystem.
 - Responsive like the rest of the UI: desktop and 375 px wide; tap targets ≥ 44 px; phone breakpoint 760 px.
 
 ## Architecture
