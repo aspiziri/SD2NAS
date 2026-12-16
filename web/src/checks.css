@@ -120,6 +120,9 @@ details.set[open] { flex-basis: 100%; margin-top: calc(-1 * var(--hit) + 7px); }
 .lrow.dup .lbody { align-items: flex-start; }
 .lrow.dup .lthumb { margin-top: 10px; }
 .mm .lpick { align-self: flex-start; min-height: 0; height: 52px; }
+/* Old file names (MYPR-587): the folder's example renames under its counts. */
+.nm { align-items: flex-start; }
+.nm .lpick { align-self: flex-start; min-height: 0; height: 52px; }
 
 /* Review pages: Folder.svelte's list rows and Staging's folder headers, for the checks' lists. */
 .review .rows { display: flex; flex-direction: column; gap: 4px; }

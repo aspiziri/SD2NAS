@@ -204,3 +204,26 @@ test('cameraLines, changeToast, fixedLine, revertLeft, leadOf, handledCount', as
   assert.equal(leadOf(CHECKS.broken, true), CHECKS.broken.lead);
   assert.equal(handledCount({ resolved: 1, dismissed: 2, fixed: 3 }), 6);
 });
+
+test('old file names: tiers, reasons, groups and capped steps', async () => {
+  const { namesLine, namesDecideLine, namesSkipLine, renameGroups, shownSteps, anywayNotes, leadOf: lead } = await import('./checks.js');
+  const f = { names: { iphone: 12, camera: 3, decide: 4, no_date: 1, traces: '2024/2024-11-14 - S/S.cosessiondb',
+    reasons: [{ reason: 'capture_one', files: 3 }, { reason: 'sidecar', files: 1 }] } };
+  assert.equal(namesLine(f), '12 iPhone · 3 camera files ready to rename');
+  assert.equal(namesLine({ names: { iphone: 1 } }), '1 iPhone file ready to rename');
+  assert.equal(namesLine({ names: { decide: 2 } }), 'Nothing to rename without your decision');
+  assert.equal(namesDecideLine(f), '4 need your decision: Capture One (S.cosessiondb) 3, a sidecar file with the same name 1');
+  assert.equal(namesDecideLine({ names: { decide: 0 } }), '');
+  assert.equal(namesSkipLine(f), '1 has no capture time, so it keeps its name');
+  assert.equal(anywayNotes(f), 'Renaming files in a Capture One session can cost their edits there. A sidecar with the same name keeps its old name, so it no longer goes with its file.');
+  assert.equal(anywayNotes({ names: {} }), '');
+  assert.equal(namesSkipLine({ names: { no_date: 2 } }), '2 have no capture time, so they keep their name');
+  const steps = [{ seq: 1, group: 1 }, { seq: 2, group: 1 }, { seq: 3, group: 2 }, { seq: 4 }];
+  assert.deepEqual(renameGroups(steps).map((g) => g.map((s) => s.seq)), [[1, 2], [3], [4]]);
+  assert.deepEqual(shownSteps([1, 2, 3], 2), { shown: [1, 2], more: 1 });
+  assert.deepEqual(shownSteps(undefined), { shown: [], more: 0 });
+  assert.match(lead(CHECKS.old_names, true, [{ id: 'rename_files' }]), /^Rename files…/);
+  assert.match(lead(CHECKS.old_names, true, []), /dry run.*Show the Rename buttons/);
+  assert.match(lead(CHECKS.old_names, false), /Let SD2NAS change the archive/);
+  assert.equal(CHECKS.old_names.summary({ open: 2 }), '2 folders with old file names');
+});
