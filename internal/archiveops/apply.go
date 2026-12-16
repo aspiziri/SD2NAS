@@ -26,6 +26,25 @@ type Result struct {
 	Done      int               `json:"done"`    // steps applied (or reverted)
 	Skipped   []Skip            `json:"skipped"` // steps that no longer held
 	Warning   string            `json:"warning,omitempty"`
+
+	back map[int]bool // the steps this revert moved back (and Done counts), by seq
+}
+
+// wentBack records that this revert moved step seq back.
+func (r *Result) wentBack(seq int) {
+	if r.back == nil {
+		r.back = map[int]bool{}
+	}
+	r.back[seq] = true
+}
+
+// forwardAgain records that step seq moved forward again: if this revert
+// had moved it back, Done no longer counts it.
+func (r *Result) forwardAgain(seq int) {
+	if r.back[seq] {
+		delete(r.back, seq)
+		r.Done--
+	}
 }
 
 // Apply runs planned changeset id exactly as previewed. Each step is
@@ -470,6 +489,47 @@ func (e *Engine) revertSteps(ctx context.Context, cs catalog.Changeset, res *Res
 			break
 		}
 	}
+	return e.rejoinGroups(ctx, cs.ID, cs.FindingID, res)
+}
+
+// rejoinGroups moves forward again the undone steps of any group whose
+// other steps stayed done (a stop during keepGroup's redo, or a redo that
+// couldn't move then), so no group is left split: a step of a group goes
+// back only with the rest of it.
+func (e *Engine) rejoinGroups(ctx context.Context, id, fixes int64, res *Result) error {
+	cs, err := e.db.Changeset(ctx, id)
+	if err != nil {
+		return err
+	}
+	for _, g := range groups(cs.Steps) {
+		var held *catalog.ChangeStep
+		for i := range g {
+			if g[i].State == catalog.StepDone {
+				held = &g[i]
+				break
+			}
+		}
+		if held == nil || len(g) < 2 {
+			continue
+		}
+		reason := fmt.Sprintf("It goes with %s, which stayed where the change put it.", bare(held.To))
+		for _, st := range g {
+			if st.State != catalog.StepUndone {
+				continue
+			}
+			ok, err := e.redoStep(ctx, id, fixes, st, reason)
+			if err != nil {
+				return err
+			}
+			if ok {
+				res.forwardAgain(st.Seq)
+				res.Skipped = append(res.Skipped, Skip{From: st.To, To: st.From, Reason: reason + " So it was moved forward again."})
+				continue
+			}
+			e.log.Error("archive change: a group stays split: a step couldn't follow its partner forward again", "changeset", id,
+				"from", st.From, "to", st.To, "partner", held.To)
+		}
+	}
 	return nil
 }
 
@@ -485,7 +545,7 @@ func (e *Engine) keepGroup(ctx context.Context, cs catalog.Changeset, done []cat
 			return err
 		}
 		if ok {
-			res.Done--
+			res.forwardAgain(o.Seq)
 			res.Skipped = append(res.Skipped, Skip{From: o.To, To: o.From, Reason: reason + " So it was moved forward again."})
 			continue
 		}
@@ -502,17 +562,18 @@ func (e *Engine) keepGroup(ctx context.Context, cs catalog.Changeset, done []cat
 	return nil
 }
 
-// redoStep moves an undone step forward again (From to To), with the
-// journal and the catalog in step as applyStep does, and records it done
+// redoStep moves an undone step forward again (From to To), journalled as
+// redoing, with the catalog in step as applyStep does, and records it done
 // with reason. false: it couldn't (it stays undone, and the log says why).
-// A stop part way is settled at the next start (settle: pending).
+// A stop part way is settled at the next start: redoing becomes done if it
+// moved, undone if not, and revertSteps then rejoins the group.
 func (e *Engine) redoStep(ctx context.Context, id, fixes int64, st catalog.ChangeStep, reason string) (bool, error) {
 	why, err := e.check(ctx, &st, true, false)
 	if err != nil || why != "" {
 		e.log.Warn("archive change: a step can't move forward again", "changeset", id, "from", st.From, "why", why, "err", err)
 		return false, nil
 	}
-	if err := e.db.SetStepState(ctx, id, st.Seq, catalog.StepUndone, catalog.StepPending, ""); err != nil {
+	if err := e.db.SetStepState(ctx, id, st.Seq, catalog.StepUndone, catalog.StepRedoing, ""); err != nil {
 		return false, err
 	}
 	if e.stop(pointPending, st) {
@@ -520,13 +581,16 @@ func (e *Engine) redoStep(ctx context.Context, id, fixes int64, st catalog.Chang
 	}
 	if err := e.move(st.From, st.To, st.Dir); err != nil {
 		e.log.Warn("archive change: a step was not moved forward again", "changeset", id, "from", st.From, "err", err)
-		return false, e.db.SetStepState(ctx, id, st.Seq, catalog.StepPending, catalog.StepUndone, "")
+		return false, e.db.SetStepState(ctx, id, st.Seq, catalog.StepRedoing, catalog.StepUndone, "")
 	}
-	if err := e.db.MoveStepPaths(ctx, id, st.Seq, st.From, st.To, st.Dir, catalog.StepPending, catalog.StepDone, e.rewrite, fixes); err != nil {
+	if e.stop(pointMoved, st) {
+		return false, errCrashed
+	}
+	if err := e.db.MoveStepPaths(ctx, id, st.Seq, st.From, st.To, st.Dir, catalog.StepRedoing, catalog.StepDone, e.rewrite, fixes); err != nil {
 		if back := e.move(st.To, st.From, st.Dir); back != nil {
 			return false, fmt.Errorf("%w; and moving %s back failed: %v", err, bare(st.To), back)
 		}
-		return false, e.db.SetStepState(ctx, id, st.Seq, catalog.StepPending, catalog.StepUndone, "")
+		return false, e.db.SetStepState(ctx, id, st.Seq, catalog.StepRedoing, catalog.StepUndone, "")
 	}
 	return true, e.db.SetStepState(ctx, id, st.Seq, catalog.StepDone, catalog.StepDone, reason)
 }
@@ -588,6 +652,7 @@ func (e *Engine) revertStep(ctx context.Context, id, fixes int64, st catalog.Cha
 		return keep(catalog.StepUndoing, reason)
 	}
 	res.Done++
+	res.wentBack(st.Seq)
 	e.log.Info("archive change reverted", "changeset", id, "from", st.To, "to", st.From)
 	if e.stop(pointDone, st) {
 		return errCrashed
@@ -665,6 +730,8 @@ func (e *Engine) settleChangeset(ctx context.Context, cs catalog.Changeset) erro
 			stuck = !e.settle(ctx, cs.ID, cs.FindingID, st, true) || stuck
 		case catalog.StepUndoing:
 			stuck = !e.settle(ctx, cs.ID, cs.FindingID, st, false) || stuck
+		case catalog.StepRedoing:
+			stuck = !e.settle(ctx, cs.ID, cs.FindingID, st, true) || stuck
 		}
 	}
 	if stuck {
@@ -723,6 +790,9 @@ func (e *Engine) settleChangeset(ctx context.Context, cs catalog.Changeset) erro
 func (e *Engine) settle(ctx context.Context, id, fixes int64, st catalog.ChangeStep, forward bool) bool {
 	src, dst := st.From, st.To
 	journal, moved, notMoved := catalog.StepPending, catalog.StepDone, catalog.StepPlanned
+	if st.State == catalog.StepRedoing { // a step that went back, following its group forward again
+		journal, notMoved = catalog.StepRedoing, catalog.StepUndone
+	}
 	if !forward {
 		src, dst = st.To, st.From
 		journal, moved, notMoved = catalog.StepUndoing, catalog.StepUndone, catalog.StepDone

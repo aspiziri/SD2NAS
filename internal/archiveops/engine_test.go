@@ -1286,3 +1286,60 @@ func TestUndoScriptMovesPairsTogether(t *testing.T) {
 		t.Errorf("on disk: %q; want pair A left together, pair B back\n%s", got, out)
 	}
 }
+
+// Review, Could fix 1 (second pass): a stop while a step follows its
+// partner forward again (keepGroup's redo) is journalled as redoing; the
+// next start settles it to undone, and the revert's recovery moves it
+// forward again, so the pair is together where the change put it. With the
+// way clear, Revert brings both back.
+func TestCrashDuringRedoRejoinsTheGroup(t *testing.T) {
+	for _, point := range []string{"pending", "moved"} {
+		t.Run(point, func(t *testing.T) {
+			e := newEnv(t)
+			ctx := t.Context()
+			cs, _ := e.pairs()
+			if res, err := e.ops.Apply(ctx, cs.ID); err != nil || res.Done != 4 {
+				t.Fatalf("apply: %+v, %v", res, err)
+			}
+			passes := 0
+			archiveops.SetCrash(e.ops, func(p string, st catalog.ChangeStep) bool {
+				if p == "pending" && st.Seq == 1 && len(e.there("A.ARW")) == 0 {
+					e.write("Archive/X/A.ARW", "in the way")
+				}
+				if st.Seq == 2 && p == "pending" {
+					passes++
+				}
+				// The second pass of seq 2 is the redo.
+				return st.Seq == 2 && passes == 2 && p == point
+			})
+			if _, err := e.ops.Revert(ctx, cs.ID); !errors.Is(err, archiveops.ErrCrashed) {
+				t.Fatalf("revert: %v, want the stop", err)
+			}
+			if got, _ := e.ops.Changeset(ctx, cs.ID); got.Steps[1].State != catalog.StepRedoing {
+				t.Fatalf("after the stop: %+v; want seq 2 journalled as redoing", got.Steps)
+			}
+			ops := e.engine() // the restart
+			got, err := ops.Changeset(ctx, cs.ID)
+			if err != nil || got.State != catalog.ChangeApplied || got.Steps[0].State != catalog.StepDone || got.Steps[1].State != catalog.StepDone {
+				t.Fatalf("after the restart: %+v, %v; want applied with pair A done", got, err)
+			}
+			if there := e.there("2024-01-01 10.00.00.ARW", "2024-01-01 10.00.00.JPG", "A.JPG"); !slices.Equal(there,
+				[]string{"2024-01-01 10.00.00.ARW", "2024-01-01 10.00.00.JPG"}) {
+				t.Fatalf("pair A on disk: %q; want together where the change put it", there)
+			}
+			if len(ops.Stuck()) != 0 {
+				t.Errorf("stuck: %v", ops.Stuck())
+			}
+			if err := os.Remove(e.abs("Archive/X/A.ARW")); err != nil {
+				t.Fatal(err)
+			}
+			if res, err := ops.Revert(ctx, cs.ID); err != nil || res.Done != 2 {
+				t.Fatalf("revert with the way clear: %+v, %v", res, err)
+			}
+			if there := e.there("A.ARW", "A.JPG", "B.ARW", "B.JPG"); len(there) != 4 {
+				t.Errorf("after the revert: %q", there)
+			}
+			e.scanClean()
+		})
+	}
+}

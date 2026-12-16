@@ -32,6 +32,7 @@ const (
 	StepSkipped = "skipped" // it no longer held when it was to run; Reason says why
 	StepUndoing = "undoing" // journalled before the move back
 	StepUndone  = "undone"
+	StepRedoing = "redoing" // journalled before a step that went back follows its group forward again
 )
 
 // Step operations.

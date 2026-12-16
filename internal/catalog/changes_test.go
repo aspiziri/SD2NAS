@@ -53,6 +53,45 @@ func TestMigrateV8ToV9(t *testing.T) {
 
 // fix marks finding key of check c fixed the way an applied changeset does,
 // and returns the changeset's id.
+// Schema 10 rebuilds changeset_steps for the redoing state and the group
+// column: every step stays, in group 0, and redoing is a state a step can have.
+func TestMigrateV9ToV10(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sd2nas.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := append([]string{}, migrations[:9]...)
+	stmts = append(stmts, "PRAGMA user_version = 9",
+		`INSERT INTO changesets (id, action, check_id, title, state, created_at) VALUES (3, 'rename_folder', 'folder_dates', 't', 'applied', '2026-01-01T12:00:00.000Z')`,
+		`INSERT INTO changeset_steps (changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, state, reason)
+		 VALUES (3, 1, 'rename', 1, 'Archive/a', 'Archive/b', 'abc', 5, 2, 'done', 'r')`)
+	for _, q := range stmts {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	ctx := t.Context()
+	cs, err := d.Changeset(ctx, 3)
+	if err != nil || len(cs.Steps) != 1 {
+		t.Fatalf("changeset after the migration: %+v, %v", cs, err)
+	}
+	if s := cs.Steps[0]; !s.Dir || s.From != "Archive/a" || s.SHA256 != "abc" || s.Files != 2 || s.Group != 0 || s.State != StepDone || s.Reason != "r" {
+		t.Errorf("step: %+v", s)
+	}
+	if err := d.SetStepState(ctx, 3, 1, StepDone, StepRedoing, ""); err != nil {
+		t.Errorf("redoing: %v", err)
+	}
+}
+
 // fix applies a changeset to finding key of check c: a folder rename, or
 // with files a file rename.
 func fix(t *testing.T, d *DB, c, key string, files ...bool) int64 {
