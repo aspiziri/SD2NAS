@@ -6,7 +6,7 @@
   // anyway… (onaction) and Never rename files here (onnever). A folder you
   // said never to rename says so, with Allow renaming again.
   import Thumb from '../Thumb.svelte';
-  import { leaf, bare, fileName, extOf, namesLine, namesDecideLine, namesSkipLine } from '../../lib/checks.js';
+  import { leaf, bare, fileName, extOf, namesLine, namesDecideLine, namesSkipLine, namesUnindexedLine } from '../../lib/checks.js';
 
   let { findings, selected, ontoggle, actions = [], onaction = null, onnever = null } = $props();
   const renameFiles = $derived(onaction ? actions.find((a) => a.id === 'rename_files') : null);
@@ -29,6 +29,7 @@
           <span class="small">{namesLine(f)}</span>
           {#if n.decide}<span class="small warnline">{namesDecideLine(f)}</span>{/if}
           {#if n.no_date}<span class="small muted">{namesSkipLine(f)}</span>{/if}
+          {#if n.unindexed}<span class="small muted">{namesUnindexedLine(f)}</span>{/if}
           {#if f.samples?.length}
             <ul class="examples" aria-label="Example renames">
               {#each f.samples as m (m.rel_path)}

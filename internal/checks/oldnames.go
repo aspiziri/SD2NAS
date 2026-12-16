@@ -248,13 +248,34 @@ func (d planDeps) recheck(anyway bool) func(context.Context, catalog.Changeset) 
 			}
 		}
 		ok := included(anyway)
+		planned := map[int][]string{} // a group's planned files (a step of its own: its own group)
+		for i, st := range cs.Steps {
+			k := st.Group
+			if k == 0 {
+				k = -1 - i
+			}
+			planned[k] = append(planned[k], st.From)
+		}
 		for _, st := range cs.Steps {
 			g, found := of[st.From]
 			switch {
 			case !found:
-				// Gone or renamed since: the step's own checks skip it.
+				// Gone or renamed since: the step's own checks skip it (and its group with it).
+				continue
 			case !ok(g):
 				return fmt.Sprintf("%s can't be renamed this way any more: %s. Open the dialog again.", bare(st.From), whyText(g)), nil
+			}
+			k := st.Group
+			if k == 0 {
+				k = -1 - slices.IndexFunc(cs.Steps, func(o catalog.ChangeStep) bool { return o.Seq == st.Seq })
+			}
+			// The pair must be the one previewed: a partner catalogued
+			// since would be left with its old name.
+			for _, f := range g.files {
+				if !slices.Contains(planned[k], f.rel) {
+					return fmt.Sprintf("%s now goes with %s, which the preview didn't rename. Open the dialog again.",
+						bare(st.From), path.Base(f.rel)), nil
+				}
 			}
 		}
 		return "", nil
@@ -277,6 +298,8 @@ func whyText(g nameGroup) string {
 		return "its capture date looks wrong (" + g.detail + ")"
 	case skipNoDate:
 		return "it has no capture time"
+	case skipUnindexed:
+		return fmt.Sprintf("%s has the same name and isn't in the archive index yet (run the archive scan)", g.detail)
 	}
 	return "it needs your decision"
 }
@@ -407,6 +430,7 @@ func namesReport(sum Summary, ff []Finding) string {
 		tot.Camera += n.Camera
 		tot.Decide += n.Decide
 		tot.NoDate += n.NoDate
+		tot.Unindexed += n.Unindexed
 		for _, r := range n.Reasons {
 			reasons[r.Reason] += r.Files
 		}
@@ -436,6 +460,7 @@ func namesReport(sum Summary, ff []Finding) string {
 	fmt.Fprintf(w, "  Camera, no Capture One (Rename files)\t%d\n", tot.Camera)
 	fmt.Fprintf(w, "  Needs your decision (Rename anyway)\t%d\n", tot.Decide)
 	fmt.Fprintf(w, "  Never renamed: no capture time\t%d\n", tot.NoDate)
+	fmt.Fprintf(w, "  Not renamed yet: a file with the same name isn't indexed\t%d\n", tot.Unindexed)
 	fmt.Fprintf(w, "  Folders you said never to rename\t%d\n", nevers)
 	w.Flush()
 
@@ -455,7 +480,7 @@ func namesReport(sum Summary, ff []Finding) string {
 	}
 	w.Flush()
 
-	fmt.Fprintln(&b, "\nName patterns found (files: iPhone / camera / decide / no date)")
+	fmt.Fprintln(&b, "\nName patterns found (files: iPhone / camera / decide / not renamed)")
 	for _, p := range namePatterns {
 		m, ok := pats[p.id]
 		if !ok {
@@ -492,10 +517,10 @@ func namesReport(sum Summary, ff []Finding) string {
 	}
 	w.Flush()
 
-	fmt.Fprintln(&b, "\nFolders (files: iPhone / camera / decide / no date)")
+	fmt.Fprintln(&b, "\nFolders (files: iPhone / camera / decide / not renamed)")
 	for _, f := range ff {
 		n := f.Names
-		line := fmt.Sprintf("  %s\t%d / %d / %d / %d", bare(f.Folder), n.IPhone, n.Camera, n.Decide, n.NoDate)
+		line := fmt.Sprintf("  %s\t%d / %d / %d / %d", bare(f.Folder), n.IPhone, n.Camera, n.Decide, n.NoDate+n.Unindexed)
 		switch {
 		case n.Never:
 			line += "\tnever (your decision)"

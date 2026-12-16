@@ -206,7 +206,7 @@ test('cameraLines, changeToast, fixedLine, revertLeft, leadOf, handledCount', as
 });
 
 test('old file names: tiers, reasons, groups and capped steps', async () => {
-  const { namesLine, namesDecideLine, namesSkipLine, renameGroups, shownSteps, anywayNotes, leadOf: lead } = await import('./checks.js');
+  const { namesLine, namesDecideLine, namesSkipLine, namesUnindexedLine, renameGroups, shownSteps, anywayNotes, leadOf: lead } = await import('./checks.js');
   const f = { names: { iphone: 12, camera: 3, decide: 4, no_date: 1, traces: '2024/2024-11-14 - S/S.cosessiondb',
     reasons: [{ reason: 'capture_one', files: 3 }, { reason: 'sidecar', files: 1 }] } };
   assert.equal(namesLine(f), '12 iPhone · 3 camera files ready to rename');
@@ -217,6 +217,8 @@ test('old file names: tiers, reasons, groups and capped steps', async () => {
   assert.equal(namesSkipLine(f), '1 has no capture time, so it keeps its name');
   assert.equal(anywayNotes(f), 'Renaming files in a Capture One session can cost their edits there. A sidecar with the same name keeps its old name, so it no longer goes with its file.');
   assert.equal(anywayNotes({ names: {} }), '');
+  assert.match(namesUnindexedLine({ names: { unindexed: 2 } }), /^2 wait for the archive scan/);
+  assert.equal(namesUnindexedLine({ names: {} }), '');
   assert.equal(namesSkipLine({ names: { no_date: 2 } }), '2 have no capture time, so they keep their name');
   const steps = [{ seq: 1, group: 1 }, { seq: 2, group: 1 }, { seq: 3, group: 2 }, { seq: 4 }];
   assert.deepEqual(renameGroups(steps).map((g) => g.map((s) => s.seq)), [[1, 2], [3], [4]]);

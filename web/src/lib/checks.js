@@ -558,6 +558,12 @@ export function anywayNotes(f) {
   return [...new Set((f.names?.reasons ?? []).map((r) => ANYWAY_NOTES[r.reason]).filter(Boolean))].join(' ');
 }
 
+// namesUnindexedLine words the files held back because a file with the same name isn't indexed yet.
+export function namesUnindexedLine(f) {
+  const k = f.names?.unindexed ?? 0;
+  return k ? `${formatCount(k)} ${k === 1 ? 'waits' : 'wait'} for the archive scan: a photo or video with the same name isn't in the index yet, and pairs are renamed together` : '';
+}
+
 // namesSkipLine words the files never renamed: "2 have no capture time".
 export function namesSkipLine(f) {
   const k = f.names?.no_date ?? 0;

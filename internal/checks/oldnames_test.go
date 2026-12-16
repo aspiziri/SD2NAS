@@ -473,3 +473,77 @@ func TestNamesReport(t *testing.T) {
 		}
 	}
 }
+
+// Review, Should fix 1: a partner catalogued between the preview and the
+// apply would be left with its old name, so the recheck refuses. A
+// partner only on disk makes the group wait for the index, and the
+// recheck refuses Rename anyway too.
+func TestRecheckRefusesAPartnerThatAppeared(t *testing.T) {
+	for _, c := range []struct {
+		name, action, want string
+		index              bool
+	}{
+		{"catalogued, Rename files", ActionRenameFiles, "now goes with DSC00004.ARW, which the preview didn't rename", true},
+		{"catalogued, Rename anyway", ActionRenameAnyway, "now goes with DSC00004.ARW, which the preview didn't rename", true},
+		{"on disk only, Rename anyway", ActionRenameAnyway, "DSC00004.ARW has the same name and isn't in the archive index yet", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			ctx := t.Context()
+			e.oldNamesArchive()
+			e.run(CheckOldNames)
+			ops := e.engine()
+			f := findingOf(t, e.findings(CheckOldNames, catalog.FindingOpen), hike)
+			cs, err := ops.Preview(ctx, c.action, f.ID, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.index {
+				e.oldFiles(file{rel: hike + "/DSC00004.ARW", camera: "SONY ILCE-7M4", at: "2023-05-01 11:00:00"})
+			} else {
+				e.write(hike+"/DSC00004.ARW", []byte("a RAW the index hasn't seen"))
+			}
+			_, err = ops.Apply(ctx, cs.ID)
+			if !errors.Is(err, archiveops.ErrRefused) || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("apply: %v; want refused: %s", err, c.want)
+			}
+			if !e.exists(hike+"/DSC00004.JPG") || !e.exists(hike+"/DSC00004.ARW") {
+				t.Error("a refused change renamed half of the pair")
+			}
+		})
+	}
+}
+
+// Review, Should fix 2: a photo or video with the same name that the
+// index doesn't list is the other half of a pair, not a sidecar: the group
+// is never renamed, not even by Rename anyway, until the archive scan
+// lists it. A real sidecar (.AAE) still makes it the owner's decision.
+func TestUnindexedPartnerIsNeverRenamed(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	e.oldNamesArchive()
+	e.write(hike+"/DSC00004.ARW", []byte("a RAW the index hasn't seen"))
+	e.run(CheckOldNames)
+	h := names(findingOf(t, e.findings(CheckOldNames, catalog.FindingOpen), hike))
+	if h.Camera != 4 || h.Unindexed != 1 || h.Decide != 2 || h.NoDate != 1 {
+		t.Fatalf("hike: %+v; want DSC00004.JPG held back, not a decision", h)
+	}
+	ops := e.engine()
+	f := findingOf(t, e.findings(CheckOldNames, catalog.FindingOpen), hike)
+	for _, action := range []string{ActionRenameFiles, ActionRenameAnyway} {
+		cs, err := ops.Preview(ctx, action, f.ID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := stepNames(cs); got["DSC00004.JPG"] != "" {
+			t.Errorf("%s renames DSC00004.JPG without its RAW: %v", action, got)
+		}
+		if action == ActionRenameAnyway && stepNames(cs)["IMG_0002.JPG"] == "" {
+			t.Errorf("Rename anyway left out the file with a real sidecar: %v", stepNames(cs))
+		}
+	}
+	rep, err := e.s.NamesReport(ctx)
+	if err != nil || !strings.Contains(strings.Join(strings.Fields(rep), " "), "a file with the same name isn't indexed 1") {
+		t.Errorf("report: %v\n%s", err, rep)
+	}
+}

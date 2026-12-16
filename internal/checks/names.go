@@ -41,6 +41,7 @@ const (
 	whySidecar    = "sidecar"     // a sidecar with the same name would keep the old one
 	whyOddDate    = "odd_date"    // its capture date looks wrong (a reset clock, the future)
 	skipNoDate    = "no_date"     // no capture time in the file (or it's broken): never renamed
+	skipUnindexed = "unindexed"   // a photo or video with the same name the index doesn't list (yet): never renamed
 )
 
 // namePattern is an old name the check knows, matched on the name without
@@ -223,6 +224,27 @@ func tierOf(fn folderNames, g *nameGroup) (tier, why, detail string) {
 	if other {
 		g.apple = false
 	}
+	members := map[string]bool{}
+	for _, f := range g.files {
+		members[strings.ToLower(path.Base(f.rel))] = true
+	}
+	// Another file with the same name: a photo or video the index doesn't
+	// list (copied in since the last scan, or not archived) is the pair's
+	// other half, so nothing goes; anything else is a sidecar.
+	prefix := strings.ToLower(g.stem) + "."
+	sidecar := ""
+	for _, n := range fn.entries[g.dir] {
+		l := strings.ToLower(n)
+		if !strings.HasPrefix(l, prefix) || members[l] {
+			continue
+		}
+		if _, isMedia := media.DefaultRules().KindOf(n); isMedia {
+			return "", skipUnindexed, path.Base(n)
+		}
+		if sidecar == "" {
+			sidecar = path.Ext(n)
+		}
+	}
 	lead := g.files[0]
 	t := lead.meta.CaptureTime
 	if t.After(fn.now.Add(futureSlack)) {
@@ -236,15 +258,8 @@ func tierOf(fn folderNames, g *nameGroup) (tier, why, detail string) {
 	if g.pattern == "" {
 		return tierDecide, whyUnknown, ""
 	}
-	members := map[string]bool{}
-	for _, f := range g.files {
-		members[strings.ToLower(path.Base(f.rel))] = true
-	}
-	prefix := strings.ToLower(g.stem) + "."
-	for _, n := range fn.entries[g.dir] {
-		if l := strings.ToLower(n); strings.HasPrefix(l, prefix) && !members[l] {
-			return tierDecide, whySidecar, path.Ext(n)
-		}
+	if sidecar != "" {
+		return tierDecide, whySidecar, sidecar
 	}
 	for _, f := range g.files {
 		if fn.traces.cos[strings.ToLower(path.Base(f.rel))] {
@@ -343,15 +358,16 @@ func planNames(fn folderNames, groups []nameGroup, include func(nameGroup) bool,
 // NameCounts is an Old file names finding's files by tier, and what the
 // dry run reports about them.
 type NameCounts struct {
-	IPhone   int          `json:"iphone"`
-	Camera   int          `json:"camera"`
-	Decide   int          `json:"decide"`
-	NoDate   int          `json:"no_date"`
-	Reasons  []NameReason `json:"reasons,omitempty"`  // the decide files by reason
-	Patterns []NameMatch  `json:"patterns,omitempty"` // files by the old-name pattern they matched
-	Shapes   []NameShape  `json:"shapes,omitempty"`   // names no pattern knows, by shape
-	Traces   string       `json:"traces,omitempty"`   // the Capture One trace found in the folder
-	Never    bool         `json:"never,omitempty"`    // the owner said never to rename files here; set when listed
+	IPhone    int          `json:"iphone"`
+	Camera    int          `json:"camera"`
+	Decide    int          `json:"decide"`
+	NoDate    int          `json:"no_date"`
+	Unindexed int          `json:"unindexed,omitempty"` // held back: a photo or video with the same name isn't indexed yet
+	Reasons   []NameReason `json:"reasons,omitempty"`   // the decide files by reason
+	Patterns  []NameMatch  `json:"patterns,omitempty"`  // files by the old-name pattern they matched
+	Shapes    []NameShape  `json:"shapes,omitempty"`    // names no pattern knows, by shape
+	Traces    string       `json:"traces,omitempty"`    // the Capture One trace found in the folder
+	Never     bool         `json:"never,omitempty"`     // the owner said never to rename files here; set when listed
 }
 
 // NameReason is why some files need the owner's decision.
@@ -404,7 +420,11 @@ func countNames(fn folderNames, groups []nameGroup) NameCounts {
 			}
 			reasons[[2]string{g.why, detail}] += k
 		default:
-			c.NoDate += k
+			if g.why == skipUnindexed {
+				c.Unindexed += k
+			} else {
+				c.NoDate += k
+			}
 		}
 		if g.pattern != "" {
 			m, ok := pats[g.pattern]
