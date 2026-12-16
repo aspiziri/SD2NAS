@@ -31,6 +31,11 @@ func (e *Engine) Preview(ctx context.Context, actionID string, findingID int64, 
 	if !ok {
 		return catalog.Changeset{}, fmt.Errorf("%w: action %q", ErrNotFound, actionID)
 	}
+	if on, err := a.enabled(ctx); err != nil {
+		return catalog.Changeset{}, err
+	} else if !on {
+		return catalog.Changeset{}, Refuse("%s is switched off.", a.Title)
+	}
 	rows, err := e.db.FindingsByID(ctx, a.CheckID, []int64{findingID})
 	if err != nil {
 		return catalog.Changeset{}, err
@@ -53,6 +58,9 @@ func (e *Engine) Preview(ctx context.Context, actionID string, findingID int64, 
 		return catalog.Changeset{}, Refuse("That is more than %d changes at once.", maxSteps)
 	}
 	if err := distinct(plan.Steps); err != nil {
+		return catalog.Changeset{}, err
+	}
+	if err := grouped(plan.Steps); err != nil {
 		return catalog.Changeset{}, err
 	}
 	cs := catalog.Changeset{Action: a.ID, CheckID: a.CheckID, FindingID: f.ID, FindingKey: f.Key, Title: plan.Title,
@@ -83,6 +91,21 @@ func distinct(steps []Step) error {
 				return Refuse("Two changes in this plan touch %s.", bare(p))
 			}
 		}
+	}
+	return nil
+}
+
+// grouped checks that each group's steps follow each other.
+func grouped(steps []Step) error {
+	seen := map[int]bool{}
+	for i, s := range steps {
+		if s.Group == 0 || i > 0 && steps[i-1].Group == s.Group {
+			continue
+		}
+		if seen[s.Group] {
+			return fmt.Errorf("archiveops: the steps of group %d don't follow each other", s.Group)
+		}
+		seen[s.Group] = true
 	}
 	return nil
 }
@@ -119,7 +142,7 @@ func (e *Engine) freeze(ctx context.Context, s Step) (catalog.ChangeStep, error)
 		}
 		return catalog.ChangeStep{}, BadInput("%s", msg)
 	}
-	st := catalog.ChangeStep{Op: s.Op, Dir: s.Dir, From: s.From, To: s.To, State: catalog.StepPlanned}
+	st := catalog.ChangeStep{Op: s.Op, Dir: s.Dir, From: s.From, To: s.To, Group: s.Group, State: catalog.StepPlanned}
 	why, err := e.check(ctx, &st, true, true)
 	if err != nil {
 		return catalog.ChangeStep{}, err

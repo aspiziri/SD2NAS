@@ -30,7 +30,8 @@ type Result struct {
 
 // Apply runs planned changeset id exactly as previewed. Each step is
 // checked again just before it runs; one that no longer holds is skipped
-// and reported, never planned again. The finding is fixed once a step is done.
+// and reported, never planned again, and so is the rest of its group. The
+// finding is fixed once a step is done.
 func (e *Engine) Apply(ctx context.Context, id int64) (Result, error) {
 	if err := e.requireEnabled(ctx); err != nil {
 		return Result{}, err
@@ -47,18 +48,36 @@ func (e *Engine) Apply(ctx context.Context, id int64) (Result, error) {
 	if cs.State != catalog.ChangePlanned {
 		return Result{}, Refuse("This change was applied already.")
 	}
+	a, ok := e.actions[cs.Action]
+	if !ok {
+		return Result{}, Refuse("SD2NAS no longer knows this change. Open the dialog again.")
+	}
+	if on, err := a.enabled(ctx); err != nil {
+		return Result{}, err
+	} else if !on {
+		return Result{}, Refuse("%s is switched off.", a.Title)
+	}
 	release, err := e.begin(cs)
 	if err != nil {
 		return Result{}, err
 	}
 	defer release()
 	ctx = context.WithoutCancel(ctx) // a closed request must not stop a change half way
+	if a.Recheck != nil {
+		why, err := a.Recheck(ctx, cs)
+		if err != nil {
+			return Result{}, err
+		}
+		if why != "" {
+			return Result{}, Refuse("%s", why)
+		}
+	}
 	if err := e.db.SetChangesetState(ctx, id, catalog.ChangePlanned, catalog.ChangeApplying); err != nil {
 		return Result{}, err
 	}
 	res := Result{Skipped: []Skip{}}
-	for _, st := range cs.Steps {
-		if err := e.applyStep(ctx, id, cs.FindingID, st, &res); err != nil {
+	for _, g := range groups(cs.Steps) {
+		if err := e.applyGroup(ctx, id, cs.FindingID, g, &res); err != nil {
 			return res, e.failed(ctx, id, err)
 		}
 	}
@@ -179,6 +198,95 @@ func moveReason(dst string, err error) string {
 		return "It would move to another disk, which SD2NAS doesn't do."
 	}
 	return "It couldn't be moved: " + err.Error()
+}
+
+// groups splits steps into runs that go together: a group's steps, or a step on its own.
+func groups(steps []catalog.ChangeStep) [][]catalog.ChangeStep {
+	var out [][]catalog.ChangeStep
+	for i := 0; i < len(steps); {
+		j := i + 1
+		if g := steps[i].Group; g != 0 {
+			for j < len(steps) && steps[j].Group == g {
+				j++
+			}
+		}
+		out = append(out, steps[i:j])
+		i = j
+	}
+	return out
+}
+
+// partner words why a step of a group didn't run: the other step (at
+// path), which couldn't, and why.
+func partner(path, why string, revert bool) string {
+	if revert {
+		return fmt.Sprintf("It goes with %s, which can't go back: %s", bare(path), why)
+	}
+	return fmt.Sprintf("It goes with %s, which can't be renamed: %s", bare(path), why)
+}
+
+// applyGroup runs a group's planned steps together: each is checked first,
+// and if one no longer holds, none runs. A step that fails to move after
+// the others did (something appeared in its way) puts them back.
+func (e *Engine) applyGroup(ctx context.Context, id, fixes int64, g []catalog.ChangeStep, res *Result) error {
+	if len(g) == 1 {
+		return e.applyStep(ctx, id, fixes, g[0], res)
+	}
+	for i := range g {
+		st := g[i]
+		why, err := e.check(ctx, &st, true, false)
+		if err != nil {
+			why = "It couldn't be checked: " + err.Error()
+		}
+		if why == "" {
+			continue
+		}
+		for _, o := range g {
+			reason := why
+			if o.Seq != st.Seq {
+				reason = partner(st.From, why, false)
+			}
+			res.Skipped = append(res.Skipped, Skip{From: o.From, To: o.To, Reason: reason})
+			if err := e.db.SetStepState(ctx, id, o.Seq, catalog.StepPlanned, catalog.StepSkipped, reason); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for i, st := range g {
+		done, skipped := res.Done, len(res.Skipped)
+		if err := e.applyStep(ctx, id, fixes, st, res); err != nil {
+			return err
+		}
+		if res.Done > done || len(res.Skipped) == skipped {
+			continue
+		}
+		why := res.Skipped[len(res.Skipped)-1].Reason
+		for _, o := range g[i+1:] {
+			reason := partner(st.From, why, false)
+			res.Skipped = append(res.Skipped, Skip{From: o.From, To: o.To, Reason: reason})
+			if err := e.db.SetStepState(ctx, id, o.Seq, catalog.StepPlanned, catalog.StepSkipped, reason); err != nil {
+				return err
+			}
+		}
+		for k := i - 1; k >= 0; k-- {
+			o := g[k]
+			var back Result
+			if err := e.revertStep(ctx, id, fixes, o, &back); err != nil {
+				return err
+			}
+			if back.Done == 1 {
+				res.Done--
+				res.Skipped = append(res.Skipped, Skip{From: o.From, To: o.To, Reason: partner(st.From, why, false) + " So it was put back."})
+				continue
+			}
+			e.log.Error("archive change: a step of a group couldn't be put back after its partner failed", "changeset", id,
+				"from", o.From, "to", o.To, "partner", st.From, "why", back.Skipped)
+			res.Skipped = append(res.Skipped, back.Skipped...)
+		}
+		return nil
+	}
+	return nil
 }
 
 // applyStep runs one planned step: check, journal as pending, move, then
@@ -320,16 +428,55 @@ func (e *Engine) Revert(ctx context.Context, id int64) (Result, error) {
 	return out, nil
 }
 
-// revertSteps undoes cs's done steps, newest first.
+// revertSteps undoes cs's done steps, newest first. A group's done steps
+// go back together: if one can't, none does.
 func (e *Engine) revertSteps(ctx context.Context, cs catalog.Changeset, res *Result) error {
-	for i := len(cs.Steps) - 1; i >= 0; i-- {
-		if st := cs.Steps[i]; st.State == catalog.StepDone {
-			if err := e.revertStep(ctx, cs.ID, cs.FindingID, st, res); err != nil {
+	gs := groups(cs.Steps)
+	for i := len(gs) - 1; i >= 0; i-- {
+		var done []catalog.ChangeStep
+		for _, st := range gs[i] {
+			if st.State == catalog.StepDone {
+				done = append(done, st)
+			}
+		}
+		if len(done) > 1 {
+			if why, held := e.groupHeld(ctx, done); held != nil {
+				for _, o := range done {
+					reason := why
+					if o.Seq != held.Seq {
+						reason = partner(held.To, why, true)
+					}
+					res.Skipped = append(res.Skipped, Skip{From: o.To, To: o.From, Reason: reason})
+					if err := e.db.SetStepState(ctx, cs.ID, o.Seq, catalog.StepDone, catalog.StepDone, reason); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+		}
+		for k := len(done) - 1; k >= 0; k-- {
+			if err := e.revertStep(ctx, cs.ID, cs.FindingID, done[k], res); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// groupHeld checks a group's done steps before they go back: the first one
+// that can't, and why; nil when they all can.
+func (e *Engine) groupHeld(ctx context.Context, done []catalog.ChangeStep) (string, *catalog.ChangeStep) {
+	for i := range done {
+		st := done[i]
+		why, err := e.check(ctx, &st, false, false)
+		if err != nil {
+			why = "It couldn't be checked: " + err.Error()
+		}
+		if why != "" {
+			return why, &done[i]
+		}
+	}
+	return "", nil
 }
 
 // revertStep moves one done step back: check, journal as undoing, move,
