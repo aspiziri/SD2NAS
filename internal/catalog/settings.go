@@ -35,6 +35,7 @@ const (
 	KeyBackupDir          = "backup_dir"
 	KeyArchiveSkip        = "archive_skip"
 	KeyStagingNoticeAt    = "staging_notice_at"
+	KeyArchiveChanges     = "archive_changes" // "on" | "off": the master switch for changing Archive/ (MYPR-586)
 )
 
 // DefaultArchiveSkip is the archive indexer's default skip list, as the
@@ -51,7 +52,7 @@ func (e *SettingError) Error() string {
 // settingKeys is every known key, in the order Settings and Strings use.
 var settingKeys = []string{
 	KeyDayStartsAt, KeyVerifyKnown, KeyFreeSpaceReserveGB, KeyStagingWarnDays,
-	KeyArchiveRescanAt, KeyBackupDir, KeyArchiveSkip, KeyStagingNoticeAt,
+	KeyArchiveRescanAt, KeyBackupDir, KeyArchiveSkip, KeyStagingNoticeAt, KeyArchiveChanges,
 }
 
 // SettingKeys returns every known setting key, in a fixed order.
@@ -67,6 +68,7 @@ type Settings struct {
 	BackupDir       string        // "" = <photos>/Management/SD2NAS (the indexer resolves it)
 	ArchiveSkip     string        // canonical archive_skip text
 	StagingNoticeAt time.Duration // daily stale-staging check, since local midnight
+	ArchiveChanges  bool          // "Let SD2NAS change the archive": renames from the checks pages; off by default
 }
 
 // DefaultSettings returns the values used when a key is unset.
@@ -175,6 +177,13 @@ func (s *Settings) apply(key, value string) error {
 		} else {
 			reason = `want an absolute path, or "" for the default`
 		}
+	case KeyArchiveChanges:
+		switch value {
+		case "on", "off":
+			s.ArchiveChanges = value == "on"
+		default:
+			reason = `want "on" or "off"`
+		}
 	case KeyArchiveSkip:
 		entries, err := ParseArchiveSkip(value)
 		if err != nil {
@@ -206,7 +215,15 @@ func (s Settings) Strings() map[string]string {
 		KeyBackupDir:          s.BackupDir,
 		KeyArchiveSkip:        s.ArchiveSkip,
 		KeyStagingNoticeAt:    clock(s.StagingNoticeAt),
+		KeyArchiveChanges:     onOff(s.ArchiveChanges),
 	}
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
 }
 
 // Settings reads all settings, filling unset ones with defaults. Unknown keys

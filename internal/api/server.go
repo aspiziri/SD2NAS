@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aspiziri/SD2NAS/internal/archiveops"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 )
 
@@ -58,6 +59,8 @@ type Server struct {
 
 	settingsMu  sync.Mutex
 	settingsFns []func() // run after every saved settings change
+
+	ops *archiveops.Engine // MountChanges; nil: no check offers actions
 }
 
 // New builds the server and probes writable mounts once. Probing on every

@@ -210,6 +210,12 @@ func (sc *scan) run() error {
 		r.Skipped = msgArchiveUnread
 		return nil
 	}
+	// Wait before reading the catalog: the pass works from the paths it
+	// reads now, and a change to the archive being applied (Busy) moves
+	// them. The engine won't start one while a pass runs (MYPR-586).
+	if err := sc.wait(); err != nil {
+		return err
+	}
 	entries, err := s.db.ArchiveEntries(sc.ctx)
 	if err != nil {
 		return err

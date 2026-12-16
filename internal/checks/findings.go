@@ -59,19 +59,32 @@ type Finding struct {
 	Samples    []Member `json:"samples,omitempty"`
 	OffsetDays int      `json:"offset_days,omitempty"` // how many days the folder's date is off From
 	Group      string   `json:"group,omitempty"`       // year | month | days | utc: how urgent; Summary.Groups counts them
+	Cameras    []Camera `json:"cameras,omitempty"`     // the folder's dated files by camera: is the name wrong, or one camera's clock?
+
+	// Change is the changeset that fixed a fixed finding (the Fixed tab);
+	// set when listed, never stored.
+	Change *catalog.Changeset `json:"change,omitempty"`
+}
+
+// Camera is one camera's dated files in a folder.
+type Camera struct {
+	Camera string `json:"camera"` // "" = the files name none
+	Files  int    `json:"files"`
+	From   string `json:"from"` // their folder dates, YYYY-MM-DD
+	To     string `json:"to"`
 }
 
 // maxFindings is the most findings one request returns.
 const maxFindings = 5000
 
-// Findings returns check id's findings in state (open or dismissed) and how
-// many there are.
+// Findings returns check id's findings in state (open, dismissed or fixed)
+// and how many there are. A fixed one carries the changeset that fixed it.
 func (s *Service) Findings(ctx context.Context, id, state string) ([]Finding, int, error) {
 	if _, ok := s.byID[id]; !ok {
 		return nil, 0, ErrUnknownCheck
 	}
-	if state != catalog.FindingOpen && state != catalog.FindingDismissed {
-		return nil, 0, badRequest("state must be open or dismissed.")
+	if state != catalog.FindingOpen && state != catalog.FindingDismissed && state != catalog.FindingFixed {
+		return nil, 0, badRequest("state must be open, dismissed or fixed.")
 	}
 	rows, total, err := s.db.Findings(ctx, id, state, maxFindings)
 	if err != nil {
@@ -85,6 +98,21 @@ func (s *Service) Findings(ctx context.Context, id, state string) ([]Finding, in
 		}
 		out = append(out, f)
 	}
+	if state == catalog.FindingFixed && len(out) > 0 {
+		ids := make([]int64, len(out))
+		for i, f := range out {
+			ids[i] = f.ID
+		}
+		changes, err := s.db.ChangesetsOfFindings(ctx, ids)
+		if err != nil {
+			return nil, 0, err
+		}
+		for i := range out {
+			if c, ok := changes[out[i].ID]; ok {
+				out[i].Change = &c
+			}
+		}
+	}
 	return out, total, nil
 }
 
@@ -93,7 +121,7 @@ func decodeFinding(row catalog.Finding) (Finding, error) {
 	if err := json.Unmarshal([]byte(row.Data), &f); err != nil {
 		return Finding{}, fmt.Errorf("finding %d of %s: %w", row.ID, row.CheckID, err)
 	}
-	f.ID, f.Key, f.State, f.Possible, f.Folder = row.ID, row.Key, row.State, row.Possible, row.Folder
+	f.ID, f.Key, f.State, f.Possible, f.Folder, f.Change = row.ID, row.Key, row.State, row.Possible, row.Folder, nil
 	if f.Members == nil {
 		f.Members = []Member{}
 	}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/aspiziri/SD2NAS/internal/archiveops"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/media"
 )
@@ -335,7 +336,7 @@ func (s *Service) quarantineFile(ctx context.Context, c *check, m Member, kept *
 		}
 		dst = s.abs(qrel)
 		if err = os.MkdirAll(filepath.Dir(dst), 0o777); err == nil {
-			err = moveNoReplace(s.abs(m.RelPath), dst)
+			err = archiveops.MoveNoReplace(s.abs(m.RelPath), dst)
 		}
 		if err == nil {
 			break
@@ -344,7 +345,7 @@ func (s *Service) quarantineFile(ctx context.Context, c *check, m Member, kept *
 			return "", errors.Join(err, derr)
 		}
 		switch {
-		case errors.Is(err, errTaken) && try < 3:
+		case errors.Is(err, archiveops.ErrTaken) && try < 3:
 			continue
 		case errors.Is(err, syscall.EXDEV):
 			return whyOtherDisk, nil
@@ -352,7 +353,7 @@ func (s *Service) quarantineFile(ctx context.Context, c *check, m Member, kept *
 		return "", err
 	}
 	if err := s.db.RecordQuarantine(dbctx, move); err != nil {
-		if back := moveNoReplace(dst, s.abs(m.RelPath)); back != nil {
+		if back := archiveops.MoveNoReplace(dst, s.abs(m.RelPath)); back != nil {
 			return "", fmt.Errorf("%w; and moving it back from %s failed: %v", err, move.File.QPath, back)
 		}
 		if derr := s.db.DropQuarantine(dbctx, move.File.ID); derr != nil {
@@ -436,7 +437,7 @@ func (s *Service) undoPending(f catalog.QuarantineFile) error {
 	if err := os.MkdirAll(filepath.Dir(a), 0o777); err != nil {
 		return err
 	}
-	if err := moveNoReplace(q, a); err != nil {
+	if err := archiveops.MoveNoReplace(q, a); err != nil {
 		return err
 	}
 	s.log.Warn("moved a file back that a stop left half-quarantined", "path", f.RelPath)
@@ -567,9 +568,9 @@ func (s *Service) restoreFile(ctx context.Context, f catalog.QuarantineFile) (st
 	if err := os.MkdirAll(filepath.Dir(dst), 0o777); err != nil {
 		return "", err
 	}
-	if err := moveNoReplace(s.abs(f.QPath), dst); err != nil {
+	if err := archiveops.MoveNoReplace(s.abs(f.QPath), dst); err != nil {
 		switch {
-		case errors.Is(err, errTaken):
+		case errors.Is(err, archiveops.ErrTaken):
 			return whyTaken, nil
 		case errors.Is(err, syscall.EXDEV):
 			return whyOtherDisk, nil

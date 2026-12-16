@@ -5,10 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/aspiziri/SD2NAS/internal/archiveops"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/checks"
 )
@@ -19,12 +17,13 @@ const EventChecksProgress = "checks.progress"
 type checksHandlers struct {
 	svc *checks.Service
 	log *slog.Logger
+	srv *Server // its ops (MountChanges) lists each check's actions
 }
 
 // MountChecks registers /api/checks/*, /api/quarantine/* and the
 // checks.progress event, and makes Close close svc. Call it before serving.
 func (s *Server) MountChecks(svc *checks.Service) {
-	h := &checksHandlers{svc: svc, log: s.log}
+	h := &checksHandlers{svc: svc, log: s.log, srv: s}
 	s.mux.HandleFunc("GET /api/checks", h.status)
 	s.mux.HandleFunc("POST /api/checks/pause", h.pause)
 	s.mux.HandleFunc("POST /api/checks/resume", h.resume)
@@ -68,14 +67,7 @@ func (h *checksHandlers) fail(w http.ResponseWriter, what string, err error) {
 }
 
 // checkReason is the sentence after checks.ErrBadRequest's prefix.
-func checkReason(err error) string {
-	msg := err.Error()
-	if i := strings.LastIndex(msg, checks.ErrBadRequest.Error()+": "); i >= 0 {
-		msg = msg[i+len(checks.ErrBadRequest.Error())+2:]
-	}
-	r, size := utf8.DecodeRuneInString(msg)
-	return string(unicode.ToUpper(r)) + msg[size:]
-}
+func checkReason(err error) string { return reasonAfter(err, checks.ErrBadRequest) }
 
 func (h *checksHandlers) status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.svc.Status())
@@ -147,7 +139,21 @@ func (h *checksHandlers) findings(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, "list a check's findings", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"version": st.Version, "check": sum, "findings": ff, "total": total})
+	// The actions the owner may take on these findings; none while the
+	// master switch is off, so the page hides their buttons.
+	actions := []archiveops.ActionInfo{}
+	changes := false
+	if ops := h.srv.ops; ops != nil {
+		if changes, err = ops.Enabled(r.Context()); err == nil {
+			actions, err = ops.Actions(r.Context(), id)
+		}
+		if err != nil {
+			h.fail(w, "list a check's findings", err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"version": st.Version, "check": sum, "findings": ff, "total": total,
+		"actions": actions, "changes": changes})
 }
 
 type idsBody struct {

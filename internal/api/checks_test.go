@@ -161,7 +161,7 @@ func TestChecksAPIErrors(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/checks/nope/run", "", http.StatusNotFound, "There is no such check."},
 		{http.MethodGet, "/api/checks/nope/findings", "", http.StatusNotFound, "There is no such check."},
-		{http.MethodGet, "/api/checks/broken/findings?state=resolved", "", http.StatusBadRequest, "State must be open or dismissed."},
+		{http.MethodGet, "/api/checks/broken/findings?state=resolved", "", http.StatusBadRequest, "State must be open, dismissed or fixed."},
 		{http.MethodPost, "/api/checks/pause", "", http.StatusConflict, "No check is running."},
 		{http.MethodDelete, "/api/checks/broken/run", "", http.StatusConflict, "That check isn't queued or running."},
 		{http.MethodPost, "/api/checks/broken/dismiss", `{"ids":[]}`, http.StatusBadRequest, "Pick between 1 and 50000 findings."},

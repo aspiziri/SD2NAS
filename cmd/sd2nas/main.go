@@ -12,10 +12,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/aspiziri/SD2NAS/internal/api"
+	"github.com/aspiziri/SD2NAS/internal/archiveops"
 	"github.com/aspiziri/SD2NAS/internal/cardwatch"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/checks"
@@ -201,9 +203,11 @@ func run(log *slog.Logger) error {
 		srv.MountIngest(mgr, db, api.DefaultMaxWait)
 		srv.MountStaging(svc) // srv.Close closes svc
 		srv.MountForget(mgr, db, svc)
-		busy := func() bool { // Decision 13: imports and promotes go first
+		var opsRef atomic.Pointer[archiveops.Engine] // set below; a change being applied makes the indexer and the checks wait
+		busy := func() bool {                        // Decision 13: imports and promotes go first
 			running, queued := mgr.Current()
-			return running != nil || len(queued) > 0 || svc.Promotes().Running != nil
+			ops := opsRef.Load()
+			return running != nil || len(queued) > 0 || svc.Promotes().Running != nil || (ops != nil && ops.Applying())
 		}
 		// M8: the archive checks. Quarantine moves take the archive folders'
 		// name locks, so a promote and a move never share a folder.
@@ -245,6 +249,31 @@ func run(log *slog.Logger) error {
 		}
 		if chkErr == nil {
 			srv.MountChecks(chk) // srv.Close closes chk
+		}
+		// MYPR-586: changes to the archive (a folder rename from Folder/date
+		// mismatch), behind the "Let SD2NAS change the archive" switch. A
+		// change takes the same folder locks as a promote and waits for an
+		// index pass; recovery of a change a stop interrupted runs here.
+		if chkErr == nil && idxErr == nil {
+			ops, opsErr := archiveops.New(archiveops.Config{DB: db, PhotosRoot: cfg.Photos, Log: log,
+				Lock: func(names []string) (func(), error) {
+					return locks.TryLockSet(staging.HolderChanges, staging.LockSet{Names: names})
+				},
+				Held:     locks.NameHeld,
+				Scanning: func() bool { return idx.Status().Running != nil },
+				Rewrite:  checks.RewriteFinding,
+				Changed: func() {
+					if err := chk.Refresh(context.Background()); err != nil {
+						log.Error("refresh the checks after an archive change", "err", err)
+					}
+				}}, checks.Actions()...)
+			if opsErr != nil {
+				log.Error("archive changes unavailable", "err", opsErr)
+				srv.AddProblem("archive changes: " + opsErr.Error())
+			} else {
+				opsRef.Store(ops)
+				srv.MountChanges(ops)
+			}
 		}
 		ncfg := notices.Config{DB: db, Staging: svc.List, Log: log,
 			StagingReady: func() bool { st := svc.Status(); return !st.Rescanning && st.LastRescan != nil }} // PF21

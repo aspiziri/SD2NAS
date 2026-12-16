@@ -88,6 +88,8 @@ func busyMessage(b *staging.BusyError) string {
 		return name + " is being promoted."
 	case staging.HolderChecks:
 		return name + " is having files moved into or out of quarantine. Try again in a moment."
+	case staging.HolderChanges:
+		return name + " is being renamed. Try again in a moment."
 	}
 	return name + " is busy with another change. Try again in a moment."
 }

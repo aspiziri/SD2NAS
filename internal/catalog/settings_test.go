@@ -225,10 +225,10 @@ func TestSettingsStrings(t *testing.T) {
 	want := map[string]string{
 		KeyDayStartsAt: "04:00", KeyVerifyKnown: "quick", KeyFreeSpaceReserveGB: "50",
 		KeyStagingWarnDays: "30", KeyArchiveRescanAt: "03:00", KeyBackupDir: "", KeyArchiveSkip: DefaultArchiveSkip,
-		KeyStagingNoticeAt: "09:00",
+		KeyStagingNoticeAt: "09:00", KeyArchiveChanges: "off",
 	}
-	if len(keys) != len(want) || len(m) != len(want) || keys[len(keys)-1] != "staging_notice_at" {
-		t.Fatalf("%d keys, %d strings; want %d, ending staging_notice_at: %v", len(keys), len(m), len(want), keys)
+	if len(keys) != len(want) || len(m) != len(want) || keys[len(keys)-1] != "archive_changes" {
+		t.Fatalf("%d keys, %d strings; want %d, ending archive_changes: %v", len(keys), len(m), len(want), keys)
 	}
 	if !reflect.DeepEqual(m, want) {
 		t.Errorf("Strings() = %v, want %v", m, want)
@@ -313,5 +313,24 @@ func TestSettingsCases(t *testing.T) {
 		if seen[k] != 2 {
 			t.Errorf("%s has %d cases, want 2", k, seen[k])
 		}
+	}
+}
+
+// The master switch for archive changes is off until the owner turns it on.
+func TestArchiveChangesSwitch(t *testing.T) {
+	d := openTest(t)
+	ctx := t.Context()
+	if s, err := d.Settings(ctx); err != nil || s.ArchiveChanges {
+		t.Fatalf("default ArchiveChanges = %v, %v; want off", s.ArchiveChanges, err)
+	}
+	if err := d.SetSetting(ctx, KeyArchiveChanges, "on"); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := d.Settings(ctx); err != nil || !s.ArchiveChanges || s.Strings()[KeyArchiveChanges] != "on" {
+		t.Errorf("after on: %v, %v", s.ArchiveChanges, err)
+	}
+	var se *SettingError
+	if err := d.SetSetting(ctx, KeyArchiveChanges, "true"); !errors.As(err, &se) {
+		t.Errorf("true: %v, want a SettingError", err)
 	}
 }

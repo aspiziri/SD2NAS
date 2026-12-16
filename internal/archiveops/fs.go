@@ -1,0 +1,66 @@
+package archiveops
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"syscall"
+)
+
+// ErrTaken: a never-overwrite move found something at the destination already.
+var ErrTaken = errors.New("archiveops: the destination is taken")
+
+// MoveNoReplace renames file src to dst but never replaces a file at dst
+// (one a promote or an SMB client put there): it hard-links dst to src,
+// which fails when dst exists, then removes src. On a filesystem without
+// hard links it checks dst and renames, which leaves only a tiny window.
+// ErrTaken when dst exists; a move across filesystems is syscall.EXDEV.
+// Quarantine (internal/checks) and the changeset engine are its only users.
+func MoveNoReplace(src, dst string) error {
+	err := os.Link(src, dst)
+	switch {
+	case err == nil:
+		if rerr := os.Remove(src); rerr != nil {
+			// Both names point at the file: take the new one away again.
+			return errors.Join(rerr, os.Remove(dst))
+		}
+		return nil
+	case errors.Is(err, fs.ErrExist):
+		return ErrTaken
+	case errors.Is(err, syscall.EXDEV), errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	if _, lerr := os.Lstat(dst); lerr == nil {
+		return ErrTaken
+	} else if !errors.Is(lerr, fs.ErrNotExist) {
+		return lerr
+	}
+	return os.Rename(src, dst)
+}
+
+// renameDirNoReplace renames folder src to dst but never replaces anything
+// at dst: rename(2) would replace an empty folder there. It asks the kernel
+// for RENAME_NOREPLACE; where that isn't supported (another OS, a FUSE
+// filesystem that refuses the flag) it checks dst and renames, which leaves
+// only a tiny window, closed for SD2NAS's own writers by the folder locks.
+// ErrTaken when dst exists; a move across filesystems is syscall.EXDEV.
+func renameDirNoReplace(src, dst string) error {
+	err := renameNoReplace(src, dst)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrExist), errors.Is(err, syscall.ENOTEMPTY):
+		return ErrTaken
+	case !errors.Is(err, errNoRenameat2) && !errors.Is(err, syscall.ENOSYS) && !errors.Is(err, syscall.EINVAL):
+		return err
+	}
+	if _, lerr := os.Lstat(dst); lerr == nil {
+		return ErrTaken
+	} else if !errors.Is(lerr, fs.ErrNotExist) {
+		return lerr
+	}
+	return os.Rename(src, dst)
+}
+
+// errNoRenameat2: this build can't ask for RENAME_NOREPLACE.
+var errNoRenameat2 = errors.New("archiveops: renameat2 is not available")
