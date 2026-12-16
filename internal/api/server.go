@@ -187,6 +187,11 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		Paths:   map[string]PathInfo{},
 	}
 	h.Problems = append(h.Problems, s.problems...)
+	if s.ops != nil { // read live: a change can get stuck at any time, not only at startup
+		for _, id := range s.ops.Stuck() {
+			h.Problems = append(h.Problems, fmt.Sprintf("archive changes: change %d was interrupted and can't be finished or undone by itself; see the log", id))
+		}
+	}
 	if h.TZ == "" {
 		h.Warnings = append(h.Warnings, "TZ is not set: video and file times will be read as UTC")
 	}

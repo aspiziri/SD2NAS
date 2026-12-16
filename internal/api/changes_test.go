@@ -1,12 +1,18 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aspiziri/SD2NAS/internal/archiveops"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
@@ -149,5 +155,90 @@ func TestRenameFolderOverHTTP(t *testing.T) {
 	}
 	if rec := send(t, f.s, http.MethodGet, "/api/changes/999", ""); rec.Code != http.StatusNotFound {
 		t.Errorf("GET an unknown change: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A change that gets stuck while SD2NAS runs shows on /healthz at once,
+// not only after a restart.
+func TestHealthzListsStuckChangesLive(t *testing.T) {
+	photos := t.TempDir()
+	db, err := catalog.Open(filepath.Join(t.TempDir(), "sd2nas.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	ctx := t.Context()
+	const folder = "Archive/2015-06-21 - Lake"
+	pic, err := mediatest.JPEG(mediatest.ExifSpec{Make: "Apple", Model: "iPhone 6", DateTimeOriginal: "2015:06:18 10:00:00"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(photos, filepath.FromSlash(folder), "a.jpg")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, pic, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(pic)
+	if err := db.IndexAsset(ctx, catalog.Asset{SHA256: hex.EncodeToString(sum[:]), Size: fi.Size(), Kind: "image", State: catalog.StateArchived,
+		RelPath: folder + "/a.jpg", Mtime: fi.ModTime().UnixNano(), UpdatedAt: time.Now()}, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ReplaceFindings(ctx, checks.CheckFolderDates, []catalog.FindingInput{{Key: folder, Folder: folder,
+		Data: `{"key":"` + folder + `","folder":"` + folder + `","folder_date":"2015-06-21"}`}}, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// Another check's finding names the folder, so the move rewrites it.
+	if err := db.ReplaceFindings(ctx, checks.CheckDuplicates, []catalog.FindingInput{{Key: "dup", Folder: folder,
+		Data: `{"key":"dup","folder":"` + folder + `","members":[{"rel_path":"` + folder + `/a.jpg"}]}`}}, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(ctx, catalog.KeyArchiveChanges, "on"); err != nil {
+		t.Fatal(err)
+	}
+	// The catalog write fails and something takes the old name, so the folder can't go back.
+	ops, err := archiveops.New(archiveops.Config{DB: db, PhotosRoot: photos, Log: slog.New(slog.DiscardHandler),
+		Rewrite: func(f catalog.Finding, from, to string, dir bool) (catalog.Finding, bool, error) {
+			if err := os.MkdirAll(filepath.Join(photos, filepath.FromSlash(folder)), 0o755); err != nil {
+				t.Error(err)
+			}
+			return f, false, errors.New("disk full")
+		}}, checks.Actions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New("test", nil)
+	s.SetLogger(slog.New(slog.DiscardHandler))
+	s.MountChanges(ops)
+	health := func() (int, string) {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		return rec.Code, rec.Body.String()
+	}
+	if code, body := health(); code != http.StatusOK {
+		t.Fatalf("before: %d %s", code, body)
+	}
+	ff, _, err := db.Findings(ctx, checks.CheckFolderDates, catalog.FindingOpen, 1)
+	if err != nil || len(ff) != 1 {
+		t.Fatal(ff, err)
+	}
+	rec := send(t, s, http.MethodPost, "/api/changes/preview",
+		fmt.Sprintf(`{"action":"rename_folder","finding_id":%d,"input":{"date":"2015-06-18","title":"Lake"}}`, ff[0].ID))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview: %d %s", rec.Code, rec.Body)
+	}
+	var cs catalog.Changeset
+	decodeInto(t, rec, &cs)
+	if rec := send(t, s, http.MethodPost, fmt.Sprintf("/api/changes/%d/apply", cs.ID), ""); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("apply: %d %s; want the failure", rec.Code, rec.Body)
+	}
+	code, body := health()
+	if code != http.StatusServiceUnavailable || !strings.Contains(body, fmt.Sprintf("change %d was interrupted", cs.ID)) {
+		t.Errorf("after the change got stuck: %d %s", code, body)
 	}
 }

@@ -270,11 +270,8 @@ func run(log *slog.Logger) error {
 				log.Error("archive changes unavailable", "err", opsErr)
 				srv.AddProblem("archive changes: " + opsErr.Error())
 			} else {
-				for _, id := range ops.Stuck() {
-					srv.AddProblem(fmt.Sprintf("archive changes: change %d was interrupted and can't be finished or undone by itself; see the log", id))
-				}
 				opsRef.Store(ops)
-				srv.MountChanges(ops)
+				srv.MountChanges(ops) // /healthz lists its stuck changes, live
 			}
 			srv.MountArchive(idx) // srv.Close closes idx (after the staging service)
 			srv.MountSettings(db, idx, cfg.Photos)
