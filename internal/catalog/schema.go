@@ -2,7 +2,7 @@ package catalog
 
 // migrations[i] upgrades a database from user_version i to i+1. Append only;
 // never edit a migration that has shipped.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10}
 
 const schemaV1 = `
 CREATE TABLE ingests (
@@ -360,5 +360,19 @@ CREATE TABLE changeset_steps (
   state        TEXT NOT NULL CHECK (state IN ('planned','pending','done','skipped','undoing','undone')),
   reason       TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (changeset_id, seq)
+);
+`
+
+// schemaV10 (MYPR-587): file renames. A step's grp ties steps that must
+// run together or not at all (a RAW and its JPG, a Live Photo and its
+// MOV): 0 is a step on its own. rename_never lists the folders whose files
+// the owner said never to rename (the Old file names check); it lives
+// outside the findings, so a finding dropped by a run or a revert can't
+// lose it, and it follows a folder rename.
+const schemaV10 = `
+ALTER TABLE changeset_steps ADD COLUMN grp INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE rename_never (
+  folder TEXT PRIMARY KEY,
+  set_at TEXT NOT NULL
 );
 `
