@@ -980,3 +980,45 @@ func TestFailurePartWayIsSettledOrStuck(t *testing.T) {
 	}
 	e.at(renamed, lake)
 }
+
+// Review MYPR-586 (second pass) #1: rename X to Y; a later run still flags
+// Y and the owner dismisses that finding, meaning the name Y; then Revert.
+// The revert moves the Y finding's key back to X, so it meets the original
+// finding about X there: the original opens again with its id, and the
+// finding about Y goes, dismissal and all.
+func TestRevertReopensTheOriginalFinding(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	l := e.lake()
+	cs, err := e.ops.Preview(ctx, checks.ActionRenameFolder, l.folderID, renameInput("2015-06-18", "Lake Chelan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ops.Apply(ctx, cs.ID); err != nil {
+		t.Fatal(err)
+	}
+	later := checks.Finding{Key: renamed, Folder: renamed, Reason: "mismatch", Members: []checks.Member{}, FolderDate: "2015-06-18",
+		Outside: 3, Total: 4, From: "2010-01-21", To: "2010-01-23", Suggest: "2010-01-21 - Lake Chelan",
+		Samples: []checks.Member{{SHA256: l.shas[2], RelPath: renamed + "/Capture/GOPR0001.MP4", Size: 1, Kind: media.KindVideo}}}
+	ids := e.findings(checks.CheckFolderDates, catalog.FindingInput{Key: renamed, Folder: renamed, Data: jsonOf(t, later)})
+	if n, err := e.db.SetFindingState(ctx, checks.CheckFolderDates, []int64{ids[renamed]}, []string{catalog.FindingOpen}, catalog.FindingDismissed, e.now); err != nil || n != 1 {
+		t.Fatalf("dismiss: %d, %v", n, err)
+	}
+	if res, err := e.ops.Revert(ctx, cs.ID); err != nil || res.Done != 1 {
+		t.Fatalf("revert: %+v, %v", res, err)
+	}
+	counts, err := e.db.FindingCounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := counts[checks.CheckFolderDates]; c.Open != 1 || c.Dismissed != 0 || c.Fixed != 0 {
+		t.Fatalf("folder/date findings after revert: %+v; want just one, open", c)
+	}
+	f := e.finding(checks.CheckFolderDates, l.folderID)
+	if f.State != catalog.FindingOpen || f.Key != lake || !strings.Contains(f.Data, `"suggest":"2015-06-18 - Lake Chelan"`) {
+		t.Errorf("after revert: %s %q %s; want the original finding open under its key", f.State, f.Key, f.Data)
+	}
+	if ff, _ := e.db.FindingsByID(ctx, checks.CheckFolderDates, []int64{ids[renamed]}); len(ff) != 0 {
+		t.Errorf("the finding about the new name is still there: %+v", ff)
+	}
+}

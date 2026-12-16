@@ -107,7 +107,7 @@ func TestReplaceFindingsKeepsFixed(t *testing.T) {
 	if err != nil || counts["c"].Fixed != 2 || counts["c"].Open != 1 {
 		t.Fatalf("counts: %+v, %v; want 2 fixed, 1 open", counts, err)
 	}
-	// Reverting b while the new b holds the key: the newer finding stays, the reverted one goes.
+	// Reverting b while the new b holds the key: the original b opens again, with its id; the newer one goes.
 	if err := d.SetChangesetState(ctx, csB, ChangeApplied, ChangeReverting); err != nil {
 		t.Fatal(err)
 	}
@@ -116,10 +116,10 @@ func TestReplaceFindingsKeepsFixed(t *testing.T) {
 	}
 	counts, err = d.FindingCounts(ctx)
 	if err != nil || counts["c"].Fixed != 1 || counts["c"].Open != 1 {
-		t.Fatalf("after reverting b: %+v, %v; want 1 fixed (a), 1 open (the newer b)", counts, err)
+		t.Fatalf("after reverting b: %+v, %v; want 1 fixed (a), 1 open (b)", counts, err)
 	}
-	if open, _, _ := d.Findings(ctx, "c", FindingOpen, 10); open[0].Data != `{"v":2}` {
-		t.Errorf("the open b: %+v; want the newer one", open)
+	if open, _, _ := d.Findings(ctx, "c", FindingOpen, 10); open[0].ID != fixed[1].ID || open[0].Key != "b" || open[0].Data != `{"v":1}` {
+		t.Errorf("the open b: %+v; want the original finding (id %d) back under its key", open, fixed[1].ID)
 	}
 }
 

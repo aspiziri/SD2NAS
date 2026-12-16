@@ -322,11 +322,13 @@ func FixedKey(key string, changeset int64) string {
 // FinishChangeset moves changeset id from state from to state to at at,
 // in one transaction with its finding: applied marks the finding fixed
 // (from open) and moves it to FixedKey; reverted opens it again (from
-// fixed) under its live key. When a newer finding of the check holds that
-// key by then (the problem came back while fixed), the newer one stays: its
-// data is from a later run and it keeps any dismissal, and the reverted
-// one is dropped. applied sets applied_at, reverted reverted_at. A finding
-// that is gone, or in another state, is left alone.
+// fixed) under its live key, with its id and history. Another finding of
+// the check holding that key by then is dropped: the revert moved the
+// folder back to a free name, so that finding is about the changed folder
+// (the revert's path rewrite moved it here from the new name, with any
+// dismissal the owner made about that name) or stale, and the next run
+// settles its data. applied sets applied_at, reverted reverted_at. A
+// finding that is gone, or in another state, is left alone.
 func (d *DB) FinishChangeset(ctx context.Context, id int64, from, to string, at time.Time) error {
 	now := formatTime(at)
 	err := d.tx(ctx, func(tx *sql.Tx) error {
@@ -361,13 +363,13 @@ func (d *DB) FinishChangeset(ctx context.Context, id int64, from, to string, at 
 				FixedKey(key, id), now, finding.Int64, check)
 			return err
 		case ChangeReverted:
-			var newer int
-			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM check_findings WHERE check_id = ? AND key = ? AND id != ?",
-				check, key, finding.Int64).Scan(&newer); err != nil {
-				return err
+			var fixed int
+			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM check_findings WHERE id = ? AND check_id = ? AND state = 'fixed'",
+				finding.Int64, check).Scan(&fixed); err != nil || fixed == 0 {
+				return err // gone, or not fixed: left alone
 			}
-			if newer > 0 {
-				_, err = tx.ExecContext(ctx, "DELETE FROM check_findings WHERE id = ? AND check_id = ? AND state = 'fixed'", finding.Int64, check)
+			if _, err := tx.ExecContext(ctx, "DELETE FROM check_findings WHERE check_id = ? AND key = ? AND id != ?",
+				check, key, finding.Int64); err != nil {
 				return err
 			}
 			_, err = tx.ExecContext(ctx, "UPDATE check_findings SET state = 'open', key = ?, updated_at = ? WHERE id = ? AND check_id = ? AND state = 'fixed'",
