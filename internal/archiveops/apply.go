@@ -108,8 +108,17 @@ func (e *Engine) begin(cs catalog.Changeset) (release func(), err error) {
 	if e.scanning != nil && e.scanning() {
 		return nil, busy("The archive scan is running. Try again when it finishes.")
 	}
-	if e.checking != nil && e.checking() {
-		return nil, busy("A check is running. Try again when it finishes.")
+	if e.checking != nil {
+		switch e.checking() {
+		case CheckRunning:
+			return nil, busy("A check is running. Try again when it finishes.")
+		case CheckQueued:
+			return nil, busy("A check is queued to run. Try again when it finishes, or take it off the queue on the Checks page.")
+		case CheckPaused:
+			return nil, busy("A check is paused. Resume it or stop it on the Checks page, then try again.")
+		case CheckWaiting:
+			return nil, busy("A check is waiting for an import or promote to finish. Try again when the check has finished.")
+		}
 	}
 	var names []string
 	for _, st := range cs.Steps {

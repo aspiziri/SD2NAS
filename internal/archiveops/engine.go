@@ -106,9 +106,11 @@ type Config struct {
 	// waits for it, since the pass works from the paths it read at its
 	// start. nil: never.
 	Scanning func() bool
-	// Checking reports whether an archive check is running (or queued to
-	// run next): a change waits for it too, for the same reason. nil: never.
-	Checking func() bool
+	// Checking says what the archive checks are doing: "" (nothing),
+	// CheckRunning, CheckQueued, CheckPaused (by the owner) or CheckWaiting
+	// (for an import or promote). A change waits for any of them, for the
+	// same reason as for a scan. nil: never.
+	Checking func() string
 	// Rewrite moves the paths a stored finding names (internal/checks owns
 	// their JSON). nil: findings are left as they are.
 	Rewrite catalog.FindingRewrite
@@ -125,7 +127,7 @@ type Engine struct {
 	lock     func([]string) (func(), error)
 	held     func(string) bool
 	scanning func() bool
-	checking func() bool
+	checking func() string
 	rewrite  catalog.FindingRewrite
 	changed  func()
 	now      func() time.Time
@@ -143,6 +145,14 @@ type Engine struct {
 	// the apply or revert right there, as a stop of SD2NAS would.
 	crash func(point string, step catalog.ChangeStep) bool
 }
+
+// What Config.Checking reports.
+const (
+	CheckRunning = "running"
+	CheckQueued  = "queued"
+	CheckPaused  = "paused"  // by the owner
+	CheckWaiting = "waiting" // for an import or promote
+)
 
 // errCrashed is what an apply or revert returns when a test stopped it.
 var errCrashed = errors.New("archiveops: stopped (test)")

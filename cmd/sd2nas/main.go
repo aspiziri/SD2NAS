@@ -258,7 +258,7 @@ func run(log *slog.Logger) error {
 				Scanning: func() bool { return idx.Status().Running != nil },
 				Rewrite:  checks.RewriteFinding}
 			if chkErr == nil {
-				ocfg.Checking = func() bool { st := chk.Status(); return st.Running != nil || len(st.Queued) > 0 }
+				ocfg.Checking = func() string { return checksActivity(chk.Status()) }
 				ocfg.Changed = func() {
 					if err := chk.Refresh(context.Background()); err != nil {
 						log.Error("refresh the checks after an archive change", "err", err)
@@ -375,4 +375,21 @@ type thumbnailer struct{ cache *thumbs.Cache }
 
 func (t thumbnailer) Thumb(ctx context.Context, sha, path string, kind media.Kind) (string, error) {
 	return t.cache.Get(ctx, thumbs.Source{SHA256: sha, Path: path, Kind: kind}, thumbs.ThumbSize)
+}
+
+// checksActivity is what the archive checks are doing, as the changeset
+// engine words its refusal: a running check paused by the owner, one
+// waiting for an import or promote, one running, or one queued.
+func checksActivity(st checks.Status) string {
+	switch {
+	case st.Running != nil && st.Running.PausedBy == "user":
+		return archiveops.CheckPaused
+	case st.Running != nil && st.Running.PausedBy != "":
+		return archiveops.CheckWaiting
+	case st.Running != nil:
+		return archiveops.CheckRunning
+	case len(st.Queued) > 0:
+		return archiveops.CheckQueued
+	}
+	return ""
 }

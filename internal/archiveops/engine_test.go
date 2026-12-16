@@ -35,7 +35,7 @@ type env struct {
 	now      time.Time
 	held     atomic.Value // string: a path prefix reported as held
 	scanning atomic.Bool
-	checking atomic.Bool
+	checking atomic.Value // string: what Config.Checking reports
 	changed  atomic.Int32
 	ops      *archiveops.Engine
 	rewrite  catalog.FindingRewrite // nil: checks.RewriteFinding
@@ -99,7 +99,7 @@ func (e *env) engine() *archiveops.Engine {
 			return h != "" && strings.HasPrefix(rel, h)
 		},
 		Scanning: e.scanning.Load,
-		Checking: e.checking.Load,
+		Checking: func() string { s, _ := e.checking.Load().(string); return s },
 		Rewrite:  rewrite,
 		Changed:  func() { e.changed.Add(1) },
 		Now:      func() time.Time { return e.now }}, append(checks.Actions(), testRename)...)
@@ -584,11 +584,18 @@ func TestBusy(t *testing.T) {
 		t.Errorf("while a scan runs: %v, want ErrBusy", err)
 	}
 	e.scanning.Store(false)
-	e.checking.Store(true)
-	if _, err := e.ops.Apply(ctx, cs.ID); !errors.Is(err, archiveops.ErrBusy) {
-		t.Errorf("while a check runs: %v, want ErrBusy", err)
+	for state, says := range map[string]string{
+		archiveops.CheckRunning: "A check is running.",
+		archiveops.CheckQueued:  "A check is queued",
+		archiveops.CheckPaused:  "A check is paused. Resume it or stop it",
+		archiveops.CheckWaiting: "waiting for an import or promote",
+	} {
+		e.checking.Store(state)
+		if _, err := e.ops.Apply(ctx, cs.ID); !errors.Is(err, archiveops.ErrBusy) || !strings.Contains(err.Error(), says) {
+			t.Errorf("while a check is %s: %v, want ErrBusy saying %q", state, err, says)
+		}
 	}
-	e.checking.Store(false)
+	e.checking.Store("")
 	e.held.Store(renamed)
 	if _, err := e.ops.Apply(ctx, cs.ID); !errors.Is(err, archiveops.ErrBusy) {
 		t.Errorf("while a promote writes into the target: %v, want ErrBusy", err)
