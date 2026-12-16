@@ -39,6 +39,8 @@ type env struct {
 	changed  atomic.Int32
 	ops      *archiveops.Engine
 	rewrite  catalog.FindingRewrite // nil: checks.RewriteFinding
+	groupOff atomic.Bool            // test_groups is switched off
+	recheck  atomic.Value           // string: test_groups' Recheck reason
 }
 
 func newEnv(t *testing.T) *env {
@@ -85,6 +87,35 @@ var testRename = archiveops.Action{ID: "test_rename_files", CheckID: "test", Tit
 		return p, nil
 	}}
 
+// groupStep is a step of test_groups' input.
+type groupStep struct {
+	From, To string
+	Group    int
+}
+
+// testGroups is the env's action whose steps come in groups, with its own
+// switch and recheck.
+func (e *env) testGroups() archiveops.Action {
+	return archiveops.Action{ID: "test_groups", CheckID: "test", Title: "Rename pairs",
+		Plan: func(_ context.Context, req archiveops.PlanRequest) (archiveops.Plan, error) {
+			var in struct{ Steps []groupStep }
+			if err := json.Unmarshal(req.Input, &in); err != nil {
+				return archiveops.Plan{}, archiveops.BadInput("Bad input.")
+			}
+			p := archiveops.Plan{Title: "Renamed pairs"}
+			for _, s := range in.Steps {
+				p.Steps = append(p.Steps, archiveops.Step{Op: catalog.OpRename, From: s.From, To: s.To, Group: s.Group})
+			}
+			return p, nil
+		},
+		Enabled: func(context.Context) (bool, error) { return !e.groupOff.Load(), nil },
+		Recheck: func(context.Context, catalog.Changeset) (string, error) {
+			s, _ := e.recheck.Load().(string)
+			return s, nil
+		},
+	}
+}
+
 // engine builds an engine over e's catalog and photos: a new one is what a
 // restart builds, recovering what a stop left.
 func (e *env) engine() *archiveops.Engine {
@@ -102,7 +133,7 @@ func (e *env) engine() *archiveops.Engine {
 		Checking: func() string { s, _ := e.checking.Load().(string); return s },
 		Rewrite:  rewrite,
 		Changed:  func() { e.changed.Add(1) },
-		Now:      func() time.Time { return e.now }}, append(checks.Actions(), testRename)...)
+		Now:      func() time.Time { return e.now }}, append(checks.Actions(e.db, e.photos), testRename, e.testGroups())...)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -1027,5 +1058,152 @@ func TestRevertReopensTheOriginalFinding(t *testing.T) {
 	}
 	if ff, _ := e.db.FindingsByID(ctx, checks.CheckFolderDates, []int64{ids[renamed]}); len(ff) != 0 {
 		t.Errorf("the finding about the new name is still there: %+v", ff)
+	}
+}
+
+// pairs sets up two pairs in Archive/X, a finding for them, and previews
+// renaming them as two groups.
+func (e *env) pairs() (catalog.Changeset, int64) {
+	e.t.Helper()
+	for _, f := range []string{"A.ARW", "A.JPG", "B.ARW", "B.JPG"} {
+		e.archive("Archive/X/"+f, "content of "+f)
+	}
+	ids := e.findings("test", catalog.FindingInput{Key: "Archive/X", Folder: "Archive/X", Data: "{}"})
+	in, _ := json.Marshal(map[string]any{"steps": []groupStep{
+		{"Archive/X/A.ARW", "Archive/X/2024-01-01 10.00.00.ARW", 1}, {"Archive/X/A.JPG", "Archive/X/2024-01-01 10.00.00.JPG", 1},
+		{"Archive/X/B.ARW", "Archive/X/2024-01-01 11.00.00.ARW", 2}, {"Archive/X/B.JPG", "Archive/X/2024-01-01 11.00.00.JPG", 2}}})
+	cs, err := e.ops.Preview(e.t.Context(), "test_groups", ids["Archive/X"], in)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return cs, ids["Archive/X"]
+}
+
+// there lists which of names are in Archive/X on disk.
+func (e *env) there(names ...string) []string {
+	var out []string
+	for _, n := range names {
+		if _, err := os.Lstat(e.abs("Archive/X/" + n)); err == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// MYPR-587: a pair is renamed together or not at all. A JPG that changed
+// after the preview holds its RAW back; the other pair goes ahead.
+func TestGroupIsSkippedTogether(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	cs, _ := e.pairs()
+	e.write("Archive/X/A.JPG", "edited since")
+	res, err := e.ops.Apply(ctx, cs.ID)
+	if err != nil || res.Done != 2 || len(res.Skipped) != 2 {
+		t.Fatalf("apply: %+v, %v; want pair B done and pair A skipped", res, err)
+	}
+	if !strings.Contains(res.Skipped[0].Reason, "It goes with X/A.JPG") || !strings.HasPrefix(res.Skipped[1].Reason, "X/A.JPG ") {
+		t.Errorf("reasons: %+v", res.Skipped)
+	}
+	if got := e.there("A.ARW", "A.JPG", "2024-01-01 11.00.00.ARW", "2024-01-01 11.00.00.JPG"); len(got) != 4 {
+		t.Errorf("on disk: %q", got)
+	}
+}
+
+// A step that fails to move after its partner moved (something appeared in
+// its way between the checks and the move) puts the partner back.
+func TestGroupPartnerPutBackWhenAMoveFails(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	cs, _ := e.pairs()
+	archiveops.SetCrash(e.ops, func(p string, st catalog.ChangeStep) bool {
+		if p == "pending" && st.Seq == 2 {
+			e.write("Archive/X/2024-01-01 10.00.00.JPG", "in the way")
+		}
+		return false
+	})
+	res, err := e.ops.Apply(ctx, cs.ID)
+	if err != nil || res.Done != 2 {
+		t.Fatalf("apply: %+v, %v; want only pair B done", res, err)
+	}
+	if got := e.there("A.ARW", "A.JPG", "2024-01-01 10.00.00.ARW"); !slices.Equal(got, []string{"A.ARW", "A.JPG"}) {
+		t.Errorf("pair A on disk: %q; want both under their old names", got)
+	}
+	if a, err := e.db.ArchivePathAt(ctx, "Archive/X/A.ARW"); err != nil || a.RelPath != "Archive/X/A.ARW" {
+		t.Errorf("catalog: %+v, %v", a, err)
+	}
+	if !slices.ContainsFunc(res.Skipped, func(s archiveops.Skip) bool {
+		return s.From == "Archive/X/A.ARW" && strings.Contains(s.Reason, "put back")
+	}) {
+		t.Errorf("skipped: %+v", res.Skipped)
+	}
+	if err := os.Remove(e.abs("Archive/X/2024-01-01 10.00.00.JPG")); err != nil {
+		t.Fatal(err)
+	}
+	e.scanClean()
+}
+
+// Revert brings a pair back together or leaves both: a RAW changed since
+// keeps its JPG where the change put it.
+func TestGroupRevertsTogether(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	cs, _ := e.pairs()
+	if res, err := e.ops.Apply(ctx, cs.ID); err != nil || res.Done != 4 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	e.write("Archive/X/2024-01-01 10.00.00.ARW", "edited since")
+	res, err := e.ops.Revert(ctx, cs.ID)
+	if err != nil || res.Done != 2 || len(res.Skipped) != 2 {
+		t.Fatalf("revert: %+v, %v; want pair B back, pair A left", res, err)
+	}
+	if got := e.there("2024-01-01 10.00.00.ARW", "2024-01-01 10.00.00.JPG", "B.ARW", "B.JPG"); len(got) != 4 {
+		t.Errorf("on disk: %q", got)
+	}
+	if got, _ := e.ops.Changeset(ctx, cs.ID); got.State != catalog.ChangeApplied {
+		t.Errorf("change: %s; want still applied (pair A)", got.State)
+	}
+}
+
+// An action's own switch hides it and refuses its previews and applies;
+// its recheck can refuse a planned change just before it runs.
+func TestActionSwitchAndRecheck(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	cs, fid := e.pairs()
+	e.groupOff.Store(true)
+	if acts, err := e.ops.Actions(ctx, "test"); err != nil || slices.ContainsFunc(acts, func(a archiveops.ActionInfo) bool { return a.ID == "test_groups" }) {
+		t.Errorf("actions while off: %+v, %v", acts, err)
+	}
+	if _, err := e.ops.Preview(ctx, "test_groups", fid, json.RawMessage(`{"steps":[]}`)); !errors.Is(err, archiveops.ErrRefused) {
+		t.Errorf("preview while off: %v", err)
+	}
+	if _, err := e.ops.Apply(ctx, cs.ID); !errors.Is(err, archiveops.ErrRefused) {
+		t.Errorf("apply while off: %v", err)
+	}
+	e.groupOff.Store(false)
+	e.recheck.Store("Capture One traces appeared in this folder.")
+	if _, err := e.ops.Apply(ctx, cs.ID); !errors.Is(err, archiveops.ErrRefused) || !strings.Contains(err.Error(), "Capture One") {
+		t.Errorf("apply with a recheck reason: %v", err)
+	}
+	if got := e.there("A.ARW", "A.JPG", "B.ARW", "B.JPG"); len(got) != 4 {
+		t.Errorf("a refused change moved files: %q", got)
+	}
+	e.recheck.Store("")
+	if res, err := e.ops.Apply(ctx, cs.ID); err != nil || res.Done != 4 {
+		t.Errorf("apply: %+v, %v", res, err)
+	}
+}
+
+// A plan whose groups are split up is refused.
+func TestGroupsMustFollowEachOther(t *testing.T) {
+	e := newEnv(t)
+	for _, f := range []string{"A.ARW", "A.JPG", "B.ARW"} {
+		e.archive("Archive/X/"+f, "content of "+f)
+	}
+	ids := e.findings("test", catalog.FindingInput{Key: "Archive/X", Folder: "Archive/X", Data: "{}"})
+	in, _ := json.Marshal(map[string]any{"steps": []groupStep{
+		{"Archive/X/A.ARW", "Archive/X/a1.ARW", 1}, {"Archive/X/B.ARW", "Archive/X/b1.ARW", 2}, {"Archive/X/A.JPG", "Archive/X/a1.JPG", 1}}})
+	if _, err := e.ops.Preview(t.Context(), "test_groups", ids["Archive/X"], in); err == nil {
+		t.Error("a split group was planned")
 	}
 }

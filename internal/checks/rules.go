@@ -85,7 +85,8 @@ type sessionCache struct {
 }
 
 // captureOne reports whether rel's session folder (or a folder between it
-// and rel) holds a .cosessiondb: Capture One shows a removed file as offline.
+// and rel) holds a Capture One trace (isTrace: a .cosessiondb, a CaptureOne
+// folder or .cos adjustments): Capture One shows a removed file as offline.
 func (c sessionCache) captureOne(rel string) bool {
 	for dir := path.Dir(rel); dir != ArchiveDir && dir != "." && dir != "/"; dir = path.Dir(dir) {
 		has, ok := c.known[dir]
@@ -94,12 +95,7 @@ func (c sessionCache) captureOne(rel string) bool {
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				c.s.log.Warn("look for a Capture One session", "dir", dir, "err", err)
 			}
-			for _, e := range entries {
-				if strings.EqualFold(filepath.Ext(e.Name()), ".cosessiondb") {
-					has = true
-					break
-				}
-			}
+			has = slices.ContainsFunc(entries, isTrace)
 			c.known[dir] = has
 		}
 		if has {
