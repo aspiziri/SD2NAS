@@ -1343,3 +1343,52 @@ func TestCrashDuringRedoRejoinsTheGroup(t *testing.T) {
 		})
 	}
 }
+
+// Review (third pass), Could fix 1: in the last group of a change, a step
+// moves, its partner is skipped (something appeared in its way), and a
+// stop comes while applyGroup puts the first one back. The next start
+// moves it back, so the pair is applied whole or not at all; the other
+// pair stays applied.
+func TestCrashWhileApplyPutsAPartnerBack(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	cs, _ := e.pairs()
+	passes := 0
+	archiveops.SetCrash(e.ops, func(p string, st catalog.ChangeStep) bool {
+		if p == "pending" && st.Seq == 4 {
+			e.write("Archive/X/2024-01-01 11.00.00.JPG", "in the way")
+		}
+		if p == "pending" && st.Seq == 3 {
+			passes++
+		}
+		return p == "pending" && st.Seq == 3 && passes == 2 // the put-back
+	})
+	if _, err := e.ops.Apply(ctx, cs.ID); !errors.Is(err, archiveops.ErrCrashed) {
+		t.Fatalf("apply: %v, want the stop", err)
+	}
+	ops := e.engine() // the restart
+	got, err := ops.Changeset(ctx, cs.ID)
+	if err != nil || got.State != catalog.ChangeApplied {
+		t.Fatalf("after the restart: %+v, %v", got, err)
+	}
+	if s := got.Steps; s[0].State != catalog.StepDone || s[1].State != catalog.StepDone || s[2].State != catalog.StepUndone || s[3].State != catalog.StepSkipped {
+		t.Fatalf("steps: %+v; want pair A done, pair B back (undone and skipped)", s)
+	}
+	if there := e.there("B.ARW", "B.JPG", "2024-01-01 11.00.00.ARW", "2024-01-01 10.00.00.ARW", "2024-01-01 10.00.00.JPG"); !slices.Equal(there,
+		[]string{"B.ARW", "B.JPG", "2024-01-01 10.00.00.ARW", "2024-01-01 10.00.00.JPG"}) {
+		t.Fatalf("on disk: %q; want pair B under its old names", there)
+	}
+	if len(ops.Stuck()) != 0 {
+		t.Errorf("stuck: %v", ops.Stuck())
+	}
+	if err := os.Remove(e.abs("Archive/X/2024-01-01 11.00.00.JPG")); err != nil {
+		t.Fatal(err)
+	}
+	e.scanClean()
+	if res, err := ops.Revert(ctx, cs.ID); err != nil || res.Done != 2 {
+		t.Fatalf("revert: %+v, %v", res, err)
+	}
+	if there := e.there("A.ARW", "A.JPG", "B.ARW", "B.JPG"); len(there) != 4 {
+		t.Errorf("after the revert: %q", there)
+	}
+}

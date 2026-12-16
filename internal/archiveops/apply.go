@@ -755,6 +755,15 @@ func (e *Engine) settleChangeset(ctx context.Context, cs catalog.Changeset) erro
 		e.log.Warn("archive change: finished a revert a stop interrupted", "changeset", cs.ID)
 		return nil
 	}
+	// A group left with done and skipped steps (a stop while applyGroup put
+	// a step back after its partner was skipped) goes back whole, as a
+	// group with steps that never ran does.
+	if err := e.unsplit(ctx, cs); err != nil {
+		return err
+	}
+	if cs, err = e.db.Changeset(ctx, cs.ID); err != nil {
+		return err
+	}
 	if !slices.ContainsFunc(cs.Steps, func(s catalog.ChangeStep) bool { return s.State == catalog.StepPlanned }) {
 		if _, err := e.finishApply(ctx, cs.ID, res); err != nil {
 			return err
@@ -781,6 +790,34 @@ func (e *Engine) settleChangeset(ctx context.Context, cs catalog.Changeset) erro
 		return err
 	}
 	e.log.Warn("archive change: a stop interrupted a change; what it had done was undone", "changeset", cs.ID, "undone", res.Done)
+	return nil
+}
+
+// unsplit moves back the done steps of each of applying changeset cs's
+// groups that also has skipped steps: a group is applied whole or not at
+// all. A step that can't go back stays done, with the reason (and Revert
+// later brings it back by itself).
+func (e *Engine) unsplit(ctx context.Context, cs catalog.Changeset) error {
+	for _, g := range groups(cs.Steps) {
+		if len(g) < 2 || !slices.ContainsFunc(g, func(s catalog.ChangeStep) bool { return s.State == catalog.StepSkipped }) {
+			continue
+		}
+		for k := len(g) - 1; k >= 0; k-- {
+			if g[k].State != catalog.StepDone {
+				continue
+			}
+			var back Result
+			if err := e.revertStep(ctx, cs.ID, cs.FindingID, g[k], &back); err != nil {
+				return err
+			}
+			if back.Done == 1 {
+				e.log.Warn("archive change: put back a step whose partner was skipped, which a stop left done", "changeset", cs.ID, "from", g[k].From)
+			} else {
+				e.log.Error("archive change: a group stays split: a step whose partner was skipped couldn't go back", "changeset", cs.ID,
+					"from", g[k].From, "to", g[k].To, "why", back.Skipped)
+			}
+		}
+	}
 	return nil
 }
 
