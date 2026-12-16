@@ -1,7 +1,9 @@
 package archiveops
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,8 +16,10 @@ import (
 // can be undone even if the catalog is lost (safety rule 7):
 // Management/SD2NAS/Changes/<date>-<id>.tsv lists every step, and
 // <date>-<id>-undo.sh next to it moves each done step back, newest first,
-// never over anything. A revert writes <date>-<id>-revert.tsv instead. It
-// returns the TSV's path below the photos root.
+// never over anything. A revert writes <date>-<id>-revert.tsv instead. A
+// log is never overwritten: when the name is taken (a rebuilt catalog
+// starts its ids at 1 again, a second partial revert on the same day) it
+// gets -2, -3 …. It returns the TSV's path below the photos root.
 func (e *Engine) writeLog(cs catalog.Changeset, revert bool) (string, error) {
 	at := cs.AppliedAt
 	if revert {
@@ -24,14 +28,51 @@ func (e *Engine) writeLog(cs catalog.Changeset, revert bool) (string, error) {
 	if at.IsZero() {
 		at = e.now()
 	}
-	base := fmt.Sprintf("%s-%d", at.Local().Format("2006-01-02"), cs.ID)
+	stem := fmt.Sprintf("%s-%d", at.Local().Format("2006-01-02"), cs.ID)
 	if revert {
-		base += "-revert"
+		stem += "-revert"
 	}
 	dir := e.abs(catalog.ChangesRoot)
 	if err := os.MkdirAll(dir, 0o777); err != nil {
 		return "", err
 	}
+	for n := 1; n < 1000; n++ {
+		base := stem
+		if n > 1 {
+			base = fmt.Sprintf("%s-%d", stem, n)
+		}
+		tsvPath := filepath.Join(dir, base+".tsv")
+		if err := createNew(tsvPath, logTSV(cs, base, at, revert), 0o666); errors.Is(err, fs.ErrExist) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		if !revert {
+			if err := createNew(filepath.Join(dir, base+"-undo.sh"), undoScript(cs), 0o777); err != nil {
+				rerr := os.Remove(tsvPath) // keep the pair together under one name
+				if errors.Is(err, fs.ErrExist) && rerr == nil {
+					continue
+				}
+				return "", errors.Join(err, rerr)
+			}
+		}
+		return catalog.ChangesRoot + base + ".tsv", nil
+	}
+	return "", fmt.Errorf("no free name for %s in %s", stem, catalog.ChangesRoot)
+}
+
+// createNew writes a file that must not exist yet (fs.ErrExist when it does).
+func createNew(p, content string, mode os.FileMode) error {
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(content)
+	return errors.Join(err, f.Close())
+}
+
+// logTSV is the undo log of cs written under base.
+func logTSV(cs catalog.Changeset, base string, at time.Time, revert bool) string {
 	var b strings.Builder
 	verb := "applied"
 	if revert {
@@ -50,15 +91,7 @@ func (e *Engine) writeLog(cs catalog.Changeset, revert bool) (string, error) {
 		}
 		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n", s.State, kind, tsv(s.From), tsv(s.To), s.SHA256, s.Size, s.Files, tsv(s.Reason))
 	}
-	if err := os.WriteFile(filepath.Join(dir, base+".tsv"), []byte(b.String()), 0o666); err != nil {
-		return "", err
-	}
-	if !revert {
-		if err := os.WriteFile(filepath.Join(dir, base+"-undo.sh"), []byte(undoScript(cs)), 0o777); err != nil {
-			return "", err
-		}
-	}
-	return catalog.ChangesRoot + base + ".tsv", nil
+	return b.String()
 }
 
 // undoScript is a shell script that moves cs's done steps back, newest

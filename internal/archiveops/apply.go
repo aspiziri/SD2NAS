@@ -209,19 +209,32 @@ func (e *Engine) finishApply(ctx context.Context, id int64, res Result) (Result,
 	if cs, err = e.db.Changeset(ctx, id); err != nil {
 		return res, err
 	}
+	if e.stop(pointFinished, catalog.ChangeStep{}) {
+		return res, errCrashed
+	}
 	if to == catalog.ChangeApplied {
-		if rel, err := e.writeLog(cs, false); err != nil {
-			e.log.Error("archive change: write the undo log", "changeset", id, "err", err)
-			res.Warning = "The undo log couldn't be written (" + err.Error() + "). Revert still works from the Fixed tab."
-		} else if err := e.db.SetChangesetLog(ctx, id, rel); err != nil {
-			e.log.Error("archive change: record the undo log", "changeset", id, "err", err)
-		} else {
-			cs.Log = rel
+		if err := e.logApplied(ctx, &cs); err != nil {
+			res.Warning = "The undo log couldn't be written (" + err.Error() + "). Revert still works from the Fixed tab, and SD2NAS tries again at its next start."
 		}
 	}
 	res.Changeset = cs
 	e.notify()
 	return res, nil
+}
+
+// logApplied writes applied changeset cs's undo log and records where.
+func (e *Engine) logApplied(ctx context.Context, cs *catalog.Changeset) error {
+	rel, err := e.writeLog(*cs, false)
+	if err != nil {
+		e.log.Error("archive change: write the undo log", "changeset", cs.ID, "err", err)
+		return err
+	}
+	if err := e.db.SetChangesetLog(ctx, cs.ID, rel); err != nil {
+		e.log.Error("archive change: record the undo log", "changeset", cs.ID, "log", rel, "err", err)
+		return err
+	}
+	cs.Log = rel
+	return nil
 }
 
 // Revert undoes applied changeset id, newest step first. A step whose
@@ -418,6 +431,17 @@ func (e *Engine) recover(ctx context.Context) error {
 			return err
 		}
 		e.log.Warn("archive change: a stop interrupted a change; what it had done was undone", "changeset", cs.ID, "undone", res.Done)
+	}
+	// Every applied change has its undo log (safety rule 7), even one a
+	// stop interrupted between applying and writing it.
+	unlogged, err := e.db.AppliedWithoutLog(ctx)
+	if err != nil {
+		return err
+	}
+	for _, cs := range unlogged {
+		if err := e.logApplied(ctx, &cs); err == nil {
+			e.log.Warn("archive change: wrote the undo log a stop left unwritten", "changeset", cs.ID, "log", cs.Log)
+		}
 	}
 	return nil
 }

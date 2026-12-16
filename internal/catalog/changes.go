@@ -234,6 +234,12 @@ func (d *DB) ChangesetsInState(ctx context.Context, states ...string) ([]Changes
 	return d.changesets(ctx, "WHERE state IN (?"+strings.Repeat(",?", len(states)-1)+") ORDER BY id", args...)
 }
 
+// AppliedWithoutLog returns the applied changesets whose undo log was
+// never written (a stop between applying and writing it), oldest first.
+func (d *DB) AppliedWithoutLog(ctx context.Context) ([]Changeset, error) {
+	return d.changesets(ctx, "WHERE state = 'applied' AND log = '' ORDER BY id")
+}
+
 // ChangesetsOfFindings returns, for each of the finding ids that has one,
 // the newest changeset that left its planned state (the one the Fixed tab
 // shows).

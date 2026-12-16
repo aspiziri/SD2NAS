@@ -845,3 +845,81 @@ func TestPreviewsAreReplacedAndDiscarded(t *testing.T) {
 	}
 	e.at(lake, renamed)
 }
+
+// A stop after a change is applied but before its undo log is written:
+// the next start writes it (safety rule 7).
+func TestCrashBeforeUndoLog(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	l := e.lake()
+	cs, err := e.ops.Preview(ctx, checks.ActionRenameFolder, l.folderID, renameInput("2015-06-18", "Lake Chelan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	archiveops.SetCrash(e.ops, func(p string, _ catalog.ChangeStep) bool { return p == "finished" })
+	if _, err := e.ops.Apply(ctx, cs.ID); !errors.Is(err, archiveops.ErrCrashed) {
+		t.Fatalf("apply: %v, want the stop", err)
+	}
+	if got, _ := e.ops.Changeset(ctx, cs.ID); got.State != catalog.ChangeApplied || got.Log != "" {
+		t.Fatalf("after the stop: %s, log %q; want applied with no log", got.State, got.Log)
+	}
+	e.engine() // the restart
+	got, err := e.ops.Changeset(ctx, cs.ID)
+	if err != nil || got.Log == "" {
+		t.Fatalf("after the restart: %+v, %v; want the log written", got, err)
+	}
+	for _, f := range []string{got.Log, strings.TrimSuffix(got.Log, ".tsv") + "-undo.sh"} {
+		if _, err := os.Lstat(e.abs(f)); err != nil {
+			t.Errorf("undo log: %v", err)
+		}
+	}
+}
+
+// An undo log never replaces another: a rebuilt catalog starts its ids at 1
+// again, so the same name can come round on the same day.
+func TestUndoLogNeverOverwrites(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	l := e.lake()
+	day := e.now.Format("2006-01-02")
+	old := map[string]string{
+		catalog.ChangesRoot + day + "-1.tsv":       "an earlier change's log",
+		catalog.ChangesRoot + day + "-1-2-undo.sh": "an earlier change's script",
+	}
+	for rel, content := range old {
+		e.write(rel, content)
+	}
+	cs, err := e.ops.Preview(ctx, checks.ActionRenameFolder, l.folderID, renameInput("2015-06-18", "Lake Chelan"))
+	if err != nil || cs.ID != 1 {
+		t.Fatalf("preview: %+v, %v; want changeset 1", cs, err)
+	}
+	res, err := e.ops.Apply(ctx, cs.ID)
+	if err != nil || res.Warning != "" {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	if want := catalog.ChangesRoot + day + "-1-3.tsv"; res.Changeset.Log != want {
+		t.Errorf("log at %q; want %q", res.Changeset.Log, want)
+	}
+	for rel, content := range old {
+		if b, err := os.ReadFile(e.abs(rel)); err != nil || string(b) != content {
+			t.Errorf("%s: %q, %v; want it left as it was", rel, b, err)
+		}
+	}
+	if _, err := os.Lstat(e.abs(catalog.ChangesRoot + day + "-1-2.tsv")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a half-written pair was left at -1-2: %v", err)
+	}
+	b, err := os.ReadFile(e.abs(catalog.ChangesRoot + day + "-1-3-undo.sh"))
+	if err != nil || !strings.Contains(string(b), "undo '"+renamed+"' '"+lake+"'") {
+		t.Errorf("the new script: %q, %v", b, err)
+	}
+	if tsvb, _ := os.ReadFile(e.abs(res.Changeset.Log)); !strings.Contains(string(tsvb), day+"-1-3-undo.sh") {
+		t.Errorf("the log names another script: %s", tsvb)
+	}
+	// Two partial reverts on one day each keep their own revert log.
+	if _, err := e.ops.Revert(ctx, cs.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(e.abs(catalog.ChangesRoot + day + "-1-revert.tsv")); err != nil {
+		t.Errorf("revert log: %v", err)
+	}
+}

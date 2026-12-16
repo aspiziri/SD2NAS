@@ -142,9 +142,10 @@ var errCrashed = errors.New("archiveops: stopped (test)")
 
 // Journal points a test can stop at.
 const (
-	pointPending = "pending" // the step is journalled; nothing moved yet
-	pointMoved   = "moved"   // moved on disk; the catalog doesn't know yet
-	pointDone    = "done"    // moved and recorded; the changeset isn't finished
+	pointPending  = "pending"  // the step is journalled; nothing moved yet
+	pointMoved    = "moved"    // moved on disk; the catalog doesn't know yet
+	pointDone     = "done"     // moved and recorded; the changeset isn't finished
+	pointFinished = "finished" // applied; its undo log isn't written yet
 )
 
 // plannedTTL is how long a preview the owner never applied is kept.
