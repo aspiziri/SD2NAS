@@ -29,8 +29,8 @@ var mutators = map[string]bool{
 // outside it. A new writer, or a writer reaching for something new, must
 // be added here on purpose.
 var writers = map[string][]string{
-	// The changeset engine: renames in Archive/ (renameat2 for folders), and its undo logs.
-	"internal/archiveops": {"os.Link", "os.MkdirAll", "os.Remove", "os.Rename", "os.WriteFile", "syscall.Syscall6"},
+	// The changeset engine: renames in Archive/ (renameat2 for folders), and its undo logs (created, never overwritten).
+	"internal/archiveops": {"os.Link", "os.MkdirAll", "os.OpenFile", "os.Remove", "os.Rename", "syscall.Syscall6"},
 	// Quarantine: moves into and out of Management/SD2NAS/Quarantine/ and purges there.
 	"internal/checks": {"os.MkdirAll", "os.Remove"},
 	// Staging operations, and promote, which moves staging folders into new archive folders.
