@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/abema/go-mp4"
+
 	"github.com/aspiziri/SD2NAS/internal/archiveops"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/media"
@@ -517,7 +519,9 @@ func unshiftedList(before archiveops.Tags, after map[string]any, secs int64) []s
 //     same camera, size, Software and length, and a capture time moved by
 //     the shift;
 //   - a photo's picture hash (dHash) is the same, and a video's media data
-//     (its mdat payloads) the same bytes.
+//     (its mdat payloads) the same bytes;
+//   - a video's media data may have moved (MediaDataOffset) only when every
+//     chunk offset moved with it (chunksMoved).
 func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (archiveops.Verified, error) {
 	secs, err := shiftSeconds(req.Changeset)
 	if err != nil {
@@ -526,9 +530,25 @@ func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (ar
 	refuse := func(format string, args ...any) (archiveops.Verified, error) {
 		return archiveops.Verified{Why: "The shifted copy was not used: " + fmt.Sprintf(format, args...)}, nil
 	}
+	// A video's media data may move (exiftool puts moov ahead of an mdat
+	// that came first, MYPR-601) when its chunk offsets moved with it; the
+	// media bytes themselves are compared below (mdatHash).
+	tags, moved := req.After, ""
+	if ks := movedMediaData(req.Before, req.After); len(ks) > 0 && isVideoExt(req.Step.From) {
+		if moved = chunksMoved(req.Original, req.Copy); moved == "" {
+			tags = maps.Clone(req.After)
+			for _, k := range ks {
+				tags[k] = req.Before[k]
+			}
+		}
+	}
 	// Every difference goes to the log; the stored reason and the toast
 	// name the first maxShown of them.
-	if diffs := append(tagDiffs(req.Before, req.After, secs), unshiftedList(req.Tags, req.After, secs)...); len(diffs) > 0 {
+	diffs := tagDiffs(req.Before, tags, secs)
+	if moved != "" {
+		diffs = append(diffs, moved)
+	}
+	if diffs = append(diffs, unshiftedList(req.Tags, req.After, secs)...); len(diffs) > 0 {
 		return archiveops.Verified{Why: "The shifted copy was not used: " + listCapped(diffs, maxShown),
 			Detail: "The shifted copy was not used: " + listAll(diffs)}, nil
 	}
@@ -636,6 +656,13 @@ func (d shiftDeps) keepNames(ctx context.Context, seen map[string]string, sessio
 	return why, nil
 }
 
+// isVideoExt reports whether rel is an MP4 or MOV file, whose media data
+// its tracks' chunk offsets point into.
+func isVideoExt(rel string) bool {
+	ext := strings.ToLower(path.Ext(rel))
+	return ext == ".mp4" || ext == ".mov"
+}
+
 // stemOf is a file name without its last extension.
 func stemOf(name string) string {
 	b := path.Base(name)
@@ -652,17 +679,36 @@ func mdatHash(p string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
+	ms, err := mdats(f)
 	if err != nil {
 		return "", err
 	}
-	size := fi.Size()
 	h := sha256.New()
-	found := false
+	for _, m := range ms {
+		if _, err := io.Copy(h, io.NewSectionReader(f, m.start, m.size)); err != nil {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// payload is where a top-level mdat box's payload sits in its file.
+type payload struct{ start, size int64 }
+
+// mdats lists the payloads of an MP4 or MOV file's top-level mdat boxes,
+// in file order. A file with no mdat, or whose boxes don't add up to its
+// size, is an error.
+func mdats(f *os.File) ([]payload, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := fi.Size()
+	var out []payload
 	for off := int64(0); off < size; {
 		var hdr [16]byte
 		if _, err := f.ReadAt(hdr[:8], off); err != nil {
-			return "", fmt.Errorf("box at %d: %w", off, err)
+			return nil, fmt.Errorf("box at %d: %w", off, err)
 		}
 		n, head := int64(binary.BigEndian.Uint32(hdr[:4])), int64(8)
 		switch n {
@@ -670,25 +716,165 @@ func mdatHash(p string) (string, error) {
 			n = size - off
 		case 1: // a 64-bit size follows the type
 			if _, err := f.ReadAt(hdr[8:16], off+8); err != nil {
-				return "", fmt.Errorf("box at %d: %w", off, err)
+				return nil, fmt.Errorf("box at %d: %w", off, err)
 			}
 			n, head = int64(binary.BigEndian.Uint64(hdr[8:16])), 16
 		}
 		if n < head || off+n > size {
-			return "", fmt.Errorf("box %q at %d has a bad size %d", hdr[4:8], off, n)
+			return nil, fmt.Errorf("box %q at %d has a bad size %d", hdr[4:8], off, n)
 		}
 		if string(hdr[4:8]) == "mdat" {
-			found = true
-			if _, err := io.Copy(h, io.NewSectionReader(f, off+head, n-head)); err != nil {
-				return "", err
-			}
+			out = append(out, payload{start: off + head, size: n - head})
 		}
 		off += n
 	}
-	if !found {
-		return "", errors.New("no mdat box")
+	if len(out) == 0 {
+		return nil, errors.New("no mdat box")
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return out, nil
+}
+
+// mediaLayout is where an MP4 or MOV file's media data sits, and where its
+// tracks say their chunks of it start.
+type mediaLayout struct {
+	mdats  []payload  // the top-level mdat payloads, in file order
+	tracks [][]uint64 // each trak's chunk offsets (stco or co64), in file order
+	// other names a top-level box whose offsets into the media data
+	// chunkOffsets doesn't read: a fragment (moof) or a HEIF item list (meta).
+	other string
+}
+
+// readLayout reads the file at p's mediaLayout.
+func readLayout(p string) (_ mediaLayout, err error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return mediaLayout{}, err
+	}
+	defer f.Close()
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("the parser panicked: %v", r)
+		}
+	}()
+	var l mediaLayout
+	if l.mdats, err = mdats(f); err != nil {
+		return mediaLayout{}, err
+	}
+	_, err = mp4.ReadBoxStructure(f, func(h *mp4.ReadHandle) (any, error) {
+		typ := h.BoxInfo.Type.String()
+		switch {
+		case len(h.Path) == 1 && (typ == "moof" || typ == "meta"):
+			if l.other == "" {
+				l.other = typ
+			}
+		case typ == "moov" && len(h.Path) == 1, typ == "mdia", typ == "minf", typ == "stbl":
+			_, err := h.Expand()
+			return nil, err
+		case typ == "trak":
+			l.tracks = append(l.tracks, nil)
+			_, err := h.Expand()
+			return nil, err
+		case typ == "stco" || typ == "co64":
+			if len(l.tracks) == 0 {
+				return nil, nil
+			}
+			box, _, err := h.ReadPayload()
+			if err != nil {
+				return nil, err
+			}
+			t := &l.tracks[len(l.tracks)-1]
+			switch b := box.(type) {
+			case *mp4.Stco:
+				for _, o := range b.ChunkOffset {
+					*t = append(*t, uint64(o))
+				}
+			case *mp4.Co64:
+				*t = append(*t, b.ChunkOffset...)
+			}
+		}
+		return nil, nil
+	})
+	if err != nil {
+		return mediaLayout{}, err
+	}
+	return l, nil
+}
+
+// at is where offset off of the file falls in its media data: which mdat
+// payload, and how far into it (ok false: in none of them).
+func (l mediaLayout) at(off uint64) (mdat int, into int64, ok bool) {
+	for i, m := range l.mdats {
+		if off >= uint64(m.start) && off < uint64(m.start+m.size) {
+			return i, int64(off) - m.start, true
+		}
+	}
+	return 0, 0, false
+}
+
+// chunksMoved says what is wrong ("" = nothing) with a copy whose media
+// data moved (its MediaDataOffset changed: exiftool 13.30 puts the moov
+// box ahead of an mdat that came first, as every GoPro clip has it,
+// MYPR-601). Each track's chunk offsets must have moved with the media
+// data: the copy's mdat payloads are the same size, in the same order (the
+// bytes are mdatHash's to compare), its tracks have as many chunks, and
+// each chunk starts at the same place in the same payload as the
+// original's. A fragmented file or one with a HEIF item list keeps other
+// offsets into its media data, which this doesn't read, so it is refused.
+func chunksMoved(orig, cp string) string {
+	lo, err1 := readLayout(orig)
+	lc, err2 := readLayout(cp)
+	if err := errors.Join(err1, err2); err != nil {
+		return fmt.Sprintf("its video data moved, and its chunk offsets can't be read: %v", err)
+	}
+	if o := cmp.Or(lo.other, lc.other); o != "" {
+		return fmt.Sprintf("its video data moved, and SD2NAS can't check the offsets of its %s box", o)
+	}
+	if len(lc.mdats) != len(lo.mdats) {
+		return fmt.Sprintf("its video data moved, and is now in %d mdat boxes, not %d", len(lc.mdats), len(lo.mdats))
+	}
+	for i := range lo.mdats {
+		if lc.mdats[i].size != lo.mdats[i].size {
+			return fmt.Sprintf("its video data moved, and mdat box %d is now %d bytes, not %d", i+1, lc.mdats[i].size, lo.mdats[i].size)
+		}
+	}
+	if len(lc.tracks) != len(lo.tracks) {
+		return fmt.Sprintf("its video data moved, and it now has %d tracks, not %d", len(lc.tracks), len(lo.tracks))
+	}
+	n := 0
+	for t := range lo.tracks {
+		if len(lc.tracks[t]) != len(lo.tracks[t]) {
+			return fmt.Sprintf("its video data moved, and track %d now has %d chunks, not %d", t+1, len(lc.tracks[t]), len(lo.tracks[t]))
+		}
+		for c, off := range lo.tracks[t] {
+			i, into, ok := lo.at(off)
+			if !ok {
+				return fmt.Sprintf("its video data moved, and chunk %d of track %d (at %d) wasn't in its video data to begin with", c+1, t+1, off)
+			}
+			if want := uint64(lc.mdats[i].start + into); lc.tracks[t][c] != want {
+				return fmt.Sprintf("its chunk offsets didn't move with its video data (chunk %d of track %d is at %d, not %d)", c+1, t+1, lc.tracks[t][c], want)
+			}
+			n++
+		}
+	}
+	if n == 0 {
+		return "its video data moved, and it has no chunk offsets to check"
+	}
+	return ""
+}
+
+// movedMediaData lists the MediaDataOffset tags ("Group0:Group1:Name"
+// keys) whose value differs between before and after.
+func movedMediaData(before, after map[string]any) []string {
+	var out []string
+	for _, k := range slices.Sorted(maps.Keys(before)) {
+		if _, name := splitKey(k); name != "MediaDataOffset" {
+			continue
+		}
+		if a, ok := after[k]; ok && !reflect.DeepEqual(a, before[k]) {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // pictureHash is the dHash of the picture of the file at p (content sha), from its thumbnail.
@@ -739,7 +925,8 @@ func parseDate(v any) (dateValue, bool) {
 // exiftool repacks the EXIF block when it rewrites it, so a thumbnail's
 // offset can move while its bytes (compared as ThumbnailImage, read with
 // -b) stay the same. QuickTime's MediaDataOffset isn't one of them: it
-// guards the media's chunk offsets, and must stay as it was.
+// guards the media's chunk offsets, so it may change only when they all
+// moved with the media data (verify's chunksMoved).
 var layoutTags = map[string]bool{"ThumbnailOffset": true, "PreviewImageStart": true, "JpgFromRawStart": true, "OtherImageStart": true,
 	"MPImageStart": true}
 
