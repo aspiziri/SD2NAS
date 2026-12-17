@@ -32,6 +32,25 @@ func TestFormatShift(t *testing.T) {
 	}
 }
 
+// A date and a time stored apart (IPTC's DateCreated and TimeCreated) are
+// each moved by exiftool's rule; together they must move by the shift, so
+// a shift that takes the time past midnight is refused.
+func TestCompareTagsPairs(t *testing.T) {
+	before := map[string]any{"IPTC:DateCreated": "2004:02:26", "IPTC:TimeCreated": "22:30:00+01:00"}
+	ok := map[string]any{"IPTC:DateCreated": "2004:02:26", "IPTC:TimeCreated": "23:30:00+01:00"}
+	if got := compareTags(before, ok, 3600); got != "" {
+		t.Errorf("+1:00:00: %q", got)
+	}
+	past := map[string]any{"IPTC:DateCreated": "2004:02:26", "IPTC:TimeCreated": "00:30:00+01:00"}
+	if got := compareTags(before, past, 2*3600); !strings.Contains(got, "IPTC:DateCreated and IPTC:TimeCreated would end up a day apart") {
+		t.Errorf("+2:00:00 past midnight: %q", got)
+	}
+	days := map[string]any{"IPTC:DateCreated": "2008:04:05", "IPTC:TimeCreated": "22:30:00+01:00"}
+	if got := compareTags(before, days, 1500*86400); got != "" {
+		t.Errorf("+1500 days: %q", got)
+	}
+}
+
 func TestCompareTags(t *testing.T) {
 	const hour = 3600
 	before := map[string]any{
@@ -63,7 +82,7 @@ func TestCompareTags(t *testing.T) {
 		"other tag changed":    {shifted(map[string]any{"IFD0:Make": "Tampered"}), 3 * hour, "IFD0:Make changed from GoPro to Tampered"},
 		"tag added":            {shifted(map[string]any{"IFD0:Software": "x"}), 3 * hour, "IFD0:Software was added"},
 		"tag gone":             {shifted(map[string]any{"IFD0:Make": nil}), 3 * hour, "IFD0:Make is gone"},
-		"date only, part day":  {shifted(map[string]any{"GPS:GPSDateStamp": "2010:01:22"}), 3 * hour, "can't move by part of a day"},
+		"date only, part day":  {shifted(map[string]any{"GPS:GPSDateStamp": "2010:01:22"}), 3 * hour, "not as a shift of +3:00:00 moves it"},
 		"date only, whole day": {shifted(map[string]any{"ExifIFD:DateTimeOriginal": "2010:01:22 10:05:33", "XMP-xmp:CreateDate": "2010:01:22 10:05:33.12+02:00", "GPS:GPSDateStamp": "2010:01:22"}), 86400, ""},
 	} {
 		got := compareTags(before, c.after, c.secs)
@@ -504,18 +523,101 @@ func TestUnshifted(t *testing.T) {
 	const days = 1500 * 86400
 	after := map[string]any{"ExifIFD:DateTimeOriginal": "2014:03:01 10:05:33", "IPTC2:DateCreated": "2010:01:21",
 		"IPTC:TimeCreated": "10:05:33+00:00", "GPS:GPSDateStamp": "2010:01:21", "IFD0:Make": "GoPro"}
-	if got := unshifted(before, after, days); got != "IPTC2:DateCreated wasn't shifted." {
+	if got := unshifted(before, after, days, ""); got != "IPTC2:DateCreated wasn't shifted." {
 		t.Errorf("a skipped IPTC2 date: %q", got)
 	}
 	after["IPTC2:DateCreated"] = "2014:03:01"
-	if got := unshifted(before, after, days); got != "" {
+	if got := unshifted(before, after, days, ""); got != "" {
 		t.Errorf("everything moved (the time-only tag may stay under whole days): %q", got)
 	}
-	if got := unshifted(before, after, days+3600); got != "IPTC:TimeCreated wasn't shifted." {
+	if got := unshifted(before, after, days+3600, ""); got != "IPTC:TimeCreated wasn't shifted." {
 		t.Errorf("a time that should have moved: %q", got)
 	}
 	after["ExifIFD:DateTimeOriginal"] = "2010:01:21 10:05:33"
-	if got := unshifted(before, after, days+3600); !strings.Contains(got, "and 1 other date tag weren't shifted") {
+	if got := unshifted(before, after, days+3600, ""); !strings.Contains(got, "and 1 other date tag weren't shifted") {
 		t.Errorf("two missed: %q", got)
 	}
+	// A date without a time stays under a shift of part of a day (IPTC.jpg at -2:00:01).
+	iptc := archiveops.Tags{"IPTC:DateCreated": {Group0: "IPTC", Group2: "Time", Value: "2000:12:14"}}
+	if got := unshifted(iptc, map[string]any{"IPTC:DateCreated": "2000:12:14"}, -7201, ""); got != "" {
+		t.Errorf("a date without a time under -2:00:01: %q", got)
+	}
+	// Tags exiftool said it couldn't write or shift (Casio2/QVCI, Ricoh2) aren't missed ones.
+	maker := archiveops.Tags{
+		"Casio:DateTimeOriginal": {Group0: "MakerNotes", Group2: "Time", Value: "2002:04:23 14:16:12"},
+		"Ricoh:ManufactureDate1": {Group0: "MakerNotes", Group2: "Time", Value: "2004:01:01 00:00:00"},
+		"IPTC2:DateCreated":      {Group0: "IPTC", Group2: "Time", Value: "2005:12:23"},
+	}
+	same := map[string]any{"Casio:DateTimeOriginal": "2002:04:23 14:16:12", "Ricoh:ManufactureDate1": "2004:01:01 00:00:00", "IPTC2:DateCreated": "2005:12:23"}
+	said := "Warning: Sorry, Casio:DateTimeOriginal doesn't exist or isn't writable\nWarning: Shift value for Ricoh:ManufactureDate1 is not a number\n"
+	if got := unshifted(maker, same, days, said); got != "IPTC2:DateCreated wasn't shifted." {
+		t.Errorf("unwritable maker note dates: %q", got)
+	}
+	if got := unshifted(maker, same, days, said+"Warning: Sorry, IPTC:DateCreated doesn't exist or isn't writable\n"); got != "" {
+		t.Errorf("IPTC:X stands for IPTC2:X: %q", got)
+	}
+}
+
+// IPTC dates are named by the main group, once: "-IPTC:DateCreated" shifts
+// a second block's too, while its "IPTC2" group can't be written to.
+func TestShiftArgsNameIPTCByItsMainGroup(t *testing.T) {
+	cs := catalog.Changeset{ID: 1, Input: string(shiftIn("x", 86400, "", ""))}
+	args, err := shiftDeps{}.args(cs, catalog.ChangeStep{}, archiveops.Tags{
+		"IPTC:DateCreated":  {Group0: "IPTC", Group2: "Time", Value: "2005:12:23"},
+		"IPTC2:DateCreated": {Group0: "IPTC", Group2: "Time", Value: "2005:12:23"},
+	})
+	if err != nil || len(args) != 7 || args[6] != "-IPTC:DateCreated+=0:0:1 0:0:0" {
+		t.Errorf("args: %q, %v", args, err)
+	}
+}
+
+// Real camera files (testdata/exiftool: ExifTool's own test images, see its
+// README) are shifted by exiftool with the plan's arguments, and the tag
+// checks of verify accept every copy: a repacked EXIF block's moved
+// thumbnail offset, a rewritten IPTC digest, maker note dates exiftool
+// can't write, an IPTC date under a shift of hours (MYPR-588: the
+// owner's Nikon D1H shift was refused file by file). SD2NAS_SHIFT_SURVEY
+// names another folder of files to run as well.
+func TestShiftTagChecksOnCameraFiles(t *testing.T) {
+	needExiftool(t)
+	files, _ := filepath.Glob(filepath.Join("..", "..", "testdata", "exiftool", "*"))
+	if dir := os.Getenv("SD2NAS_SHIFT_SURVEY"); dir != "" {
+		more, _ := filepath.Glob(filepath.Join(dir, "*"))
+		files = append(files, more...)
+	}
+	n := 0
+	for _, src := range files {
+		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(src), "."))
+		if !shiftExts[ext] {
+			continue
+		}
+		n++
+		for _, secs := range []int64{1500*86400 + 3*3600 + 4*60 + 5, 1500 * 86400, -(2*3600 + 1)} {
+			name := filepath.Base(src) + " " + FormatShift(secs)
+			before := readTags(t, src)
+			cs := catalog.Changeset{ID: 1, Input: string(shiftIn("x", secs, "", ""))}
+			args, err := shiftDeps{}.args(cs, catalog.ChangeStep{}, before)
+			if err != nil {
+				t.Logf("%s: %v", name, err)
+				break
+			}
+			cp := filepath.Join(t.TempDir(), "copy."+ext)
+			out, err := exec.Command("exiftool", append(args, "-o", cp, src)...).CombinedOutput()
+			if err != nil {
+				t.Errorf("%s: exiftool: %v %s", name, err, out)
+				continue
+			}
+			after := readTags(t, cp)
+			if why := compareTags(before.Values(), after.Values(), secs); why != "" {
+				t.Errorf("%s: %s", name, why)
+			}
+			if why := unshifted(before, after.Values(), secs, string(out)); why != "" {
+				t.Errorf("%s: %s", name, why)
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no camera files")
+	}
+	t.Logf("%d files", n)
 }

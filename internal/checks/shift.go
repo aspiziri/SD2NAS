@@ -422,12 +422,17 @@ func (d shiftDeps) args(cs catalog.Changeset, _ catalog.ChangeStep, before archi
 	}
 	out := []string{"-q", "-P", "-wm", "w", "-api", "LargeFileSupport=1"}
 	xmp := false
+	named := map[string]bool{}
 	for _, k := range slices.Sorted(maps.Keys(before)) {
 		t := before[k]
 		if !shifts(k, t) {
 			continue
 		}
-		out = append(out, "-"+k+op+exifShift(secs))
+		if named[writeName(k, t)] {
+			continue
+		}
+		named[writeName(k, t)] = true
+		out = append(out, "-"+writeName(k, t)+op+exifShift(secs))
 		xmp = xmp || t.Group0 == "XMP"
 	}
 	if len(out) == 6 {
@@ -439,20 +444,51 @@ func (d shiftDeps) args(cs catalog.Changeset, _ catalog.ChangeStep, before archi
 	return out, nil
 }
 
+// writeName is how a shifted tag is named to exiftool: by its family 1
+// group ("IFD0:ModifyDate", "Track1:TrackCreateDate"), except IPTC's,
+// named by the main group: a second IPTC block's family 1 group ("IPTC2")
+// can't be written to, while "-IPTC:DateCreated" shifts every block's.
+func writeName(key string, t archiveops.Tag) string {
+	if t.Group0 == "IPTC" {
+		_, name, _ := strings.Cut(key, ":")
+		return "IPTC:" + name
+	}
+	return key
+}
+
+// unwritable are the tags exiftool said it couldn't write or shift (said
+// is its stderr from writing the copy): a maker note's read-only date
+// (Casio:DateTimeOriginal), or one that isn't a date to exiftool (Ricoh's
+// ManufactureDate). Its "IPTC:X" also stands for "IPTC2:X".
+var unwritableRE = regexp.MustCompile(`(?:Sorry, |Shift value for )([A-Za-z0-9-]+):([A-Za-z0-9-]+) (?:doesn't exist or isn't writable|is not a number)`)
+
+func unwritable(said string) map[string]bool {
+	out := map[string]bool{}
+	for _, m := range unwritableRE.FindAllStringSubmatch(said, -1) {
+		out[m[1]+":"+m[2]] = true
+	}
+	return out
+}
+
 // unshifted says which date tag of before that args named (shifts) is
 // unchanged in after ("" = none): exiftool can skip a tag it was asked to
-// shift (a second IPTC block, IPTC2:DateCreated, isn't writable), and
-// compareTags alone would take an unchanged tag as fine. A time without a
-// date may stay as it was under a shift of whole days.
-func unshifted(before archiveops.Tags, after map[string]any, secs int64) string {
+// shift, and compareTags alone would take an unchanged tag as fine. Not
+// counted: maker notes' dates, often read-only or not dates to exiftool
+// (Casio's, Ricoh's), which it may leave without a word, as its "time:all"
+// did; the tags exiftool said it couldn't write or shift (unwritable); a
+// time without a date under a shift of whole days; a date without a time
+// under a shift of less than a day.
+func unshifted(before archiveops.Tags, after map[string]any, secs int64, said string) string {
+	skip := unwritable(said)
 	var missed []string
 	for _, k := range slices.Sorted(maps.Keys(before)) {
 		t := before[k]
-		if !shifts(k, t) {
+		if !shifts(k, t) || t.Group0 == "MakerNotes" || skip[k] || skip[writeName(k, t)] {
 			continue
 		}
-		if d, _ := parseDate(t.Value); !d.date && secs%86400 == 0 {
-			continue
+		d, _ := parseDate(t.Value)
+		if !d.date && secs%86400 == 0 || !d.time && secs < 86400 && secs > -86400 {
+			continue // a time under whole days, or a date under less than a day, stays
 		}
 		if reflect.DeepEqual(after[k], t.Value) {
 			missed = append(missed, k)
@@ -489,7 +525,7 @@ func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (ar
 	if why := compareTags(req.Before, req.After, secs); why != "" {
 		return refuse("%s", why)
 	}
-	if why := unshifted(req.Tags, req.After, secs); why != "" {
+	if why := unshifted(req.Tags, req.After, secs, req.Said); why != "" {
 		return refuse("%s", why)
 	}
 	found, err := d.db.AssetsByHash(ctx, []string{req.Step.SHA256})
@@ -695,6 +731,22 @@ func parseDate(v any) (dateValue, bool) {
 	return out, true
 }
 
+// layoutTags are where in the file a block sits, not what it holds:
+// exiftool repacks the EXIF block when it rewrites it, so a thumbnail's
+// offset can move while its bytes (compared as ThumbnailImage, read with
+// -b) stay the same. QuickTime's MediaDataOffset isn't one of them: it
+// guards the media's chunk offsets, and must stay as it was.
+var layoutTags = map[string]bool{"ThumbnailOffset": true, "PreviewImageStart": true, "JpgFromRawStart": true, "OtherImageStart": true,
+	"MPImageStart": true}
+
+// derived reports whether tag key ("Group1:Name") is computed from other
+// data a shift legitimately changes: a layout pointer (layoutTags), or the
+// digest of the IPTC block, which changes when its dates do.
+func derived(key string) bool {
+	_, name, _ := strings.Cut(key, ":")
+	return layoutTags[name] || name == "CurrentIPTCDigest" || name == "IPTCDigest"
+}
+
 // compareTags says what is wrong ("" = nothing) when after isn't before
 // with its date and time tags shifted by secs. The ExifTool group (its
 // version, its warnings about the file) isn't compared.
@@ -714,7 +766,7 @@ func compareTags(before, after map[string]any, secs int64) string {
 			}
 		}
 	}) {
-		if strings.HasPrefix(k, "ExifTool:") {
+		if strings.HasPrefix(k, "ExifTool:") || derived(k) {
 			continue
 		}
 		b, inB := before[k]
@@ -736,8 +788,11 @@ func compareTags(before, after map[string]any, secs int64) string {
 			continue
 		}
 		if !db.date || !db.time {
-			if secs%86400 != 0 || !db.date || da.t.Sub(db.t) != time.Duration(secs)*time.Second {
-				problems = append(problems, fmt.Sprintf("%s (%v) has no time or no date, so it can't move by part of a day", k, b))
+			// exiftool's rule for a date or a time stored on its own: a date
+			// moves by the shift's whole days, a time by the rest, round the
+			// clock. Where its other half sits next to it, pairs checks the two.
+			if want := shiftPart(db, secs); !da.t.Equal(want) {
+				problems = append(problems, fmt.Sprintf("%s moved from %v to %v, not as a shift of %s moves it", k, b, a, FormatShift(secs)))
 			}
 			continue
 		}
@@ -745,6 +800,7 @@ func compareTags(before, after map[string]any, secs int64) string {
 			problems = append(problems, fmt.Sprintf("%s moved from %v to %v, not by %s", k, b, a, FormatShift(secs)))
 		}
 	}
+	problems = append(problems, pairs(before, after, secs)...)
 	switch len(problems) {
 	case 0:
 		return ""
@@ -752,6 +808,56 @@ func compareTags(before, after map[string]any, secs int64) string {
 		return problems[0] + "."
 	}
 	return fmt.Sprintf("%s, and %d other %s.", problems[0], len(problems)-1, plural(len(problems)-1, "difference", "differences"))
+}
+
+// shiftPart is where exiftool moves a date-only or time-only value d by a
+// shift of secs: a date by the shift's whole days, a time by the rest of
+// it, round the clock (on the parse's fixed day).
+func shiftPart(d dateValue, secs int64) time.Time {
+	sign := int64(1)
+	if secs < 0 {
+		sign = -1
+	}
+	days, rest := sign*(sign*secs/86400), sign*(sign*secs%86400)
+	if d.date {
+		return d.t.AddDate(0, 0, int(days))
+	}
+	t := d.t.Add(time.Duration(rest) * time.Second)
+	return time.Date(d.t.Year(), d.t.Month(), d.t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
+}
+
+// pairs checks the dates stored apart from their times, in the same group
+// (IPTC's DateCreated and TimeCreated, a maker note's Date and Time): taken
+// together, each pair must have moved by exactly the shift. exiftool moves
+// the two halves on their own, so a shift that takes the time past
+// midnight leaves the pair a day off, and that copy is refused.
+func pairs(before, after map[string]any, secs int64) []string {
+	var out []string
+	for _, k := range slices.Sorted(maps.Keys(before)) {
+		dk := k
+		g, name, _ := strings.Cut(dk, ":")
+		if !strings.Contains(name, "Date") {
+			continue
+		}
+		tk := g + ":" + strings.Replace(name, "Date", "Time", 1)
+		db, ok1 := parseDate(before[dk])
+		tb, ok2 := parseDate(before[tk])
+		da, ok3 := parseDate(after[dk])
+		ta, ok4 := parseDate(after[tk])
+		if !ok1 || !ok2 || !ok3 || !ok4 || !db.date || db.time || tb.date || !tb.time || !da.date || ta.date {
+			continue
+		}
+		if reflect.DeepEqual(before[dk], after[dk]) && reflect.DeepEqual(before[tk], after[tk]) {
+			continue // not shifted (GPS's are kept on purpose)
+		}
+		at := func(d, t dateValue) time.Time {
+			return time.Date(d.t.Year(), d.t.Month(), d.t.Day(), t.t.Hour(), t.t.Minute(), t.t.Second(), 0, time.UTC)
+		}
+		if at(da, ta).Sub(at(db, tb)) != time.Duration(secs)*time.Second {
+			out = append(out, fmt.Sprintf("%s and %s would end up a day apart (the shift takes the time past midnight)", dk, tk))
+		}
+	}
+	return out
 }
 
 // shiftAction is the Shift times action on Folder/date mismatch findings.

@@ -138,6 +138,9 @@ type VerifyRequest struct {
 	Before, After map[string]any
 	// Tags are the original's tags with their groups: what Args was given.
 	Tags Tags
+	// Said is what exiftool wrote to stderr while writing the copy (its
+	// warnings: a tag it couldn't write or shift).
+	Said string
 }
 
 // Verified is what Verify found.

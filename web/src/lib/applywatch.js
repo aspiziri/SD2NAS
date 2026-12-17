@@ -7,8 +7,8 @@
 //     it failed part way and the engine has already settled the change):
 //     it throws that error, so its message reaches the owner;
 //   - there is no answer from SD2NAS (the network failed, or a proxy in
-//     front of it gave up: 502 or 504): the change itself says how it
-//     ended, polled until it isn't applying any more: { changeset };
+//     front of it gave up, with no SD2NAS error body): the change itself
+//     says how it ended, polled until it isn't applying any more: { changeset };
 //   - no file finishes for stallMs, or the polls fail (or don't answer
 //     within pollTimeoutMs) failLimit times in a row: it throws a
 //     WatchError saying the change may still finish.
@@ -27,9 +27,11 @@ export function stepsRun(changeset) {
   return { done: steps.filter((s) => !['planned', 'pending'].includes(s.state)).length, total: steps.length };
 }
 
-// answered reports whether err is SD2NAS's own answer: an HTTP status, but
-// not a proxy's "no answer from upstream" (502, 504) nor a network failure (0).
-const answered = (err) => err?.status > 0 && err.status !== 502 && err.status !== 504;
+// answered reports whether err is SD2NAS's own answer: its errors always
+// carry a JSON {error} body (api.js keeps it in err.data). A status alone
+// isn't enough: a proxy in front of it answers 502, 503, 504 or
+// Cloudflare's 520–524 of its own, while the apply may still be running.
+const answered = (err) => err?.status > 0 && typeof err.data?.error === 'string';
 
 // stallFor is how long to wait for a file to finish before calling the
 // apply stalled, for a plan whose largest file is maxBytes: 3 minutes,
@@ -79,11 +81,14 @@ export async function watchApply({ start, poll, onProgress = () => {}, intervalM
 
 // resultOf words a change that ended without its request's answer as the
 // engine's Result: its done steps, and the skipped ones with their reasons.
+// A change that ended with nothing done and no reason was put back whole:
+// SD2NAS stopped part way (a crash, a restart) and its recovery undid it.
 export function resultOf(changeset) {
   const steps = changeset?.steps ?? [];
-  return {
-    changeset,
-    done: steps.filter((s) => s.state === 'done').length,
-    skipped: steps.filter((s) => s.state === 'skipped').map((s) => ({ from: s.from, to: s.to, reason: s.reason })),
-  };
+  const done = steps.filter((s) => s.state === 'done').length;
+  let skipped = steps.filter((s) => s.state === 'skipped').map((s) => ({ from: s.from, to: s.to, reason: s.reason }));
+  if (done === 0 && !skipped.some((s) => s.reason)) {
+    skipped = [{ from: '', to: '', reason: 'SD2NAS stopped during the apply and put the files back.' }];
+  }
+  return { changeset, done, skipped };
 }

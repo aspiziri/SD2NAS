@@ -29,7 +29,7 @@ test('watchApply returns the answer and reports progress meanwhile', async () =>
 
 test('watchApply throws a refusal at once', async () => {
   const c = clock();
-  const err = new ApiError(409, 'This change was applied already.');
+  const err = new ApiError(409, 'This change was applied already.', { error: 'This change was applied already.', code: 'refused' });
   await assert.rejects(watchApply({ start: () => Promise.reject(err), poll: async () => cs('planned', ['planned']), ...c }), err);
 });
 
@@ -52,7 +52,7 @@ test('a server that stops answering becomes an error too', async () => {
 
 test('a server error is the answer: its message reaches the owner', async () => {
   const c = clock();
-  const err = new ApiError(500, 'apply a change: disk I/O error');
+  const err = new ApiError(500, 'apply a change: disk I/O error', { error: 'apply a change: disk I/O error' });
   let polls = 0;
   await assert.rejects(watchApply({ start: () => Promise.reject(err), poll: async () => { polls++; return cs('reverted', ['undone']); }, ...c }), err);
   assert.equal(polls, 0);
@@ -78,4 +78,21 @@ test('a dropped request still reports how the change ended', async () => {
 test('resultOf reads a change as an apply\'s result', () => {
   const c = { title: 't', steps: [{ seq: 1, state: 'done' }, { seq: 2, state: 'skipped', from: 'a', to: 'b', reason: 'r' }] };
   assert.deepEqual(resultOf(c), { changeset: c, done: 1, skipped: [{ from: 'a', to: 'b', reason: 'r' }] });
+});
+
+test("a proxy's error without SD2NAS's body isn't the answer: the change is", async () => {
+  for (const status of [502, 503, 504, 524]) {
+    const c = clock();
+    const done = cs('applied', ['done']);
+    const states = [cs('applying', ['planned']), done];
+    const out = await watchApply({ start: () => Promise.reject(new ApiError(status, `${status} Bad Gateway`)), poll: async () => states.shift(), ...c });
+    assert.deepEqual(out, { changeset: done }, String(status));
+  }
+});
+
+test('a change put back whole after a stop says so', async () => {
+  const c = { title: 't', steps: [{ seq: 1, state: 'undone' }, { seq: 2, state: 'planned' }] };
+  assert.equal(resultOf(c).skipped[0].reason, 'SD2NAS stopped during the apply and put the files back.');
+  const { changeToast } = await import('./checks.js');
+  assert.equal(changeToast('Applied', resultOf(c)).text, 'Nothing was changed: SD2NAS stopped during the apply and put the files back.');
 });
