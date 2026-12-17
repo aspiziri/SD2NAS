@@ -1,10 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { plural, joinList, describeError, rescanSummary, promoteSummary, promoteToast, promoteStates, missingCopies, waitingText, copyDetail, shiftSummary, monthSummary, lostTitles } from './messages.js';
+import { plural, joinList, describeError, rescanSummary, promoteSummary, promoteToast, promoteStates, missingCopies, waitingText, copyDetail, shiftSummary, monthSummary, lostTitles, toastLife } from './messages.js';
 import { ApiError } from './api.js';
 
 const scan = (o) => ({ adopted_folders: 0, added_files: 0, moved_files: 0, restored_files: 0, culled_files: 0, removed_folders: 0,
   duplicates: 0, busy_folders: 0, errors: [], skipped: '', ...o });
+
+test('toastLife: a red toast stays until it is closed', () => {
+  assert.equal(toastLife('bad', 12000), null);
+  assert.equal(toastLife('warn', 9000), 9000);
+  assert.equal(toastLife('ok', 4000), 4000);
+});
 
 test('plural and joinList', () => {
   assert.equal(plural(1, 'file', 'files'), '1 file');

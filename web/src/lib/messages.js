@@ -2,6 +2,11 @@ import { formatCount, formatBytes } from './format.js';
 
 export const plural = (n, one, many) => `${formatCount(n)} ${n === 1 ? one : many}`;
 
+// toastLife is how long a toast stays, in ms, or null: a red ('bad') one
+// says what went wrong, often at length, so it stays until it's closed
+// (MYPR-601: the owner couldn't finish reading where the log was).
+export const toastLife = (kind, ms) => (kind === 'bad' ? null : ms);
+
 export function joinList(parts) {
   if (parts.length <= 1) return parts.join('');
   return `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;

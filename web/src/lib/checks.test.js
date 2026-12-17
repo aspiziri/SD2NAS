@@ -255,7 +255,7 @@ test('a change that left many files as they were is summarised, with one example
   const skipped = Array.from({ length: 60 }, (_, i) => ({ from: `Archive/2009-03-14 - Spring Break/CIMG${3088 + i}.JPG`,
     reason: `The shifted copy was not used: Casio:PreviewImageStart changed from 2286 to ${11000 + i}.` }));
   assert.deepEqual(changeToast('Applied', { done: 0, skipped, changeset: cs }), { kind: 'bad',
-    text: "Nothing was changed: 60 files were left as they were, for example CIMG3088.JPG: The shifted copy was not used: Casio:PreviewImageStart changed from 2286 to 11000. SD2NAS's log lists each file with its reason." });
+    text: "Nothing was changed: 60 files were left as they were, for example CIMG3088.JPG: The shifted copy was not used: Casio:PreviewImageStart changed from 2286 to 11000. SD2NAS's log lists each file with its reason (on Unraid: Docker → SD2NAS → Logs)." });
   assert.equal(skippedLine(skipped.slice(0, 2)), 'The shifted copy was not used: Casio:PreviewImageStart changed from 2286 to 11000. The shifted copy was not used: Casio:PreviewImageStart changed from 2286 to 11001.');
   assert.equal(skippedLine([]), '');
 });
