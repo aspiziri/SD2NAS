@@ -456,34 +456,19 @@ func writeName(key string, t archiveops.Tag) string {
 	return key
 }
 
-// unwritable are the tags exiftool said it couldn't write or shift (said
-// is its stderr from writing the copy): a maker note's read-only date
-// (Casio:DateTimeOriginal), or one that isn't a date to exiftool (Ricoh's
-// ManufactureDate). Its "IPTC:X" also stands for "IPTC2:X".
-var unwritableRE = regexp.MustCompile(`(?:Sorry, |Shift value for )([A-Za-z0-9-]+):([A-Za-z0-9-]+) (?:doesn't exist or isn't writable|is not a number)`)
-
-func unwritable(said string) map[string]bool {
-	out := map[string]bool{}
-	for _, m := range unwritableRE.FindAllStringSubmatch(said, -1) {
-		out[m[1]+":"+m[2]] = true
-	}
-	return out
-}
-
 // unshifted says which date tag of before that args named (shifts) is
 // unchanged in after ("" = none): exiftool can skip a tag it was asked to
 // shift, and compareTags alone would take an unchanged tag as fine. Not
 // counted: maker notes' dates, often read-only or not dates to exiftool
 // (Casio's, Ricoh's), which it may leave without a word, as its "time:all"
-// did; the tags exiftool said it couldn't write or shift (unwritable); a
-// time without a date under a shift of whole days; a date without a time
-// under a shift of less than a day.
-func unshifted(before archiveops.Tags, after map[string]any, secs int64, said string) string {
-	skip := unwritable(said)
+// did (compareTags still refuses one that moved wrongly); a time without a
+// date under a shift of whole days; a date without a time under a shift of
+// less than a day. A standard date exiftool can't shift refuses the copy.
+func unshifted(before archiveops.Tags, after map[string]any, secs int64) string {
 	var missed []string
 	for _, k := range slices.Sorted(maps.Keys(before)) {
 		t := before[k]
-		if !shifts(k, t) || t.Group0 == "MakerNotes" || skip[k] || skip[writeName(k, t)] {
+		if !shifts(k, t) || t.Group0 == "MakerNotes" {
 			continue
 		}
 		d, _ := parseDate(t.Value)
@@ -525,7 +510,7 @@ func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (ar
 	if why := compareTags(req.Before, req.After, secs); why != "" {
 		return refuse("%s", why)
 	}
-	if why := unshifted(req.Tags, req.After, secs, req.Said); why != "" {
+	if why := unshifted(req.Tags, req.After, secs); why != "" {
 		return refuse("%s", why)
 	}
 	found, err := d.db.AssetsByHash(ctx, []string{req.Step.SHA256})

@@ -523,38 +523,38 @@ func TestUnshifted(t *testing.T) {
 	const days = 1500 * 86400
 	after := map[string]any{"ExifIFD:DateTimeOriginal": "2014:03:01 10:05:33", "IPTC2:DateCreated": "2010:01:21",
 		"IPTC:TimeCreated": "10:05:33+00:00", "GPS:GPSDateStamp": "2010:01:21", "IFD0:Make": "GoPro"}
-	if got := unshifted(before, after, days, ""); got != "IPTC2:DateCreated wasn't shifted." {
+	if got := unshifted(before, after, days); got != "IPTC2:DateCreated wasn't shifted." {
 		t.Errorf("a skipped IPTC2 date: %q", got)
 	}
 	after["IPTC2:DateCreated"] = "2014:03:01"
-	if got := unshifted(before, after, days, ""); got != "" {
+	if got := unshifted(before, after, days); got != "" {
 		t.Errorf("everything moved (the time-only tag may stay under whole days): %q", got)
 	}
-	if got := unshifted(before, after, days+3600, ""); got != "IPTC:TimeCreated wasn't shifted." {
+	if got := unshifted(before, after, days+3600); got != "IPTC:TimeCreated wasn't shifted." {
 		t.Errorf("a time that should have moved: %q", got)
 	}
 	after["ExifIFD:DateTimeOriginal"] = "2010:01:21 10:05:33"
-	if got := unshifted(before, after, days+3600, ""); !strings.Contains(got, "and 1 other date tag weren't shifted") {
+	if got := unshifted(before, after, days+3600); !strings.Contains(got, "and 1 other date tag weren't shifted") {
 		t.Errorf("two missed: %q", got)
 	}
 	// A date without a time stays under a shift of part of a day (IPTC.jpg at -2:00:01).
 	iptc := archiveops.Tags{"IPTC:DateCreated": {Group0: "IPTC", Group2: "Time", Value: "2000:12:14"}}
-	if got := unshifted(iptc, map[string]any{"IPTC:DateCreated": "2000:12:14"}, -7201, ""); got != "" {
+	if got := unshifted(iptc, map[string]any{"IPTC:DateCreated": "2000:12:14"}, -7201); got != "" {
 		t.Errorf("a date without a time under -2:00:01: %q", got)
 	}
-	// Tags exiftool said it couldn't write or shift (Casio2/QVCI, Ricoh2) aren't missed ones.
+	// Maker notes' dates exiftool can't write or shift (Casio, Ricoh) aren't missed ones.
 	maker := archiveops.Tags{
 		"Casio:DateTimeOriginal": {Group0: "MakerNotes", Group2: "Time", Value: "2002:04:23 14:16:12"},
 		"Ricoh:ManufactureDate1": {Group0: "MakerNotes", Group2: "Time", Value: "2004:01:01 00:00:00"},
-		"IPTC2:DateCreated":      {Group0: "IPTC", Group2: "Time", Value: "2005:12:23"},
 	}
-	same := map[string]any{"Casio:DateTimeOriginal": "2002:04:23 14:16:12", "Ricoh:ManufactureDate1": "2004:01:01 00:00:00", "IPTC2:DateCreated": "2005:12:23"}
-	said := "Warning: Sorry, Casio:DateTimeOriginal doesn't exist or isn't writable\nWarning: Shift value for Ricoh:ManufactureDate1 is not a number\n"
-	if got := unshifted(maker, same, days, said); got != "IPTC2:DateCreated wasn't shifted." {
-		t.Errorf("unwritable maker note dates: %q", got)
+	if got := unshifted(maker, map[string]any{"Casio:DateTimeOriginal": "2002:04:23 14:16:12", "Ricoh:ManufactureDate1": "2004:01:01 00:00:00"}, days); got != "" {
+		t.Errorf("maker note dates: %q", got)
 	}
-	if got := unshifted(maker, same, days, said+"Warning: Sorry, IPTC:DateCreated doesn't exist or isn't writable\n"); got != "" {
-		t.Errorf("IPTC:X stands for IPTC2:X: %q", got)
+	// A standard date exiftool couldn't write is refused, whatever it said
+	// ("Sorry, XMP-xmp:CreateDate doesn't exist or isn't writable").
+	xmp := archiveops.Tags{"XMP-xmp:CreateDate": {Group0: "XMP", Group2: "Time", Value: "2015:06:18 14:22:01.123-07:00"}}
+	if got := unshifted(xmp, map[string]any{"XMP-xmp:CreateDate": "2015:06:18 14:22:01.123-07:00"}, days); got != "XMP-xmp:CreateDate wasn't shifted." {
+		t.Errorf("an XMP date exiftool couldn't write: %q", got)
 	}
 }
 
@@ -611,7 +611,7 @@ func TestShiftTagChecksOnCameraFiles(t *testing.T) {
 			if why := compareTags(before.Values(), after.Values(), secs); why != "" {
 				t.Errorf("%s: %s", name, why)
 			}
-			if why := unshifted(before, after.Values(), secs, string(out)); why != "" {
+			if why := unshifted(before, after.Values(), secs); why != "" {
 				t.Errorf("%s: %s", name, why)
 			}
 		}

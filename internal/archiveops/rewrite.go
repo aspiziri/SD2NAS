@@ -298,7 +298,7 @@ func (e *Engine) applyRewrite(ctx context.Context, id, fixes int64, st catalog.C
 		}
 		return skip(catalog.StepPending, reason)
 	}
-	sum, size, before, said, why, err := e.writeCopy(ctx, cs, a, st, tmp)
+	sum, size, before, why, err := e.writeCopy(ctx, cs, a, st, tmp)
 	if err != nil {
 		return drop("Its new copy couldn't be written: " + err.Error())
 	}
@@ -306,7 +306,7 @@ func (e *Engine) applyRewrite(ctx context.Context, id, fixes int64, st catalog.C
 		e.log.Warn("archive change: a rewritten copy was refused", "changeset", id, "path", st.From, "why", why)
 		return drop(why)
 	}
-	verified, err := e.verifyCopy(ctx, cs, a, st, tmp, sum, before, said)
+	verified, err := e.verifyCopy(ctx, cs, a, st, tmp, sum, before)
 	if err != nil {
 		return drop("Its new copy couldn't be checked: " + err.Error())
 	}
@@ -375,57 +375,57 @@ func (e *Engine) unswap(st catalog.ChangeStep, tmp string) error {
 
 // writeCopy runs exiftool to write step st's new copy at tmp, gives it the
 // original's modified time and hashes it. why is a reason to refuse it.
-func (e *Engine) writeCopy(ctx context.Context, cs catalog.Changeset, a Action, st catalog.ChangeStep, tmp string) (sum string, size int64, before Tags, said string, why string, err error) {
+func (e *Engine) writeCopy(ctx context.Context, cs catalog.Changeset, a Action, st catalog.ChangeStep, tmp string) (sum string, size int64, before Tags, why string, err error) {
 	orig := e.abs(st.From)
 	fi, err := os.Lstat(orig)
 	if err != nil {
-		return "", 0, nil, "", "", err
+		return "", 0, nil, "", err
 	}
 	if err := os.Remove(e.abs(tmp)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", 0, nil, "", "", err // a copy an earlier attempt left
+		return "", 0, nil, "", err // a copy an earlier attempt left
 	}
 	read, err := e.readTags(ctx, fi.Size(), orig)
 	if err != nil {
-		return "", 0, nil, "", "", err
+		return "", 0, nil, "", err
 	}
 	before = read[0]
 	args, err := a.Rewrite.Args(cs, st, before)
 	if err != nil {
-		return "", 0, nil, "", sentence(err.Error()), nil
+		return "", 0, nil, sentence(err.Error()), nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, exifTimeout(fi.Size()))
 	defer cancel()
 	_, stderr, err := e.session().run(cctx, append(append([]string{}, args...), "-o", e.abs(tmp), orig))
 	if err != nil {
-		return "", 0, nil, "", "", err
+		return "", 0, nil, "", err
 	}
 	ti, err := os.Lstat(e.abs(tmp))
 	if errors.Is(err, fs.ErrNotExist) {
 		if msg := firstError(stderr); msg != "" {
-			return "", 0, nil, "", "exiftool couldn't rewrite it: " + msg, nil
+			return "", 0, nil, "exiftool couldn't rewrite it: " + msg, nil
 		}
-		return "", 0, nil, "", "exiftool found nothing to change in it.", nil
+		return "", 0, nil, "exiftool found nothing to change in it.", nil
 	}
 	if err != nil {
-		return "", 0, nil, "", "", err
+		return "", 0, nil, "", err
 	}
 	if !ti.Mode().IsRegular() {
-		return "", 0, nil, "", "", fmt.Errorf("%s is not a file", tmp)
+		return "", 0, nil, "", fmt.Errorf("%s is not a file", tmp)
 	}
 	if e.afterCopy != nil {
 		e.afterCopy(e.abs(tmp)) // tests: as if exiftool had written this
 	}
 	if err := os.Chtimes(e.abs(tmp), fi.ModTime(), fi.ModTime()); err != nil {
-		return "", 0, nil, "", "", err
+		return "", 0, nil, "", err
 	}
 	sum, size, err = hashFile(e.abs(tmp))
 	if err != nil {
-		return "", 0, nil, "", "", err
+		return "", 0, nil, "", err
 	}
 	if sum == st.SHA256 {
-		return "", 0, nil, "", "exiftool found nothing to change in it.", nil
+		return "", 0, nil, "exiftool found nothing to change in it.", nil
 	}
-	return sum, size, before, stderr, "", nil
+	return sum, size, before, "", nil
 }
 
 // firstLine is the first non-empty line of s, else def.
@@ -468,13 +468,13 @@ func (e *Engine) endSession() {
 
 // verifyCopy reads every tag of the copy with exiftool and asks the
 // action's Verify, with the original's tags read before the copy was written.
-func (e *Engine) verifyCopy(ctx context.Context, cs catalog.Changeset, a Action, st catalog.ChangeStep, tmp, sum string, before Tags, said string) (Verified, error) {
+func (e *Engine) verifyCopy(ctx context.Context, cs catalog.Changeset, a Action, st catalog.ChangeStep, tmp, sum string, before Tags) (Verified, error) {
 	after, err := e.readTags(ctx, st.Size, e.abs(tmp))
 	if err != nil {
 		return Verified{}, err
 	}
 	v, err := a.Rewrite.Verify(ctx, VerifyRequest{Changeset: cs, Step: st, Original: e.abs(st.From), Copy: e.abs(tmp),
-		NewSHA256: sum, Before: before.Values(), After: after[0].Values(), Tags: before, Said: said})
+		NewSHA256: sum, Before: before.Values(), After: after[0].Values(), Tags: before})
 	if err != nil {
 		return Verified{}, err
 	}
