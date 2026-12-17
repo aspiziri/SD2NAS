@@ -3,10 +3,15 @@ package checks
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/bits"
+	"os"
 	"path"
 	"reflect"
 	"regexp"
@@ -83,6 +88,7 @@ type ShiftInspect struct {
 // shiftDeps is what Shift times plans and checks from.
 type shiftDeps struct {
 	db     *catalog.DB
+	photos string      // the photos root: Capture One traces and same-name files are read from the disk
 	thumbs Thumbnailer // compares a photo's picture before and after; nil: photos are refused
 	now    func() time.Time
 }
@@ -231,7 +237,11 @@ func cameraName(c string) string {
 // plan shifts the chosen camera's files of the finding's folder by the
 // shift: each is a rewrite, renamed when its name starts with its old
 // capture stamp (as staging's Shift times does). A new name that is
-// taken, or that another file of the plan takes, gets -1, -2 ….
+// taken, or that another file of the plan takes, gets -1, -2 …. The name
+// is kept, and the step's note says why, where phase 2's renames would
+// not go: a file that shares its name with one the plan doesn't rename to
+// the same new name (a pair or a sidecar), a folder with Capture One
+// traces, or one the owner said never to rename files in.
 func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiveops.Plan, error) {
 	folder := req.Finding.Key
 	ff, err := d.files(ctx, folder)
@@ -251,7 +261,22 @@ func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiv
 	for _, p := range as {
 		taken[strings.ToLower(p.RelPath)] = true
 	}
+	// Names are kept where phase 2's renames would ask first (MYPR-587):
+	// a folder with Capture One traces, or one the owner said never to
+	// rename files in. The contents are still shifted.
+	keepAll, err := d.keepNames(ctx, folder)
+	if err != nil {
+		return archiveops.Plan{}, err
+	}
+	type planned struct {
+		f          shiftFile
+		newCapture time.Time
+		want       string // the new name before any -1, -2; "" = its name has no stamp to rename
+		kept       string // why its name is kept
+	}
 	plan := archiveops.Plan{Left: []catalog.LeftOut{}}
+	var ps []*planned
+	var dirs []string
 	for _, f := range ff {
 		if f.meta.Camera != camera {
 			continue
@@ -260,27 +285,81 @@ func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiv
 			plan.Left = append(plan.Left, catalog.LeftOut{Path: f.a.RelPath, Reason: f.left})
 			continue
 		}
-		newCapture := media.ShiftWall(f.meta.CaptureTime, shift)
-		if y := newCapture.Year(); y < 1970 || y > 2099 {
+		p := &planned{f: f, newCapture: media.ShiftWall(f.meta.CaptureTime, shift)}
+		if y := p.newCapture.Year(); y < 1970 || y > 2099 {
 			return archiveops.Plan{}, archiveops.BadInput("That shift moves %s to %d; capture times stay between 1970 and 2099.", path.Base(f.a.RelPath), y)
 		}
-		dir, base := path.Split(f.a.RelPath)
-		to := f.a.RelPath
 		stamp := f.a.CaptureTime // the time import named it by; files the indexer found have none, so their header's
 		if stamp.IsZero() {
 			stamp = f.meta.CaptureTime
 		}
-		if name, ok := media.ShiftedName(base, stamp, media.ShiftWall(stamp, shift)); ok {
+		if name, ok := media.ShiftedName(path.Base(f.a.RelPath), stamp, media.ShiftWall(stamp, shift)); ok {
+			p.want = name
+			p.kept = keepAll
+		}
+		ps = append(ps, p)
+		dirs = append(dirs, path.Dir(f.a.RelPath))
+	}
+	// A file with the same name as another (a RAW and its JPG, a Live
+	// Photo's MOV, a sidecar) is renamed only with every one of them, to
+	// one new name: else they would no longer go together.
+	entries, err := readEntries(d.photos, dirs)
+	if err != nil {
+		return archiveops.Plan{}, err
+	}
+	stemKey := func(rel string) string { return path.Dir(rel) + "/" + strings.ToLower(stemOf(rel)) }
+	byStem := map[string][]*planned{}
+	for _, p := range ps {
+		byStem[stemKey(p.f.a.RelPath)] = append(byStem[stemKey(p.f.a.RelPath)], p)
+	}
+	for _, p := range ps {
+		if p.want == "" || p.kept != "" {
+			continue
+		}
+		dir, stem := path.Dir(p.f.a.RelPath), strings.ToLower(stemOf(p.f.a.RelPath))
+		group := byStem[stemKey(p.f.a.RelPath)]
+		inGroup := map[string]bool{}
+		for _, q := range group {
+			inGroup[strings.ToLower(path.Base(q.f.a.RelPath))] = true
+		}
+		for _, n := range entries[dir] {
+			if strings.ToLower(stemOf(n)) != stem || inGroup[strings.ToLower(n)] {
+				continue
+			}
+			p.kept = fmt.Sprintf("it shares its name with %s, which isn't shifted with it", n)
+			break
+		}
+		for _, q := range group {
+			if p.kept == "" && (q.want == "" || !strings.EqualFold(stemOf(q.want), stemOf(p.want))) {
+				p.kept = fmt.Sprintf("it shares its name with %s, whose new name would differ", path.Base(q.f.a.RelPath))
+			}
+		}
+		if p.kept != "" {
+			for _, q := range group {
+				if q.want != "" && q.kept == "" {
+					q.kept = p.kept
+				}
+			}
+		}
+	}
+	for _, p := range ps {
+		f := p.f
+		dir := path.Dir(f.a.RelPath) + "/"
+		to := f.a.RelPath
+		note := f.meta.CaptureTime.Format(noteLayout) + " → " + p.newCapture.Format(noteLayout)
+		switch {
+		case p.want != "" && p.kept == "":
 			for n := 0; ; n++ {
-				to = dir + media.SuffixName(name, n)
+				to = dir + media.SuffixName(p.want, n)
 				if !taken[strings.ToLower(to)] {
 					break
 				}
 			}
 			taken[strings.ToLower(to)] = true
+		case p.kept != "":
+			note += " · name kept: " + p.kept
 		}
-		plan.Steps = append(plan.Steps, archiveops.Step{Op: catalog.OpRewrite, From: f.a.RelPath, To: to,
-			Note: f.meta.CaptureTime.Format(noteLayout) + " → " + newCapture.Format(noteLayout)})
+		plan.Steps = append(plan.Steps, archiveops.Step{Op: catalog.OpRewrite, From: f.a.RelPath, To: to, Note: note})
 	}
 	if len(plan.Steps) == 0 {
 		return archiveops.Plan{}, archiveops.Refuse("None of %s's files here can be shifted.", cameraName(camera))
@@ -347,7 +426,8 @@ func (d shiftDeps) args(cs catalog.Changeset, _ catalog.ChangeStep) ([]string, e
 //   - the header pass finds nothing wrong with the copy, and reads the
 //     same camera, size, Software and length, and a capture time moved by
 //     the shift;
-//   - a photo's picture hash (dHash) is the same.
+//   - a photo's picture hash (dHash) is the same, and a video's media data
+//     (its mdat payloads) the same bytes.
 func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (archiveops.Verified, error) {
 	secs, err := shiftSeconds(req.Changeset)
 	if err != nil {
@@ -397,6 +477,16 @@ func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (ar
 		if va.CreationTime.Sub(vb.CreationTime) != shift {
 			return refuse("its capture time moved by %s, not %s.", FormatShift(int64(va.CreationTime.Sub(vb.CreationTime)/time.Second)), FormatShift(secs))
 		}
+		// exiftool never touches the samples: the media data must be the
+		// same bytes, in the same order.
+		hb, err1 := mdatHash(req.Original)
+		ha, err2 := mdatHash(req.Copy)
+		if err := errors.Join(err1, err2); err != nil {
+			return refuse("its video data can't be read: %v", err)
+		}
+		if ha != hb {
+			return refuse("its video data (mdat) changed.")
+		}
 	} else if want := media.ShiftWall(before.CaptureTime, shift); wallSeconds(after.CaptureTime) != wallSeconds(want) {
 		return refuse("its capture time is %s, not %s.", after.CaptureTime.Format(noteLayout), want.Format(noteLayout))
 	}
@@ -423,6 +513,81 @@ func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (ar
 		out.Capture = media.ShiftWall(a.CaptureTime, shift) // its wall clock is what the catalog stores
 	}
 	return out, nil
+}
+
+// keepNames says why no file of folder is renamed ("" = they may be): it
+// has Capture One traces, or the owner said never to rename files there.
+func (d shiftDeps) keepNames(ctx context.Context, folder string) (string, error) {
+	never, err := d.db.RenameNever(ctx)
+	if err != nil {
+		return "", err
+	}
+	if never[folder] {
+		return "you said never to rename files in this folder", nil
+	}
+	t, err := readTraces(d.photos, folder)
+	if err != nil {
+		return "", err
+	}
+	if t.found != "" {
+		return fmt.Sprintf("the folder has Capture One files (%s)", t.found), nil
+	}
+	return "", nil
+}
+
+// stemOf is a file name without its last extension.
+func stemOf(name string) string {
+	b := path.Base(name)
+	return strings.TrimSuffix(b, path.Ext(b))
+}
+
+// mdatHash is the SHA-256 of the payloads of an MP4 or MOV file's
+// top-level mdat boxes, in order: its media samples, which a metadata
+// rewrite never changes (and must not move out of step with). A file with
+// no mdat, or whose boxes don't add up to its size, is an error.
+func mdatHash(p string) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	size := fi.Size()
+	h := sha256.New()
+	found := false
+	for off := int64(0); off < size; {
+		var hdr [16]byte
+		if _, err := f.ReadAt(hdr[:8], off); err != nil {
+			return "", fmt.Errorf("box at %d: %w", off, err)
+		}
+		n, head := int64(binary.BigEndian.Uint32(hdr[:4])), int64(8)
+		switch n {
+		case 0: // to the end of the file
+			n = size - off
+		case 1: // a 64-bit size follows the type
+			if _, err := f.ReadAt(hdr[8:16], off+8); err != nil {
+				return "", fmt.Errorf("box at %d: %w", off, err)
+			}
+			n, head = int64(binary.BigEndian.Uint64(hdr[8:16])), 16
+		}
+		if n < head || off+n > size {
+			return "", fmt.Errorf("box %q at %d has a bad size %d", hdr[4:8], off, n)
+		}
+		if string(hdr[4:8]) == "mdat" {
+			found = true
+			if _, err := io.Copy(h, io.NewSectionReader(f, off+head, n-head)); err != nil {
+				return "", err
+			}
+		}
+		off += n
+	}
+	if !found {
+		return "", errors.New("no mdat box")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // pictureHash is the dHash of the picture of the file at p (content sha), from its thumbnail.
@@ -529,8 +694,8 @@ func compareTags(before, after map[string]any, secs int64) string {
 }
 
 // shiftAction is the Shift times action on Folder/date mismatch findings.
-func shiftAction(db *catalog.DB, thumbs Thumbnailer) archiveops.Action {
-	d := shiftDeps{db: db, thumbs: thumbs, now: time.Now}
+func shiftAction(db *catalog.DB, photos string, thumbs Thumbnailer) archiveops.Action {
+	d := shiftDeps{db: db, photos: photos, thumbs: thumbs, now: time.Now}
 	return archiveops.Action{ID: ActionShiftTimes, CheckID: CheckFolderDates, Title: "Shift times", Plan: d.plan, Inspect: d.inspect,
 		Rewrite: &archiveops.Rewrite{Label: ShiftTimesLabel, Args: d.args, Verify: d.verify}}
 }

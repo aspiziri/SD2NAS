@@ -5,8 +5,9 @@
   // its dated files by camera (is the name wrong, or one camera's clock?)
   // and a suggested name. With archive changes on, Rename folder… opens the
   // check's dialog (onaction); otherwise the name can be copied. Shift
-  // times… (MYPR-588) corrects one camera's clock when a folder has more
-  // than one camera.
+  // times… (MYPR-588) corrects one camera's clock: shown for any folder
+  // with dated files, since a trip shot on one camera with a reset clock
+  // needs it as much as a mixed one.
   import Thumb from '../Thumb.svelte';
   import { toast } from '../../lib/toast.svelte.js';
   import { formatCount } from '../../lib/format.js';
@@ -53,9 +54,9 @@
                   {#each cams as line (line)}<li>{line}</li>{/each}
                 </ul>
               {/if}
-              {#if shift && cams.length > 1}
+              {#if shift && cams.length}
                 <span class="sugg small">
-                  <span class="muted">One camera's clock wrong?</span>
+                  <span class="muted">A camera's clock wrong?</span>
                   <button class="btn" onclick={() => onaction(shift.id, f)}>{shift.title}…</button>
                 </span>
               {/if}

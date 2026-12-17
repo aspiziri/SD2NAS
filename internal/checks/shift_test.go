@@ -92,9 +92,13 @@ func (e *env) lakeShift() (folder string, finding Finding) {
 	put("2010-01-21 10.05.33.ARW", "GoPro HERO3", "2010-01-21 10:05:33") // stands in for a RAW of that camera
 	put("2010-01-21 10.06.00.JPG", "GoPro HERO3", "2010-01-21 10:06:00")
 	put("GOPR0009.JPG", "GoPro HERO3", "2010-01-21 10:07:00")
+	put("2010-01-21 10.08.00.JPG", "GoPro HERO3", "2010-01-21 10:08:00") // a pair the plan renames together
+	put("2010-01-21 10.08.00.MP4", "GoPro HERO3", "2010-01-21 10:08:00")
+	put("2010-01-21 10.09.00.JPG", "GoPro HERO3", "2010-01-21 10:09:00")
+	e.write(folder+"/2010-01-21 10.09.00.xmp", []byte("a sidecar the index doesn't list"))
 	put("IMG_0001.JPG", "Apple iPhone 6", "2015-06-18 14:22:01")
-	// A file already named the new time of the first GoPro photo: its new name takes -1.
-	put("2015-06-18 13.05.33.JPG", "Apple iPhone 6", "2015-06-18 13:05:33")
+	// A file already named the new time of a GoPro photo: its new name takes -1.
+	put("2015-06-18 13.06.00.JPG", "Apple iPhone 6", "2015-06-18 13:06:00")
 	e.run(CheckFolderDates)
 	return folder, findingOf(e.t, e.findings(CheckFolderDates, catalog.FindingOpen), folder)
 }
@@ -107,7 +111,7 @@ func shiftIn(camera string, secs int64, ref, actual string) json.RawMessage {
 func TestShiftTimesPlan(t *testing.T) {
 	e := newEnv(t)
 	folder, f := e.lakeShift()
-	d := shiftDeps{db: e.db, now: func() time.Time { return e.now }}
+	d := shiftDeps{db: e.db, photos: e.photos, now: func() time.Time { return e.now }}
 	ctx := t.Context()
 	fin := catalog.Finding{ID: f.ID, Key: f.Key}
 	got, err := d.inspect(ctx, archiveops.PlanRequest{Finding: fin})
@@ -115,7 +119,7 @@ func TestShiftTimesPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := got.(ShiftInspect)
-	if len(in.Cameras) != 2 || in.Cameras[0].Camera != "GoPro HERO3" || len(in.Cameras[0].Files) != 4 || in.Cameras[0].Shiftable != 3 {
+	if len(in.Cameras) != 2 || in.Cameras[0].Camera != "GoPro HERO3" || len(in.Cameras[0].Files) != 7 || in.Cameras[0].Shiftable != 6 {
 		t.Fatalf("inspect: %+v", in)
 	}
 	const secs = 1974*86400 + 3*3600
@@ -124,9 +128,12 @@ func TestShiftTimesPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"2010-01-21 10.05.33.JPG": "2015-06-18 13.05.33-1.JPG", // the new name is taken by the iPhone photo
-		"2010-01-21 10.06.00.JPG": "2015-06-18 13.06.00.JPG",
+		"2010-01-21 10.05.33.JPG": "2010-01-21 10.05.33.JPG",   // its RAW isn't rewritten: neither half is renamed alone
+		"2010-01-21 10.06.00.JPG": "2015-06-18 13.06.00-1.JPG", // the new name is taken by the iPhone photo
 		"GOPR0009.JPG":            "GOPR0009.JPG",
+		"2010-01-21 10.08.00.JPG": "2015-06-18 13.08.00.JPG", // both halves shifted: renamed together
+		"2010-01-21 10.08.00.MP4": "2015-06-18 13.08.00.MP4",
+		"2010-01-21 10.09.00.JPG": "2010-01-21 10.09.00.JPG", // its sidecar would be left behind
 	}
 	if len(plan.Steps) != len(want) {
 		t.Fatalf("steps: %+v", plan.Steps)
@@ -136,13 +143,23 @@ func TestShiftTimesPlan(t *testing.T) {
 			t.Errorf("step %s -> %s (%s)", s.From, s.To, s.Op)
 		}
 	}
-	if plan.Steps[0].Note != "2010-01-21 10:05:33 → 2015-06-18 13:05:33" {
-		t.Errorf("note: %q", plan.Steps[0].Note)
+	notes := map[string]string{}
+	for _, s := range plan.Steps {
+		notes[path.Base(s.From)] = s.Note
+	}
+	if n := notes["2010-01-21 10.05.33.JPG"]; n != "2010-01-21 10:05:33 → 2015-06-18 13:05:33 · name kept: it shares its name with 2010-01-21 10.05.33.ARW, which isn't shifted with it" {
+		t.Errorf("note: %q", n)
+	}
+	if n := notes["2010-01-21 10.09.00.JPG"]; !strings.Contains(n, "name kept: it shares its name with 2010-01-21 10.09.00.xmp") {
+		t.Errorf("sidecar note: %q", n)
+	}
+	if n := notes["2010-01-21 10.06.00.JPG"]; strings.Contains(n, "name kept") {
+		t.Errorf("renamed note: %q", n)
 	}
 	if len(plan.Left) != 1 || !strings.HasSuffix(plan.Left[0].Path, ".ARW") || !strings.Contains(plan.Left[0].Reason, "RAW") {
 		t.Errorf("left: %+v; want the RAW", plan.Left)
 	}
-	if !strings.Contains(plan.Title, "3 files from GoPro HERO3 by +1974 days 3:00:00") {
+	if !strings.Contains(plan.Title, "6 files from GoPro HERO3 by +1974 days 3:00:00") {
 		t.Errorf("title: %q", plan.Title)
 	}
 	for name, input := range map[string]json.RawMessage{
@@ -157,6 +174,37 @@ func TestShiftTimesPlan(t *testing.T) {
 		if _, err := d.plan(ctx, archiveops.PlanRequest{Finding: fin, Input: input}); !errors.Is(err, archiveops.ErrBadRequest) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// In a folder with Capture One traces, or one the owner said never to
+// rename files in, Shift times still shifts the contents but keeps every
+// name, as phase 2's renames would ask first (MYPR-587).
+func TestShiftTimesKeepsNamesWhereRenamesAsk(t *testing.T) {
+	for name, set := range map[string]func(e *env, folder string){
+		"Capture One": func(e *env, folder string) { e.write(folder+"/Capture/Session.cosessiondb", []byte("db")) },
+		"never":       func(e *env, folder string) { _ = e.db.SetRenameNever(e.t.Context(), folder, true, e.now) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			folder, f := e.lakeShift()
+			set(e, folder)
+			d := shiftDeps{db: e.db, photos: e.photos, now: func() time.Time { return e.now }}
+			plan, err := d.plan(t.Context(), archiveops.PlanRequest{Finding: catalog.Finding{ID: f.ID, Key: f.Key},
+				Input: shiftIn("GoPro HERO3", 1974*86400+3*3600, "", "")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range plan.Steps {
+				want := map[string]string{"Capture One": "Capture One files", "never": "never to rename"}[name]
+				if s.To != s.From || strings.Contains(path.Base(s.From), "10.0") && !strings.Contains(s.Note, want) {
+					t.Errorf("%s -> %s (%s)", s.From, s.To, s.Note)
+				}
+			}
+			if len(plan.Steps) != 6 {
+				t.Errorf("steps: %d; want the contents still shifted", len(plan.Steps))
+			}
+		})
 	}
 }
 
@@ -267,5 +315,79 @@ func TestRestoreRefusesAChangesOriginal(t *testing.T) {
 	}
 	if !e.exists(q) {
 		t.Error("the original left quarantine")
+	}
+}
+
+// A video's copy must carry the same media data (mdat) as its original:
+// a copy whose samples differ is refused, even with every tag right.
+func TestShiftVerifyComparesVideoData(t *testing.T) {
+	needExiftool(t)
+	e := newEnv(t)
+	src, err := os.ReadFile(filepath.Join("..", "..", "testdata", "shift", "gopro.MP4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := "Archive/2015-06-21 - Lake Chelan/GOPR0003.MP4"
+	oldSHA := e.archive(rel, src, 0)
+	d := shiftDeps{db: e.db, photos: e.photos, now: func() time.Time { return e.now }}
+	cs := catalog.Changeset{ID: 1, Input: string(shiftIn("GoPro HERO3+ Black Edition", 3600, "", ""))}
+	st := catalog.ChangeStep{Seq: 1, From: rel, To: rel, SHA256: oldSHA}
+	args, err := d.args(cs, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := filepath.Join(t.TempDir(), "copy.MP4")
+	if out, err := exec.Command("exiftool", append(args, "-o", cp, filepath.Join(e.photos, rel))...).CombinedOutput(); err != nil {
+		t.Fatalf("exiftool: %v %s", err, out)
+	}
+	orig, err1 := mdatHash(filepath.Join(e.photos, rel))
+	got, err2 := mdatHash(cp)
+	if err := errors.Join(err1, err2); err != nil || orig != got {
+		t.Fatalf("mdat of the shifted copy: %s, original %s, %v", got, orig, err)
+	}
+	tagsOf := func(p string) map[string]any {
+		out, err := exec.Command("exiftool", "-j", "-a", "-G1", "-n", p).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all []map[string]any
+		if err := json.Unmarshal(out, &all); err != nil {
+			t.Fatal(err)
+		}
+		for k := range all[0] {
+			if strings.HasPrefix(k, "System:") || k == "SourceFile" {
+				delete(all[0], k)
+			}
+		}
+		return all[0]
+	}
+	verify := func() archiveops.Verified {
+		b, _ := os.ReadFile(cp)
+		v, err := d.verify(t.Context(), archiveops.VerifyRequest{Changeset: cs, Step: st, Original: filepath.Join(e.photos, rel), Copy: cp,
+			NewSHA256: shaOf(b), Before: tagsOf(filepath.Join(e.photos, rel)), After: tagsOf(cp)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if v := verify(); v.Why != "" {
+		t.Fatalf("a good copy: %+v", v)
+	}
+	// One byte of the samples changes: the tags are all still right.
+	b, _ := os.ReadFile(cp)
+	i := strings.Index(string(b), "mdat")
+	if i < 0 {
+		t.Fatal("no mdat")
+	}
+	b[i+4+100] ^= 0xff
+	if err := os.WriteFile(cp, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if v := verify(); !strings.Contains(v.Why, "video data (mdat) changed") {
+		t.Errorf("a copy with other samples: %+v", v)
+	}
+	// Not an MP4 at all.
+	if _, err := mdatHash(filepath.Join("..", "..", "testdata", "shift", "gopro.JPG")); err == nil {
+		t.Error("mdatHash of a JPEG")
 	}
 }
