@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -216,7 +217,8 @@ func TestHealthzListsStuckChangesLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := New("test", nil)
-	s.SetLogger(slog.New(slog.DiscardHandler))
+	var logs bytes.Buffer
+	s.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
 	s.MountChanges(ops)
 	health := func() (int, string) {
 		rec := httptest.NewRecorder()
@@ -243,5 +245,19 @@ func TestHealthzListsStuckChangesLive(t *testing.T) {
 	code, body := health()
 	if code != http.StatusServiceUnavailable || !strings.Contains(body, fmt.Sprintf("change %d was interrupted", cs.ID)) {
 		t.Errorf("after the change got stuck: %d %s", code, body)
+	}
+	// MYPR-588: every apply request and every answer that isn't a success
+	// is in the log, a refusal included.
+	if rec := send(t, s, http.MethodPost, fmt.Sprintf("/api/changes/%d/apply", cs.ID), ""); rec.Code != http.StatusConflict {
+		t.Fatalf("a second apply: %d %s; want it refused", rec.Code, rec.Body)
+	}
+	for _, want := range []string{
+		fmt.Sprintf(`msg="archive change: apply requested" changeset=%d`, cs.ID),
+		`msg="archive change: apply a change failed"`,
+		`msg="archive change: apply a change refused" reason=`,
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the log has no %s\n%s", want, logs.String())
+		}
 	}
 }

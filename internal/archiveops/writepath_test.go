@@ -32,9 +32,10 @@ var mutators = map[string]bool{
 // be added here on purpose.
 var writers = map[string][]string{
 	// The changeset engine: renames in Archive/ (renameat2 for folders), and its undo logs (created, never overwritten).
-	// Rewrites (MYPR-588): exiftool writes a new copy next to the original (os/exec, below), which gets the
-	// original's modified time; the original moves into quarantine and the copy takes its place.
-	"internal/archiveops": {"os.Chtimes", "os.Link", "os.MkdirAll", "os.OpenFile", "os.Remove", "os.Rename", "os/exec.CommandContext", "syscall.Syscall6"},
+	// Rewrites (MYPR-588): exiftool writes a new copy next to the original (one os/exec process per apply,
+	// kept open), which gets the original's modified time; the original moves into quarantine and the copy
+	// takes its place.
+	"internal/archiveops": {"os.Chtimes", "os.Link", "os.MkdirAll", "os.OpenFile", "os.Remove", "os.Rename", "os/exec.Command", "syscall.Syscall6"},
 	// Quarantine: moves into and out of Management/SD2NAS/Quarantine/ and purges there.
 	"internal/checks": {"os.MkdirAll", "os.Remove"},
 	// Staging operations, and promote, which moves staging folders into new archive folders.

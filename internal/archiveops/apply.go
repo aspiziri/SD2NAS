@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 )
@@ -55,7 +56,7 @@ func (e *Engine) Apply(ctx context.Context, id int64) (Result, error) {
 	if err := e.requireEnabled(ctx); err != nil {
 		return Result{}, err
 	}
-	e.mu.Lock()
+	e.lockFor("apply", id)
 	defer e.mu.Unlock()
 	cs, err := e.db.Changeset(ctx, id)
 	if errors.Is(err, catalog.ErrNotFound) {
@@ -99,6 +100,8 @@ func (e *Engine) Apply(ctx context.Context, id int64) (Result, error) {
 	if err := e.db.SetChangesetState(ctx, id, catalog.ChangePlanned, catalog.ChangeApplying); err != nil {
 		return Result{}, err
 	}
+	e.log.Info("archive change: applying", "changeset", id, "action", cs.Action, "title", cs.Title, "steps", len(cs.Steps))
+	defer e.endSession() // rewrite steps share one exiftool process
 	res := Result{Skipped: []Skip{}}
 	for _, g := range groups(cs.Steps) {
 		if err := e.applyGroup(ctx, id, cs.FindingID, g, &res); err != nil {
@@ -110,6 +113,19 @@ func (e *Engine) Apply(ctx context.Context, id int64) (Result, error) {
 		return out, e.failed(ctx, id, err)
 	}
 	return out, nil
+}
+
+// lockFor takes the engine's lock for an apply or revert of changeset id,
+// saying in the log when it has to wait for another change first: an
+// apply that waits there is otherwise silent.
+func (e *Engine) lockFor(what string, id int64) {
+	if e.mu.TryLock() {
+		return
+	}
+	e.log.Warn("archive change: waiting for another change to finish", "changeset", id, "for", what)
+	start := time.Now()
+	e.mu.Lock()
+	e.log.Info("archive change: the other change finished", "changeset", id, "for", what, "waited", time.Since(start).Round(time.Second))
 }
 
 // failed settles changeset id after an apply or revert failed part way (a
@@ -270,6 +286,7 @@ func (e *Engine) applyGroup(ctx context.Context, id, fixes int64, g []catalog.Ch
 			if o.Seq != st.Seq {
 				reason = partner(st.From, why, false)
 			}
+			e.log.Warn("archive change: a step was skipped", "changeset", id, "path", o.From, "why", reason)
 			res.Skipped = append(res.Skipped, Skip{From: o.From, To: o.To, Reason: reason})
 			if err := e.db.SetStepState(ctx, id, o.Seq, catalog.StepPlanned, catalog.StepSkipped, reason); err != nil {
 				return err
@@ -288,6 +305,7 @@ func (e *Engine) applyGroup(ctx context.Context, id, fixes int64, g []catalog.Ch
 		why := res.Skipped[len(res.Skipped)-1].Reason
 		for _, o := range g[i+1:] {
 			reason := partner(st.From, why, false)
+			e.log.Warn("archive change: a step was skipped", "changeset", id, "path", o.From, "why", reason)
 			res.Skipped = append(res.Skipped, Skip{From: o.From, To: o.To, Reason: reason})
 			if err := e.db.SetStepState(ctx, id, o.Seq, catalog.StepPlanned, catalog.StepSkipped, reason); err != nil {
 				return err
@@ -322,6 +340,7 @@ func (e *Engine) applyStep(ctx context.Context, id, fixes int64, st catalog.Chan
 		return e.applyRewrite(ctx, id, fixes, st, res)
 	}
 	skip := func(from, reason string) error {
+		e.log.Warn("archive change: a step was skipped", "changeset", id, "path", st.From, "why", reason)
 		res.Skipped = append(res.Skipped, Skip{From: st.From, To: st.To, Reason: reason})
 		return e.db.SetStepState(ctx, id, st.Seq, from, catalog.StepSkipped, reason)
 	}
@@ -381,6 +400,7 @@ func (e *Engine) finishApply(ctx context.Context, id int64, res Result) (Result,
 	if err := e.db.FinishChangeset(ctx, id, catalog.ChangeApplying, to, e.now()); err != nil {
 		return res, err
 	}
+	e.log.Info("archive change: finished", "changeset", id, "state", to, "done", res.Done, "skipped", len(res.Skipped))
 	if cs, err = e.db.Changeset(ctx, id); err != nil {
 		return res, err
 	}
@@ -419,7 +439,7 @@ func (e *Engine) Revert(ctx context.Context, id int64) (Result, error) {
 	if err := e.requireEnabled(ctx); err != nil {
 		return Result{}, err
 	}
-	e.mu.Lock()
+	e.lockFor("revert", id)
 	defer e.mu.Unlock()
 	cs, err := e.db.Changeset(ctx, id)
 	if errors.Is(err, catalog.ErrNotFound) {
@@ -444,6 +464,7 @@ func (e *Engine) Revert(ctx context.Context, id int64) (Result, error) {
 	if err := e.db.SetChangesetState(ctx, id, catalog.ChangeApplied, catalog.ChangeReverting); err != nil {
 		return Result{}, err
 	}
+	e.log.Info("archive change: reverting", "changeset", id, "action", cs.Action, "title", cs.Title, "steps", len(cs.Steps))
 	res := Result{Skipped: []Skip{}}
 	if err := e.revertSteps(ctx, cs, &res); err != nil {
 		return res, e.failed(ctx, id, err)
@@ -627,6 +648,7 @@ func (e *Engine) revertStep(ctx context.Context, id, fixes int64, st catalog.Cha
 		return e.revertRewrite(ctx, id, fixes, st, res)
 	}
 	keep := func(from, reason string) error {
+		e.log.Warn("archive change: a step was not reverted", "changeset", id, "path", st.To, "why", reason)
 		res.Skipped = append(res.Skipped, Skip{From: st.To, To: st.From, Reason: reason})
 		return e.db.SetStepState(ctx, id, st.Seq, from, catalog.StepDone, reason)
 	}
@@ -679,7 +701,9 @@ func (e *Engine) finishRevert(ctx context.Context, id int64, res Result) (Result
 	if err != nil {
 		return res, err
 	}
+	state := catalog.ChangeReverted
 	if slices.ContainsFunc(cs.Steps, func(s catalog.ChangeStep) bool { return s.State == catalog.StepDone }) {
+		state = catalog.ChangeApplied
 		err = e.db.SetChangesetState(ctx, id, catalog.ChangeReverting, catalog.ChangeApplied)
 	} else {
 		err = e.db.FinishChangeset(ctx, id, catalog.ChangeReverting, catalog.ChangeReverted, e.now())
@@ -687,6 +711,7 @@ func (e *Engine) finishRevert(ctx context.Context, id int64, res Result) (Result
 	if err != nil {
 		return res, err
 	}
+	e.log.Info("archive change: revert finished", "changeset", id, "state", state, "reverted", res.Done, "not_reverted", len(res.Skipped))
 	if cs, err = e.db.Changeset(ctx, id); err != nil {
 		return res, err
 	}

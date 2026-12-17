@@ -34,6 +34,14 @@ func (s *Server) MountChanges(ops *archiveops.Engine) {
 
 // fail answers an engine error with a sentence; only unexpected ones are logged.
 func (h *changesHandlers) fail(w http.ResponseWriter, what string, err error) {
+	// Every answer that isn't a success is logged (MYPR-588: a refused
+	// apply used to leave no trace in docker logs).
+	if !errors.Is(err, archiveops.ErrBadRequest) && !errors.Is(err, archiveops.ErrNotFound) && !errors.Is(err, archiveops.ErrDisabled) &&
+		!errors.Is(err, archiveops.ErrRefused) && !errors.Is(err, archiveops.ErrBusy) {
+		h.log.Error("archive change: "+what+" failed", "err", err)
+	} else {
+		h.log.Warn("archive change: "+what+" refused", "reason", err.Error())
+	}
 	switch {
 	case errors.Is(err, archiveops.ErrDisabled):
 		writeJSON(w, http.StatusForbidden, opError{Error: "Changing the archive is off. Turn on “Let SD2NAS change the archive” in Settings.", Code: "changes_off"})
@@ -46,7 +54,6 @@ func (h *changesHandlers) fail(w http.ResponseWriter, what string, err error) {
 	case errors.Is(err, archiveops.ErrBusy):
 		writeJSON(w, http.StatusConflict, opError{Error: reasonAfter(err, archiveops.ErrBusy), Code: "busy"})
 	default:
-		h.log.Error(what, "err", err)
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}
 }
@@ -146,6 +153,7 @@ func (h *changesHandlers) apply(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.log.Info("archive change: apply requested", "changeset", id)
 	res, err := h.ops.Apply(opContext(r), id)
 	if err != nil {
 		h.fail(w, "apply a change", err)
@@ -159,6 +167,7 @@ func (h *changesHandlers) revert(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.log.Info("archive change: revert requested", "changeset", id)
 	res, err := h.ops.Revert(opContext(r), id)
 	if err != nil {
 		h.fail(w, "revert a change", err)

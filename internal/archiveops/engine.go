@@ -116,9 +116,10 @@ type Action struct {
 type Rewrite struct {
 	// Label is the quarantine batch the originals go to (its check_id), e.g. "shift_times".
 	Label string
-	// Args are exiftool's arguments that write step st's new copy; the
-	// engine adds -o <copy> and the original's path.
-	Args func(cs catalog.Changeset, st catalog.ChangeStep) ([]string, error)
+	// Args are exiftool's arguments that write step st's new copy, from
+	// the original's tags; the engine adds -o <copy> and the original's
+	// path. An error is a reason the file is left as it is.
+	Args func(cs catalog.Changeset, st catalog.ChangeStep, before Tags) ([]string, error)
 	// Verify compares the copy with the original: a reason refuses the copy
 	// (it is deleted and the step skipped). It also says what the catalog
 	// records for the new content.
@@ -133,13 +134,16 @@ type VerifyRequest struct {
 	Copy      string
 	NewSHA256 string // the copy's content hash
 	// Before and After are every tag exiftool reads from each file
-	// (-a -G1 -n, keyed "Group:Tag"), without the System group.
+	// (keyed "Group0:Group1:Name", as Tags), without the System group.
 	Before, After map[string]any
+	// Tags are the original's tags with their groups: what Args was given.
+	Tags Tags
 }
 
 // Verified is what Verify found.
 type Verified struct {
-	Why     string            // "" = the copy may replace the original
+	Why     string            // "" = the copy may replace the original; stored and shown, so kept short
+	Detail  string            // with Why: every reason, for the log; "" = Why says it all
 	Capture time.Time         // the asset's new capture_time; zero: kept
 	Meta    catalog.AssetMeta // the new content's header data; its hash is filled in
 }
@@ -218,6 +222,12 @@ type Engine struct {
 	// crash, when set (tests), is asked at each journal point; true stops
 	// the apply or revert right there, as a stop of SD2NAS would.
 	crash func(point string, step catalog.ChangeStep) bool
+
+	// exif is the exiftool process of the apply running now (rewrite
+	// steps); nil when none has started. Guarded by mu.
+	exif *exifSession
+	// afterCopy, when set (tests), runs on each rewritten copy before it is checked.
+	afterCopy func(path string)
 }
 
 // What Config.Checking reports.

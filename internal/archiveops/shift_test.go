@@ -1,10 +1,14 @@
 package archiveops_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -13,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -577,20 +582,11 @@ func TestShiftTimesCrashRecovery(t *testing.T) {
 }
 
 // A copy that isn't the original with its dates shifted is never swapped
-// in: here a "broken" exiftool also changes the Software tag. Each file
-// is skipped with the reason, its original untouched, the copy deleted.
+// in: here each copy also gets an XMP tag after exiftool wrote it. Each
+// file is skipped with the reason, its original untouched, the copy deleted.
 func TestShiftTimesRefusesABadCopy(t *testing.T) {
 	e := newShiftEnv(t)
-	real := needTool(t, "exiftool")
-	wrapper := filepath.Join(t.TempDir(), "exiftool")
-	script := "#!/bin/sh\nout=''; prev=''\nfor a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\n" +
-		real + " \"$@\" || exit $?\n" +
-		"if [ -n \"$out\" ]; then " + real + " -q -m -overwrite_original -XMP-xmp:CreatorTool=Tampered \"$out\"; fi\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	e.exiftool = wrapper
-	e.ops = e.engine()
+	archiveops.SetAfterCopy(e.ops, func(p string) { tamper(t, p) })
 	orig := e.chelan()
 	cs := e.shiftGoPro()
 	res, err := e.ops.Apply(t.Context(), cs.ID)
@@ -827,15 +823,11 @@ func TestShiftTimesNeedsRoom(t *testing.T) {
 func TestShiftTimesNeverSplitsAPair(t *testing.T) {
 	e := newShiftEnv(t)
 	real := needTool(t, "exiftool")
-	wrapper := filepath.Join(t.TempDir(), "exiftool")
-	script := "#!/bin/sh\nout=''; prev=''\nfor a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\n" +
-		real + " \"$@\" || exit $?\n" +
-		"case \"$out\" in *.MP4) " + real + " -q -m -overwrite_original -XMP-xmp:CreatorTool=Tampered \"$out\";; esac\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	e.exiftool = wrapper
-	e.ops = e.engine()
+	archiveops.SetAfterCopy(e.ops, func(p string) {
+		if strings.HasSuffix(p, ".MP4") {
+			tamper(t, p)
+		}
+	})
 	e.chelan()
 	// The MP4 half of goproJPG2 (2010-01-21 10.15.00.JPG): its own content, the same name.
 	pairMP4 := lake + "/2010-01-21 10.15.00.MP4"
@@ -872,4 +864,298 @@ func TestShiftTimesNeverSplitsAPair(t *testing.T) {
 		t.Errorf("a half took the new name: %v", matches)
 	}
 	e.scanClean()
+}
+
+// tamper adds an XMP tag to the file at p, as a broken exiftool might.
+func tamper(t *testing.T, p string) {
+	t.Helper()
+	if out, err := exec.Command("exiftool", "-q", "-m", "-overwrite_original", "-XMP-xmp:CreatorTool=Tampered", p).CombinedOutput(); err != nil {
+		t.Errorf("tamper %s: %v %s", p, err, out)
+	}
+}
+
+// MYPR-588 follow-up: Apply of 18 photos on the NAS stayed on "Shifting…".
+// Each file started exiftool twice, and each write expanded eight
+// "-GROUP:time:all" wildcards, about 2.7 s a file. An apply now runs every
+// exiftool command through one process, and names the tags it shifts.
+func TestShiftTimesOneExiftoolPerApply(t *testing.T) {
+	e := newShiftEnv(t)
+	real := needTool(t, "exiftool")
+	dir := t.TempDir()
+	log := filepath.Join(dir, "starts")
+	wrapper := filepath.Join(dir, "exiftool")
+	script := "#!/bin/sh\necho \"$*\" >> " + log + "\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.exiftool = wrapper
+	e.ops = e.engine()
+	e.chelan()
+	cs := e.shiftGoPro()
+	res, err := e.ops.Apply(t.Context(), cs.ID)
+	if err != nil || res.Done != 4 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	b, _ := os.ReadFile(log)
+	starts := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(starts) != 1 || starts[0] != "-stay_open True -@ -" {
+		t.Errorf("exiftool started %d times for 4 files: %q; want once, kept open", len(starts), starts)
+	}
+	e.scanClean()
+}
+
+// exiftool dying, or hanging past its timeout, in the middle of an apply:
+// the file it was on is skipped with the reason, its original stays in
+// place byte for byte, no copy is left behind, and the files after it are
+// shifted by a new exiftool.
+func TestShiftTimesExiftoolFailsMidApply(t *testing.T) {
+	for name, body := range map[string]string{"dies": "exit 1", "hangs": "exec sleep 60"} {
+		t.Run(name, func(t *testing.T) {
+			e := newShiftEnv(t)
+			real := needTool(t, "exiftool")
+			defer archiveops.SetExifTimeout(5 * time.Second)()
+			dir := t.TempDir()
+			// The next exiftool started fails once, then the real one runs again.
+			once := filepath.Join(dir, "once")
+			broken := filepath.Join(dir, "exiftool")
+			script := "#!/bin/sh\nif [ ! -e " + once + " ]; then : > " + once + "; " + body + "; fi\nexec " + real + " \"$@\"\n"
+			if err := os.WriteFile(broken, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			orig := e.chelan()
+			cs := e.shiftGoPro()
+			var victim string
+			archiveops.SetAfterCopy(e.ops, func(p string) {
+				if victim == "" { // the first copy: its check runs on the broken exiftool
+					victim = p
+					archiveops.SetExiftool(e.ops, broken)
+				}
+			})
+			res, err := e.ops.Apply(t.Context(), cs.ID)
+			if err != nil || res.Done != 3 || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Reason, "exiftool") {
+				t.Fatalf("apply: %+v, %v", res, err)
+			}
+			skipped := res.Skipped[0].From
+			if sha(t, e.abs(skipped)) != shaOf(orig[skipped]) {
+				t.Errorf("%s isn't its original", skipped)
+			}
+			if _, err := os.Lstat(victim); err == nil {
+				t.Errorf("its copy %s is still there", victim)
+			}
+			if m, _ := filepath.Glob(e.abs(lake + "/.sd2nas-*")); len(m) != 0 {
+				t.Errorf("copies left behind: %v", m)
+			}
+			t.Logf("%s: %s", skipped, res.Skipped[0].Reason)
+			e.scanClean()
+		})
+	}
+}
+
+// A copy where one date tag args named stayed as it was is refused (here
+// the hook puts IFD0:ModifyDate back, as when exiftool can't write a tag):
+// "no date tag missed" holds by construction, not only by the fixtures.
+func TestShiftTimesRefusesAMissedTag(t *testing.T) {
+	e := newShiftEnv(t)
+	e.chelan()
+	cs := e.shiftGoPro()
+	archiveops.SetAfterCopy(e.ops, func(p string) {
+		if strings.HasSuffix(p, ".JPG") {
+			if out, err := exec.Command("exiftool", "-q", "-overwrite_original", "-IFD0:ModifyDate-=0:0:1974 3:0:0", p).CombinedOutput(); err != nil {
+				t.Errorf("exiftool: %v %s", err, out)
+			}
+		}
+	})
+	res, err := e.ops.Apply(t.Context(), cs.ID)
+	if err != nil || res.Done != 1 || len(res.Skipped) != 3 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	for _, s := range res.Skipped {
+		if !strings.Contains(s.Reason, "IFD0:ModifyDate wasn't shifted") {
+			t.Errorf("%s: %s", s.From, s.Reason)
+		}
+	}
+	e.scanClean()
+}
+
+// syncBuffer is a log the engine and its watch goroutine write to at once.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// MYPR-588: the owner's Apply left nothing in docker logs. Every outcome
+// of an apply is logged now: its start, each file shifted or skipped
+// (with why), and how it ended.
+func TestShiftTimesLogsEveryOutcome(t *testing.T) {
+	e := newShiftEnv(t)
+	e.logs = &syncBuffer{}
+	e.ops = e.engine()
+	archiveops.SetAfterCopy(e.ops, func(p string) {
+		if strings.HasSuffix(p, ".MP4") {
+			tamper(t, p)
+		}
+	})
+	e.chelan()
+	cs := e.shiftGoPro()
+	if res, err := e.ops.Apply(t.Context(), cs.ID); err != nil || res.Done != 3 || len(res.Skipped) != 1 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	log := e.logs.String()
+	for _, want := range []string{
+		fmt.Sprintf(`msg="archive change: applying" changeset=%d action=shift_times`, cs.ID),
+		`msg="archive change: a step was skipped" changeset=` + fmt.Sprint(cs.ID) + ` path="` + goproMP4 + `" why="The shifted copy was not used:`,
+		`msg="archive change: rewrote a file"`,
+		fmt.Sprintf(`msg="archive change: finished" changeset=%d state=applied done=3 skipped=1`, cs.ID),
+		`msg="archive change: exiftool for this change" started=1`,
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log has no %s\n%s", want, log)
+		}
+	}
+	if n := strings.Count(log, `msg="archive change: rewrote a file"`); n != 3 {
+		t.Errorf("%d files logged as rewritten, want 3", n)
+	}
+}
+
+// A file that takes long says what it is doing every so often, and an
+// apply or revert that waits for another change says so.
+func TestShiftTimesLogsWaits(t *testing.T) {
+	e := newShiftEnv(t)
+	e.logs = &syncBuffer{}
+	e.ops = e.engine()
+	defer archiveops.SetWatchEvery(50 * time.Millisecond)()
+	e.chelan()
+	cs := e.shiftGoPro()
+	reverted := make(chan error, 1)
+	first := true
+	archiveops.SetAfterCopy(e.ops, func(string) {
+		if !first {
+			return
+		}
+		first = false
+		go func() { _, err := e.ops.Revert(context.Background(), cs.ID); reverted <- err }()
+		time.Sleep(400 * time.Millisecond) // a slow exiftool
+	})
+	if _, err := e.ops.Apply(t.Context(), cs.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-reverted; err != nil {
+		t.Fatalf("the revert that waited: %v", err)
+	}
+	log := e.logs.String()
+	for _, want := range []string{
+		`msg="archive change: still working on a file" changeset=` + fmt.Sprint(cs.ID) + ` path="` + goproJPG + `" stage="writing the shifted copy with exiftool"`,
+		fmt.Sprintf(`msg="archive change: waiting for another change to finish" changeset=%d for=revert`, cs.ID),
+		fmt.Sprintf(`msg="archive change: the other change finished" changeset=%d for=revert`, cs.ID),
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log has no %s\n%s", want, log)
+		}
+	}
+}
+
+// A refused copy's reason is for people: a binary tag that differs (an
+// embedded thumbnail, read with -b) is worded by its size, never dumped,
+// and the stored reason and toast name the first ten differences; the log
+// has them all. Reviewer's case: a copy with another thumbnail, plus a
+// dozen tags added.
+func TestShiftTimesRefusalIsShort(t *testing.T) {
+	e := newShiftEnv(t)
+	e.logs = &syncBuffer{}
+	e.ops = e.engine()
+	other := filepath.Join(t.TempDir(), "thumb.jpg")
+	img := image.NewRGBA(image.Rect(0, 0, 160, 120))
+	for x := range 160 {
+		img.Set(x, x%120, color.RGBA{R: 255, A: 255})
+	}
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	archiveops.SetAfterCopy(e.ops, func(p string) {
+		if !strings.HasSuffix(p, ".JPG") {
+			return
+		}
+		args := []string{"-q", "-overwrite_original", "-ThumbnailImage<=" + other}
+		for _, tag := range []string{"Title", "Description", "Creator", "Rights", "Source", "Coverage", "Identifier", "Language", "Publisher", "Relation", "Type", "Format"} {
+			args = append(args, "-XMP-dc:"+tag+"=added")
+		}
+		if out, err := exec.Command("exiftool", append(args, p)...).CombinedOutput(); err != nil {
+			t.Errorf("exiftool: %v %s", err, out)
+		}
+	})
+	e.chelan()
+	cs := e.shiftGoPro()
+	res, err := e.ops.Apply(t.Context(), cs.ID)
+	if err != nil || res.Done != 1 || len(res.Skipped) != 3 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	for _, s := range res.Skipped {
+		if len(s.Reason) > 800 || !strings.Contains(s.Reason, "IFD1:ThumbnailImage differs (was 4.5 KB of binary data, now ") ||
+			!regexp.MustCompile(`; and \d+ more \(SD2NAS's log lists them all\)\.$`).MatchString(s.Reason) {
+			t.Errorf("%s: a %d-byte reason: %s", s.From, len(s.Reason), s.Reason)
+		}
+	}
+	got, _ := e.db.Changeset(t.Context(), cs.ID)
+	log := e.logs.String()
+	for _, st := range got.Steps {
+		if strings.Contains(st.Reason, "base64:") {
+			t.Errorf("the catalog keeps a dumped value for %s", st.From)
+		}
+	}
+	if strings.Contains(log, "base64:") {
+		t.Error("the log dumps a binary value")
+	}
+	if !strings.Contains(log, `msg="archive change: every difference of a refused copy"`) || !strings.Contains(log, "XMP-dc:Type was added") ||
+		!strings.Contains(log, "XMP-dc:Coverage was added") {
+		t.Errorf("the log doesn't list every difference:\n%s", log)
+	}
+	t.Logf("reason: %s", res.Skipped[0].Reason)
+}
+
+// A revert reads as fully in the log as an apply: its start, each file
+// that can't go back (with why), and how it ended.
+func TestShiftTimesLogsRevert(t *testing.T) {
+	e := newShiftEnv(t)
+	e.logs = &syncBuffer{}
+	e.ops = e.engine()
+	e.chelan()
+	cs := e.shiftGoPro()
+	if _, err := e.ops.Apply(t.Context(), cs.ID); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(e.abs(goproMP4)) // the MP4 changes after the shift: it stays
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.put(goproMP4, append(b, 0)) // edited since: another size
+	if _, err := e.ops.Revert(t.Context(), cs.ID); err != nil {
+		t.Fatal(err)
+	}
+	log := e.logs.String()
+	for _, want := range []string{
+		fmt.Sprintf(`msg="archive change: reverting" changeset=%d action=shift_times`, cs.ID),
+		fmt.Sprintf(`msg="archive change: a step was not reverted" changeset=%d path="%s" why=`, cs.ID, goproMP4),
+		`msg="archive change reverted: a rewritten file is back"`,
+		fmt.Sprintf(`msg="archive change: revert finished" changeset=%d state=applied reverted=3 not_reverted=1`, cs.ID),
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log has no %s\n%s", want, log)
+		}
+	}
 }
