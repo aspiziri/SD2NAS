@@ -9,7 +9,7 @@
   import { describeError, plural } from '../lib/messages.js';
   import { toast } from '../lib/toast.svelte.js';
   import { prune, toggleKey } from '../lib/selection.js';
-  import { checkTitle, batchLine, purgeTitle, purgeNotes, actionToast, fileName, leaf, sessionOf } from '../lib/checks.js';
+  import { batchTitle, batchLine, purgeTitle, purgeNotes, actionToast, fileName, leaf, sessionOf } from '../lib/checks.js';
   import Thumb from '../components/Thumb.svelte';
   import SelectionBar from '../components/SelectionBar.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -50,7 +50,7 @@
 
   const batches = $derived(data?.batches ?? []);
   const allIds = $derived(batches.flatMap((b) => b.files.map((f) => f.id)));
-  const key = (b) => `${b.day}/${b.check_id}`;
+  const key = (b) => `${b.day}/${b.check_id}/${b.changeset_id ?? 0}`;
   const selectedBytes = $derived(batches.flatMap((b) => b.files).filter((f) => selected.has(f.id)).reduce((n, f) => n + f.size, 0));
   const ext = (p) => (p.split('.').at(-1) ?? '').toUpperCase();
 
@@ -75,8 +75,8 @@
     try {
       const plan = await api('/api/quarantine/purge/preview', { method: 'POST', body: { ids } });
       const want = new Set(ids);
-      const culled = batches.flatMap((b) => b.files).some((f) => want.has(f.id) && f.asset_culled);
-      purge = { ids, plan, culled };
+      const files = batches.flatMap((b) => b.files).filter((f) => want.has(f.id));
+      purge = { ids, plan, culled: files.some((f) => f.asset_culled), changes: files.filter((f) => f.changeset_id).length };
     } catch (err) {
       toast(describeError(err), 'warn', 6000);
     } finally {
@@ -140,14 +140,17 @@
     <section class="card batch">
       <div class="bhead">
         <div class="t">
-          <h2>{b.day} · {checkTitle(b.check_id)}</h2>
+          <h2>{b.day} · {batchTitle(b)}</h2>
           <div class="muted small">{batchLine(b)}</div>
         </div>
         <div class="bacts">
-          <button class="btn" disabled={working} onclick={() => restore(ids)}>Restore all</button>
+          {#if !b.changeset_id}<button class="btn" disabled={working} onclick={() => restore(ids)}>Restore all</button>{/if}
           <button class="btn danger" disabled={working} onclick={() => askPurge(ids)}>Purge…</button>
         </div>
       </div>
+      {#if b.changeset_id}
+        <p class="muted small">The originals of a Shift times change (or the shifted files its revert set aside). Revert the change on Folder/date mismatch's Fixed tab to put the originals back; once purged, they can't come back.</p>
+      {/if}
       <div class="tiles">
         {#each open ? b.files : b.files.slice(0, SHOW) as f (f.id)}
           {@const on = selected.has(f.id)}
@@ -181,6 +184,7 @@
       <p class="muted">Nothing here can be purged.</p>
     {/if}
     {#each purgeNotes(purge.plan) as n (n.text)}<div class="note {n.cls}">{n.text}</div>{/each}
+    {#if purge.changes}<div class="note warn">{plural(purge.changes, 'of these is', 'of these are')} from a Shift times change: once purged, Revert can't bring {purge.changes === 1 ? 'that original' : 'those originals'} back.</div>{/if}
     {#if purge.culled}<div class="note">SD2NAS remembers them as culled, so a card or OneDrive that still holds them won't import them again.</div>{/if}
     {#if purgeError}<div class="note bad" role="alert">{purgeError}</div>{/if}
   {/if}

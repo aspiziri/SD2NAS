@@ -1,0 +1,285 @@
+<script>
+  // Shift times (MYPR-588), from a Folder/date mismatch card: one camera's
+  // clock was wrong, so its files' capture dates are shifted inside the
+  // files. The dialog lists the folder's dated files by camera (POST
+  // /api/changes/inspect); the owner picks the camera, then one of its
+  // files and when it was really taken (or types the shift). Every edit
+  // asks the server for a plan (POST /api/changes/preview), shown as each
+  // file's old and new capture time and name; Apply runs exactly that plan.
+  // The files' contents are rewritten, so the dialog says so: the originals
+  // wait in quarantine until purged, and Revert brings them back.
+  import { api } from '../../lib/api.js';
+  import { describeError, plural } from '../../lib/messages.js';
+  import { formatBytes, formatCapture } from '../../lib/format.js';
+  import { toast } from '../../lib/toast.svelte.js';
+  import { parseAmount, secondsBetween, MAX_SHIFT } from '../../lib/shift.js';
+  import { leaf, changeToast, formatShift, shiftCameraLine, shiftLeft, planBytes, shownSteps } from '../../lib/checks.js';
+  import Dialog from '../Dialog.svelte';
+  import Thumb from '../Thumb.svelte';
+
+  let { finding, onclose, ondone } = $props();
+
+  let info = $state(null); // the server's ShiftInspect
+  let infoError = $state('');
+  let camera = $state(0); // index into info.cameras
+  let mode = $state('file'); // 'file' | 'amount'
+  let reference = $state(''); // rel_path of the picked file
+  let actual = $state(''); // when it was really taken, "YYYY-MM-DDTHH:MM:SS"
+  let sign = $state('+');
+  let fields = $state({ days: '', hours: '', minutes: '', seconds: '' });
+  let plan = $state(null);
+  let planKey = $state('');
+  let planError = $state('');
+  let previewing = $state(false);
+  let applying = $state(false);
+  let applyError = $state('');
+  let timer = null;
+  let seq = 0;
+
+  // Load the folder's cameras each time the dialog opens on a finding.
+  let shownFor = null;
+  $effect(() => {
+    if (finding && finding !== shownFor) {
+      shownFor = finding;
+      info = null;
+      infoError = '';
+      plan = null;
+      planKey = '';
+      planError = '';
+      applyError = '';
+      mode = 'file';
+      sign = '+';
+      fields = { days: '', hours: '', minutes: '', seconds: '' };
+      inspect(finding);
+    }
+  });
+
+  async function inspect(f) {
+    try {
+      const res = await api('/api/changes/inspect', { method: 'POST', body: { action: 'shift_times', finding_id: f.id, input: {} } });
+      if (f !== finding) return;
+      info = res;
+      pickCamera(0);
+    } catch (err) {
+      if (f === finding) infoError = describeError(err);
+    }
+  }
+
+  const cams = $derived(info?.cameras ?? []);
+  const cam = $derived(cams[camera] ?? null);
+  const shiftable = $derived((cam?.files ?? []).filter((f) => !f.left));
+  const ref = $derived(shiftable.find((f) => f.rel_path === reference) ?? null);
+
+  function pickCamera(i) {
+    camera = i;
+    const first = (info?.cameras?.[i]?.files ?? []).find((f) => !f.left);
+    reference = first?.rel_path ?? '';
+    actual = first?.capture.slice(0, 19) ?? '';
+  }
+
+  function pickReference(rel) {
+    reference = rel;
+    const f = shiftable.find((x) => x.rel_path === rel);
+    if (f) actual = f.capture.slice(0, 19);
+  }
+
+  // The shift, in seconds, or an error sentence.
+  const amount = $derived.by(() => {
+    if (mode === 'amount') return parseAmount({ sign, ...fields });
+    if (!ref) return { error: 'Pick one of its files.' };
+    const secs = actual ? secondsBetween(ref.capture, actual.length === 16 ? actual + ':00' : actual) : NaN;
+    if (Number.isNaN(secs)) return { error: 'Give the date and time it was really taken.' };
+    if (secs === 0) return { error: 'That is the time it already reads.', hint: 'Enter when it was really taken.' };
+    if (Math.abs(secs) > MAX_SHIFT) return { error: 'Shift by at most 100 years.' };
+    return { seconds: secs };
+  });
+  const input = $derived.by(() => {
+    if (!cam || amount.seconds === undefined) return null;
+    const out = { camera: cam.camera, seconds: amount.seconds };
+    if (mode === 'file') Object.assign(out, { reference: ref.rel_path, actual: actual.length === 16 ? actual + ':00' : actual });
+    return out;
+  });
+  const key = $derived(input ? JSON.stringify(input) : '');
+  const current = $derived(!!plan && planKey === key && !previewing);
+  const steps = $derived(shownSteps(plan?.steps ?? [], 8));
+  const left = $derived(shiftLeft(plan?.left));
+  const renamed = $derived((plan?.steps ?? []).filter((s) => s.to !== s.from).length);
+
+  // Ask for a plan a moment after the last edit.
+  $effect(() => {
+    const k = key;
+    const body = input;
+    clearTimeout(timer);
+    if (!body) {
+      plan = null;
+      planError = '';
+      return;
+    }
+    timer = setTimeout(() => preview(k, body), 300);
+    return () => clearTimeout(timer);
+  });
+
+  async function preview(k, body) {
+    const mine = ++seq;
+    previewing = true;
+    planError = '';
+    try {
+      const res = await api('/api/changes/preview', { method: 'POST', body: { action: 'shift_times', finding_id: finding.id, input: body } });
+      if (mine !== seq) return;
+      plan = res;
+      planKey = k;
+    } catch (err) {
+      if (mine !== seq) return;
+      plan = null;
+      planKey = '';
+      planError = describeError(err);
+    } finally {
+      if (mine === seq) previewing = false;
+    }
+  }
+
+  async function apply() {
+    applying = true;
+    applyError = '';
+    try {
+      const res = await api(`/api/changes/${plan.id}/apply`, { method: 'POST' });
+      const t = changeToast('Applied', res);
+      toast(t.kind === 'bad' ? t.text : `${t.text} Run the check again to see the folder's new suggestion.`, t.kind, t.kind === 'ok' ? 7000 : 12000);
+      plan = null;
+      ondone?.();
+      onclose();
+    } catch (err) {
+      applyError = describeError(err);
+    } finally {
+      applying = false;
+    }
+  }
+
+  function close() {
+    if (applying) return;
+    clearTimeout(timer);
+    seq++;
+    if (plan?.id) api(`/api/changes/${plan.id}`, { method: 'DELETE' }).catch(() => {}); // the server drops old previews anyway
+    plan = null;
+    onclose();
+  }
+</script>
+
+<Dialog open={!!finding} title="Shift times" onclose={close} busy={applying}>
+  {#if finding}
+    <p class="muted small lead">{leaf(finding.folder)}: pick the camera whose clock was wrong. Its files' capture dates are corrected inside the files, by the same amount.</p>
+    {#if infoError}
+      <div class="note bad" role="alert">{infoError}</div>
+    {:else if !info}
+      <p class="muted small">Loading the folder's files…</p>
+    {:else}
+      <fieldset class="dests">
+        <legend class="f">Camera</legend>
+        {#each cams as c, i (c.camera)}
+          <label class="dest"><input type="radio" name="st-camera" checked={camera === i} onchange={() => pickCamera(i)} disabled={c.shiftable === 0} />
+            <span>{shiftCameraLine(c)}</span></label>
+        {/each}
+      </fieldset>
+
+      <fieldset class="dests how">
+        <legend class="f">How far</legend>
+        <label class="dest"><input type="radio" bind:group={mode} value="file" /> <span>From one of its files</span></label>
+        {#if mode === 'file' && shiftable.length}
+          <div class="amount target">
+            <div class="ref">
+              {#if ref}<div class="rthumb"><Thumb sha={ref.sha256} kind={ref.kind} /></div>{/if}
+              <div class="rpick">
+                <label class="muted small" for="st-ref">File</label>
+                <select id="st-ref" value={reference} onchange={(e) => pickReference(e.currentTarget.value)}>
+                  {#each shiftable as f (f.rel_path)}<option value={f.rel_path}>{leaf(f.rel_path)} · {formatCapture(f.capture)}</option>{/each}
+                </select>
+                {#if ref}<p class="small" style="margin:6px 0 0">It reads <span class="mono">{formatCapture(ref.capture)}</span>. It was really taken at:</p>{/if}
+                <input class="dt" type="datetime-local" step="1" bind:value={actual} aria-label="When {leaf(reference)} was really taken" />
+              </div>
+            </div>
+          </div>
+        {/if}
+        <label class="dest"><input type="radio" bind:group={mode} value="amount" /> <span>By an amount</span></label>
+        {#if mode === 'amount'}
+          <div class="amount">
+            <div class="sign" role="group" aria-label="Direction">
+              <button class="btn" class:primary={sign === '+'} aria-pressed={sign === '+'} onclick={() => (sign = '+')} aria-label="+ (later)">+</button>
+              <button class="btn" class:primary={sign === '-'} aria-pressed={sign === '-'} onclick={() => (sign = '-')} aria-label="− (earlier)">−</button>
+            </div>
+            {#each [['days', 'Days'], ['hours', 'Hours'], ['minutes', 'Minutes'], ['seconds', 'Seconds']] as [k, label] (k)}
+              <label class="num"><span class="muted small">{label}</span>
+                <input type="text" inputmode="numeric" placeholder="0" bind:value={fields[k]} /></label>
+            {/each}
+          </div>
+        {/if}
+      </fieldset>
+
+      <div class="status small" aria-live="polite">
+        {#if amount.hint && ref && actual.slice(0, 19) === ref.capture.slice(0, 19)}
+          <span class="muted">{amount.hint}</span>
+        {:else if amount.error && (mode === 'file' || Object.values(fields).some((v) => v.trim()))}
+          <span class="field-error">{amount.error}</span>
+        {:else if previewing}
+          <span class="muted">Working out the new times…</span>
+        {:else if current}
+          <span>Shift by <b>{formatShift(amount.seconds)}</b>: {plural(plan.steps.length, 'file', 'files')}{renamed ? `, ${renamed} renamed to the new time` : ''}.</span>
+        {/if}
+      </div>
+      {#if planError}<div class="note bad" role="alert">{planError}</div>{/if}
+      {#if current}
+        <ul class="steps" aria-label="Old and new capture times">
+          {#each steps.shown as s (s.seq)}
+            <li>
+              <span class="mono name">{leaf(s.from)}{#if s.to !== s.from}{' '}<span aria-label="renamed to">→</span> {leaf(s.to)}{/if}</span>
+              <span class="mono muted when">{s.note}</span>
+            </li>
+          {/each}
+        </ul>
+        {#if steps.more}<p class="muted small">and {plural(steps.more, 'more', 'more')}.</p>{/if}
+        {#each left as l (l.reason)}<p class="muted small">{plural(l.n, 'file is', 'files are')} left alone: {l.reason}</p>{/each}
+        <div class="note warn">
+          The files' contents are rewritten: every date and time inside them moves by {formatShift(amount.seconds)} (GPS times stay: they come from the satellites).
+          The originals ({formatBytes(planBytes(plan))}) go to quarantine as a “Shift times” batch and wait there until you purge them; until then, Revert on the Fixed tab brings them back.
+        </div>
+        <p class="muted small">Afterwards, run the check again: the folder's suggestion follows the corrected dates. Immich and Frameleaf read the files again at their next scan. Large videos take a while.</p>
+      {/if}
+      {#if applyError}<div class="note bad" role="alert">{applyError}</div>{/if}
+    {/if}
+  {/if}
+  {#snippet actions()}
+    <button class="btn" onclick={close} disabled={applying}>Cancel</button>
+    <button class="btn primary" onclick={apply} disabled={!current || applying}>{applying ? 'Shifting…' : current ? `Shift ${plural(plan.steps.length, 'file', 'files')}` : 'Shift'}</button>
+  {/snippet}
+</Dialog>
+
+<style>
+  .lead { margin-top: 0; }
+  fieldset { border: 0; padding: 0; margin: 0 0 10px; min-width: 0; }
+  legend { padding: 0; margin-bottom: 2px; }
+  .dests { display: grid; gap: 2px; }
+  .dest { display: flex; gap: 10px; align-items: center; min-height: var(--hit); cursor: pointer; overflow-wrap: anywhere; }
+  .amount { display: grid; grid-template-columns: auto repeat(4, minmax(0, 1fr)); gap: 8px; align-items: end; margin: 0 0 8px 28px; }
+  .amount.target { display: block; }
+  .ref { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; align-items: start; }
+  .rthumb { width: 96px; }
+  .rpick { display: grid; gap: 4px; min-width: 0; }
+  select { width: 100%; min-width: 0; }
+  .sign { display: flex; gap: 4px; }
+  .sign .btn { min-width: var(--hit); justify-content: center; padding: 0; }
+  .num { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .num input { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px; font: inherit; width: 100%; min-height: var(--hit); box-sizing: border-box; }
+  .dt { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px; font: inherit; width: 100%; min-height: var(--hit); box-sizing: border-box; }
+  @media (pointer: coarse) { .num input, .dt { font-size: 16px; } } /* as app.css: iOS Safari zooms into smaller fields */
+  .status { min-height: 1.4em; margin: 4px 0 8px; }
+  .steps { list-style: none; padding: 0; margin: 0 0 6px; max-height: 32dvh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  .steps li { display: grid; gap: 2px; padding: 6px 10px; border-top: 1px solid var(--line); }
+  .steps li:first-child { border-top: 0; }
+  .steps .name, .steps .when { overflow-wrap: anywhere; font-size: 12px; }
+  @media (max-width: 760px) {
+    .amount { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-left: 0; }
+    .sign { grid-column: 1 / -1; }
+    .sign .btn { flex: 1; }
+    .ref { grid-template-columns: 72px minmax(0, 1fr); }
+    .rthumb { width: 72px; }
+  }
+</style>

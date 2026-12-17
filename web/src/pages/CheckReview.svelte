@@ -26,9 +26,10 @@
   import RenameFolderDialog from '../components/review/RenameFolderDialog.svelte';
   import NamesList from '../components/review/NamesList.svelte';
   import RenameFilesDialog from '../components/review/RenameFilesDialog.svelte';
+  import ShiftTimesDialog from '../components/review/ShiftTimesDialog.svelte';
 
   // Each action's dialog, by action id: a new action adds its dialog here.
-  const ACTION_DIALOGS = { rename_folder: RenameFolderDialog, rename_files: RenameFilesDialog, rename_files_anyway: RenameFilesDialog };
+  const ACTION_DIALOGS = { rename_folder: RenameFolderDialog, rename_files: RenameFilesDialog, rename_files_anyway: RenameFilesDialog, shift_times: ShiftTimesDialog };
 
   let { id } = $props();
   const meta = $derived(CHECKS[id]);
@@ -350,10 +351,18 @@
       <p class="muted">{reverting.change.title}.</p>
       {@const done = shownSteps(reverting.change.steps.filter((s) => s.state === 'done'), 8)}
       {#each done.shown as s (s.seq)}
-        <p class="mono small revert-step">{bare(s.to)} <span aria-label="goes back to">→</span> {bare(s.from)}</p>
+        {#if s.op === 'rewrite' && s.to === s.from}
+          <p class="mono small revert-step">{bare(s.from)} <span class="muted">(the original comes back)</span></p>
+        {:else}
+          <p class="mono small revert-step">{bare(s.to)} <span aria-label="goes back to">→</span> {bare(s.from)}</p>
+        {/if}
       {/each}
       {#if done.more}<p class="muted small">and {plural(done.more, 'more', 'more')}.</p>{/if}
-      <div class="note">Each part goes back only if it is still as the change left it; anything that changed since stays as it is, and you can try again later. The finding opens again.</div>
+      {#if reverting.change.steps.some((s) => s.op === 'rewrite')}
+        <div class="note">Each file's original comes back from quarantine and the shifted file goes to quarantine in its place, only if it is still as the change left it and its original wasn't purged; anything else stays as it is, and you can try again later. The finding opens again.</div>
+      {:else}
+        <div class="note">Each part goes back only if it is still as the change left it; anything that changed since stays as it is, and you can try again later. The finding opens again.</div>
+      {/if}
     {/if}
     {#if dialogError}<div class="note bad" role="alert">{dialogError}</div>{/if}
     {#snippet actions()}
