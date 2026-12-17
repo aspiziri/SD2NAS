@@ -248,3 +248,14 @@ test('Shift times helpers (MYPR-588)', async () => {
   assert.equal(batchTitle({ check_id: 'shift_times', files: [{ rel_path: 'Archive/2015-06-21 - Lake Chelan/a.JPG' }] }), 'Shift times · 2015-06-21 - Lake Chelan');
   assert.equal(batchTitle({ check_id: 'duplicates', files: [] }), 'Exact duplicates');
 });
+
+test('a change that left many files as they were is summarised, with one example', async () => {
+  const { changeToast, skippedLine } = await import('./checks.js');
+  const cs = { title: 'Shifted the times of 60 files from CASIO EX-Z750 by +1500 days 0:00:00' };
+  const skipped = Array.from({ length: 60 }, (_, i) => ({ from: `Archive/2009-03-14 - Spring Break/CIMG${3088 + i}.JPG`,
+    reason: `The shifted copy was not used: Casio:PreviewImageStart changed from 2286 to ${11000 + i}.` }));
+  assert.deepEqual(changeToast('Applied', { done: 0, skipped, changeset: cs }), { kind: 'bad',
+    text: "Nothing was changed: 60 files were left as they were, for example CIMG3088.JPG: The shifted copy was not used: Casio:PreviewImageStart changed from 2286 to 11000. SD2NAS's log lists each file with its reason." });
+  assert.equal(skippedLine(skipped.slice(0, 2)), 'The shifted copy was not used: Casio:PreviewImageStart changed from 2286 to 11000. The shifted copy was not used: Casio:PreviewImageStart changed from 2286 to 11001.');
+  assert.equal(skippedLine([]), '');
+});

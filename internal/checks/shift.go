@@ -482,6 +482,11 @@ func shown(key string) string {
 // date under a shift of whole days; a date without a time under a shift of
 // less than a day. A standard date exiftool can't shift refuses the copy.
 func unshifted(before archiveops.Tags, after map[string]any, secs int64) string {
+	return listAll(unshiftedList(before, after, secs))
+}
+
+// unshiftedList is unshifted's findings, one per tag.
+func unshiftedList(before archiveops.Tags, after map[string]any, secs int64) []string {
 	var missed []string
 	for _, k := range slices.Sorted(maps.Keys(before)) {
 		t := before[k]
@@ -499,7 +504,7 @@ func unshifted(before archiveops.Tags, after map[string]any, secs int64) string 
 	for i, k := range missed {
 		missed[i] = k + " wasn't shifted"
 	}
-	return listAll(missed)
+	return missed
 }
 
 // verify checks a shifted copy against its original before it takes the
@@ -521,11 +526,11 @@ func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (ar
 	refuse := func(format string, args ...any) (archiveops.Verified, error) {
 		return archiveops.Verified{Why: "The shifted copy was not used: " + fmt.Sprintf(format, args...)}, nil
 	}
-	if why := compareTags(req.Before, req.After, secs); why != "" {
-		return refuse("%s", why)
-	}
-	if why := unshifted(req.Tags, req.After, secs); why != "" {
-		return refuse("%s", why)
+	// Every difference goes to the log; the stored reason and the toast
+	// name the first maxShown of them.
+	if diffs := append(tagDiffs(req.Before, req.After, secs), unshiftedList(req.Tags, req.After, secs)...); len(diffs) > 0 {
+		return archiveops.Verified{Why: "The shifted copy was not used: " + listCapped(diffs, maxShown),
+			Detail: "The shifted copy was not used: " + listAll(diffs)}, nil
 	}
 	found, err := d.db.AssetsByHash(ctx, []string{req.Step.SHA256})
 	if err != nil {
@@ -750,6 +755,12 @@ func derived(key string) bool {
 // with its date and time tags shifted by secs. The ExifTool group (its
 // version, its warnings about the file) isn't compared.
 func compareTags(before, after map[string]any, secs int64) string {
+	return listAll(tagDiffs(before, after, secs))
+}
+
+// tagDiffs is compareTags's findings, one per tag, worded for people:
+// values shortened (value), binary ones by their size.
+func tagDiffs(before, after map[string]any, secs int64) []string {
 	keys := map[string]bool{}
 	for k := range before {
 		keys[k] = true
@@ -783,7 +794,11 @@ func compareTags(before, after map[string]any, secs int64) string {
 		db, okB := parseDate(b)
 		da, okA := parseDate(a)
 		if !okA || !okB || db.date != da.date || db.time != da.time || db.frac != da.frac || db.zone != da.zone {
-			problems = append(problems, fmt.Sprintf("%s changed from %v to %v", shown(k), b, a))
+			if isBinary(a) || isBinary(b) {
+				problems = append(problems, fmt.Sprintf("%s differs (was %s, now %s)", shown(k), value(b), value(a)))
+				continue
+			}
+			problems = append(problems, fmt.Sprintf("%s changed from %s to %s", shown(k), value(b), value(a)))
 			continue
 		}
 		if !db.date || !db.time {
@@ -791,20 +806,62 @@ func compareTags(before, after map[string]any, secs int64) string {
 			// moves by the shift's whole days, a time by the rest, round the
 			// clock. Where its other half sits next to it, pairs checks the two.
 			if want := shiftPart(db, secs); !da.t.Equal(want) {
-				problems = append(problems, fmt.Sprintf("%s moved from %v to %v, not as a shift of %s moves it", shown(k), b, a, FormatShift(secs)))
+				problems = append(problems, fmt.Sprintf("%s moved from %s to %s, not as a shift of %s moves it", shown(k), value(b), value(a), FormatShift(secs)))
 			}
 			continue
 		}
 		if da.t.Sub(db.t) != time.Duration(secs)*time.Second {
-			problems = append(problems, fmt.Sprintf("%s moved from %v to %v, not by %s", shown(k), b, a, FormatShift(secs)))
+			problems = append(problems, fmt.Sprintf("%s moved from %s to %s, not by %s", shown(k), value(b), value(a), FormatShift(secs)))
 		}
 	}
-	problems = append(problems, pairs(before, after, secs)...)
-	return listAll(problems)
+	return append(problems, pairs(before, after, secs)...)
 }
 
-// listAll words every problem found, one sentence each (never "and N
-// others": the log and the toast must say exactly what differed).
+// maxShown is how many differences a refusal's stored reason and toast
+// name; the log has them all.
+const maxShown = 10
+
+// maxValue is how much of a tag's value a difference quotes, in characters.
+const maxValue = 80
+
+// isBinary reports whether v is a binary tag's value as exiftool -b reads it.
+func isBinary(v any) bool {
+	s, ok := v.(string)
+	return ok && strings.HasPrefix(s, "base64:")
+}
+
+// value words a tag's value for a person: a binary one (an embedded
+// thumbnail or preview, read with -b) by its size, never its bytes;
+// any other cut at maxValue characters.
+func value(v any) string {
+	s := fmt.Sprint(v)
+	if b, ok := strings.CutPrefix(s, "base64:"); ok {
+		n := len(b) * 3 / 4
+		switch {
+		case n >= 1<<20:
+			return fmt.Sprintf("%.1f MB of binary data", float64(n)/(1<<20))
+		case n >= 1<<10:
+			return fmt.Sprintf("%.1f KB of binary data", float64(n)/(1<<10))
+		}
+		return fmt.Sprintf("%d bytes of binary data", n)
+	}
+	if r := []rune(s); len(r) > maxValue {
+		return string(r[:maxValue]) + "…"
+	}
+	return s
+}
+
+// listCapped is listAll for people: the first n problems, and how many
+// more there are.
+func listCapped(problems []string, n int) string {
+	if len(problems) <= n {
+		return listAll(problems)
+	}
+	return fmt.Sprintf("%s; and %d more (SD2NAS's log lists them all).", strings.Join(problems[:n], "; "), len(problems)-n)
+}
+
+// listAll words every problem found (the log names them all; people see
+// listCapped).
 func listAll(problems []string) string {
 	if len(problems) == 0 {
 		return ""

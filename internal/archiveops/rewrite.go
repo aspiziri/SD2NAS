@@ -362,6 +362,9 @@ func (e *Engine) applyRewrite(ctx context.Context, id, fixes int64, st catalog.C
 		return drop("Its new copy couldn't be checked: " + err.Error())
 	}
 	if verified.Why != "" {
+		if verified.Detail != "" && verified.Detail != verified.Why {
+			e.log.Warn("archive change: every difference of a refused copy", "changeset", id, "path", st.From, "differences", verified.Detail)
+		}
 		return drop(verified.Why)
 	}
 	if err := e.db.SetRewriteJournal(ctx, id, st.Seq, catalog.StepPending, catalog.StepPending, qpath, sum, size, ""); err != nil {
@@ -639,6 +642,7 @@ func hashFile(p string) (string, int64, error) {
 // follows. A step that can't go back stays done, with the reason.
 func (e *Engine) revertRewrite(ctx context.Context, id, fixes int64, st catalog.ChangeStep, res *Result) error {
 	keep := func(from, reason string) error {
+		e.log.Warn("archive change: a step was not reverted", "changeset", id, "path", st.To, "why", reason)
 		res.Skipped = append(res.Skipped, Skip{From: st.To, To: st.From, Reason: reason})
 		return e.db.SetStepState(ctx, id, st.Seq, from, catalog.StepDone, reason)
 	}

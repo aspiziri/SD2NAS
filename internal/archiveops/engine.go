@@ -142,7 +142,8 @@ type VerifyRequest struct {
 
 // Verified is what Verify found.
 type Verified struct {
-	Why     string            // "" = the copy may replace the original
+	Why     string            // "" = the copy may replace the original; stored and shown, so kept short
+	Detail  string            // with Why: every reason, for the log; "" = Why says it all
 	Capture time.Time         // the asset's new capture_time; zero: kept
 	Meta    catalog.AssetMeta // the new content's header data; its hash is filled in
 }

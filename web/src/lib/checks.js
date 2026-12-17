@@ -492,8 +492,20 @@ export function renamedPath(folder, name) {
 }
 
 // changeToast sums up an apply or revert result: { text, kind }.
+// skippedLine words the files a change left as they were: their reasons
+// when there are one or two, else how many with one example (the owner's
+// 60 refused Casio files each had a reason with its own numbers), since
+// SD2NAS's log lists every file with its reason.
+export function skippedLine(skipped) {
+  const list = skipped ?? [];
+  if (list.length <= 2) return [...new Set(list.map((s) => s.reason))].join(' ');
+  const first = list[0];
+  const name = first.from ? `${leaf(first.from)}: ` : '';
+  return `${list.length} files were left as they were, for example ${name}${first.reason} SD2NAS's log lists each file with its reason.`;
+}
+
 export function changeToast(verb, res) {
-  const reasons = [...new Set((res.skipped ?? []).map((s) => s.reason))].join(' ');
+  const reasons = skippedLine(res.skipped);
   if (res.done === 0) return { text: `Nothing was ${verb === 'Reverted' ? 'reverted' : 'changed'}: ${reasons}`, kind: 'bad' };
   const text = verb === 'Reverted' ? `Reverted: ${res.changeset.title}.` : `${res.changeset.title}. You can revert it from the Fixed tab.`;
   if (reasons) return { text: `${text} Not all of it: ${reasons}`, kind: 'warn' };

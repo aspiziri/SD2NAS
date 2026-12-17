@@ -664,3 +664,24 @@ func TestTagsKeepSameNamesApart(t *testing.T) {
 		}
 	}
 }
+
+// Values are worded for people: binary ones by size, long ones cut.
+func TestValue(t *testing.T) {
+	for in, want := range map[any]string{
+		"base64:" + strings.Repeat("A", 4000): "2.9 KB of binary data",
+		"base64:AAAA":                         "3 bytes of binary data",
+		strings.Repeat("x", 100):              strings.Repeat("x", 80) + "…",
+		json.Number("0.8"):                    "0.8",
+	} {
+		if got := value(in); got != want {
+			t.Errorf("value(%.20v…) = %q, want %q", in, got, want)
+		}
+	}
+	long := []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"}
+	if got := listCapped(long, 10); got != "a; b; c; d; e; f; g; h; i; j; and 2 more (SD2NAS's log lists them all)." {
+		t.Errorf("listCapped: %q", got)
+	}
+	if got := listCapped(long[:3], 10); got != "a; b; c." {
+		t.Errorf("listCapped short: %q", got)
+	}
+}

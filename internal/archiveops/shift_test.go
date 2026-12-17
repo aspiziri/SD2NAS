@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -1056,6 +1059,100 @@ func TestShiftTimesLogsWaits(t *testing.T) {
 		`msg="archive change: still working on a file" changeset=` + fmt.Sprint(cs.ID) + ` path="` + goproJPG + `" stage="writing the shifted copy with exiftool"`,
 		fmt.Sprintf(`msg="archive change: waiting for another change to finish" changeset=%d for=revert`, cs.ID),
 		fmt.Sprintf(`msg="archive change: the other change finished" changeset=%d for=revert`, cs.ID),
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log has no %s\n%s", want, log)
+		}
+	}
+}
+
+// A refused copy's reason is for people: a binary tag that differs (an
+// embedded thumbnail, read with -b) is worded by its size, never dumped,
+// and the stored reason and toast name the first ten differences; the log
+// has them all. Reviewer's case: a copy with another thumbnail, plus a
+// dozen tags added.
+func TestShiftTimesRefusalIsShort(t *testing.T) {
+	e := newShiftEnv(t)
+	e.logs = &syncBuffer{}
+	e.ops = e.engine()
+	other := filepath.Join(t.TempDir(), "thumb.jpg")
+	img := image.NewRGBA(image.Rect(0, 0, 160, 120))
+	for x := range 160 {
+		img.Set(x, x%120, color.RGBA{R: 255, A: 255})
+	}
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	archiveops.SetAfterCopy(e.ops, func(p string) {
+		if !strings.HasSuffix(p, ".JPG") {
+			return
+		}
+		args := []string{"-q", "-overwrite_original", "-ThumbnailImage<=" + other}
+		for _, tag := range []string{"Title", "Description", "Creator", "Rights", "Source", "Coverage", "Identifier", "Language", "Publisher", "Relation", "Type", "Format"} {
+			args = append(args, "-XMP-dc:"+tag+"=added")
+		}
+		if out, err := exec.Command("exiftool", append(args, p)...).CombinedOutput(); err != nil {
+			t.Errorf("exiftool: %v %s", err, out)
+		}
+	})
+	e.chelan()
+	cs := e.shiftGoPro()
+	res, err := e.ops.Apply(t.Context(), cs.ID)
+	if err != nil || res.Done != 1 || len(res.Skipped) != 3 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	for _, s := range res.Skipped {
+		if len(s.Reason) > 800 || !strings.Contains(s.Reason, "IFD1:ThumbnailImage differs (was 4.5 KB of binary data, now ") ||
+			!regexp.MustCompile(`; and \d+ more \(SD2NAS's log lists them all\)\.$`).MatchString(s.Reason) {
+			t.Errorf("%s: a %d-byte reason: %s", s.From, len(s.Reason), s.Reason)
+		}
+	}
+	got, _ := e.db.Changeset(t.Context(), cs.ID)
+	log := e.logs.String()
+	for _, st := range got.Steps {
+		if strings.Contains(st.Reason, "base64:") {
+			t.Errorf("the catalog keeps a dumped value for %s", st.From)
+		}
+	}
+	if strings.Contains(log, "base64:") {
+		t.Error("the log dumps a binary value")
+	}
+	if !strings.Contains(log, `msg="archive change: every difference of a refused copy"`) || !strings.Contains(log, "XMP-dc:Type was added") ||
+		!strings.Contains(log, "XMP-dc:Coverage was added") {
+		t.Errorf("the log doesn't list every difference:\n%s", log)
+	}
+	t.Logf("reason: %s", res.Skipped[0].Reason)
+}
+
+// A revert reads as fully in the log as an apply: its start, each file
+// that can't go back (with why), and how it ended.
+func TestShiftTimesLogsRevert(t *testing.T) {
+	e := newShiftEnv(t)
+	e.logs = &syncBuffer{}
+	e.ops = e.engine()
+	e.chelan()
+	cs := e.shiftGoPro()
+	if _, err := e.ops.Apply(t.Context(), cs.ID); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(e.abs(goproMP4)) // the MP4 changes after the shift: it stays
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.put(goproMP4, append(b, 0)) // edited since: another size
+	if _, err := e.ops.Revert(t.Context(), cs.ID); err != nil {
+		t.Fatal(err)
+	}
+	log := e.logs.String()
+	for _, want := range []string{
+		fmt.Sprintf(`msg="archive change: reverting" changeset=%d action=shift_times`, cs.ID),
+		fmt.Sprintf(`msg="archive change: a step was not reverted" changeset=%d path="%s" why=`, cs.ID, goproMP4),
+		`msg="archive change reverted: a rewritten file is back"`,
+		fmt.Sprintf(`msg="archive change: revert finished" changeset=%d state=applied reverted=3 not_reverted=1`, cs.ID),
 	} {
 		if !strings.Contains(log, want) {
 			t.Errorf("the log has no %s\n%s", want, log)

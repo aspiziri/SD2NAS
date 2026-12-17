@@ -464,6 +464,7 @@ func (e *Engine) Revert(ctx context.Context, id int64) (Result, error) {
 	if err := e.db.SetChangesetState(ctx, id, catalog.ChangeApplied, catalog.ChangeReverting); err != nil {
 		return Result{}, err
 	}
+	e.log.Info("archive change: reverting", "changeset", id, "action", cs.Action, "title", cs.Title, "steps", len(cs.Steps))
 	res := Result{Skipped: []Skip{}}
 	if err := e.revertSteps(ctx, cs, &res); err != nil {
 		return res, e.failed(ctx, id, err)
@@ -647,6 +648,7 @@ func (e *Engine) revertStep(ctx context.Context, id, fixes int64, st catalog.Cha
 		return e.revertRewrite(ctx, id, fixes, st, res)
 	}
 	keep := func(from, reason string) error {
+		e.log.Warn("archive change: a step was not reverted", "changeset", id, "path", st.To, "why", reason)
 		res.Skipped = append(res.Skipped, Skip{From: st.To, To: st.From, Reason: reason})
 		return e.db.SetStepState(ctx, id, st.Seq, from, catalog.StepDone, reason)
 	}
@@ -699,7 +701,9 @@ func (e *Engine) finishRevert(ctx context.Context, id int64, res Result) (Result
 	if err != nil {
 		return res, err
 	}
+	state := catalog.ChangeReverted
 	if slices.ContainsFunc(cs.Steps, func(s catalog.ChangeStep) bool { return s.State == catalog.StepDone }) {
+		state = catalog.ChangeApplied
 		err = e.db.SetChangesetState(ctx, id, catalog.ChangeReverting, catalog.ChangeApplied)
 	} else {
 		err = e.db.FinishChangeset(ctx, id, catalog.ChangeReverting, catalog.ChangeReverted, e.now())
@@ -707,6 +711,7 @@ func (e *Engine) finishRevert(ctx context.Context, id int64, res Result) (Result
 	if err != nil {
 		return res, err
 	}
+	e.log.Info("archive change: revert finished", "changeset", id, "state", state, "reverted", res.Done, "not_reverted", len(res.Skipped))
 	if cs, err = e.db.Changeset(ctx, id); err != nil {
 		return res, err
 	}
