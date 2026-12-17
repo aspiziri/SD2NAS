@@ -134,7 +134,7 @@ type VerifyRequest struct {
 	Copy      string
 	NewSHA256 string // the copy's content hash
 	// Before and After are every tag exiftool reads from each file
-	// (-a -G1 -n, keyed "Group:Tag"), without the System group.
+	// (keyed "Group0:Group1:Name", as Tags), without the System group.
 	Before, After map[string]any
 	// Tags are the original's tags with their groups: what Args was given.
 	Tags Tags

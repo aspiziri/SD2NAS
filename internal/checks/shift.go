@@ -57,13 +57,13 @@ var (
 	shiftEXIF    = map[string]bool{"IFD0": true, "ExifIFD": true, "IFD1": true, "InteropIFD": true}
 )
 
-// shifts reports whether a shift moves tag key ("Group1:Name") of a file:
+// shifts reports whether a shift moves tag key ("Group0:Group1:Name") of a file:
 // a date or time value in exiftool's Time group, in one of the shifted groups.
 func shifts(key string, t archiveops.Tag) bool {
 	if t.Group2 != "Time" || !shiftGroups0[t.Group0] {
 		return false
 	}
-	if g1, _, _ := strings.Cut(key, ":"); t.Group0 == "EXIF" && !shiftEXIF[g1] {
+	if g1, _ := splitKey(key); t.Group0 == "EXIF" && !shiftEXIF[g1] {
 		return false
 	}
 	_, ok := parseDate(t.Value)
@@ -449,11 +449,28 @@ func (d shiftDeps) args(cs catalog.Changeset, _ catalog.ChangeStep, before archi
 // named by the main group: a second IPTC block's family 1 group ("IPTC2")
 // can't be written to, while "-IPTC:DateCreated" shifts every block's.
 func writeName(key string, t archiveops.Tag) string {
+	g1, name := splitKey(key)
 	if t.Group0 == "IPTC" {
-		_, name, _ := strings.Cut(key, ":")
 		return "IPTC:" + name
 	}
-	return key
+	return g1 + ":" + name
+}
+
+// splitKey reads a tag key ("Family0:Family1:Name", as archiveops keys
+// Tags, or "Family1:Name") as its family 1 group and its name.
+func splitKey(key string) (g1, name string) {
+	i := strings.LastIndex(key, ":")
+	if i < 0 {
+		return "", key
+	}
+	g := key[:i]
+	return g[strings.LastIndex(g, ":")+1:], key[i+1:]
+}
+
+// shown is a tag key as the owner reads it: "Family1:Name" ("IFD0:ModifyDate").
+func shown(key string) string {
+	g1, name := splitKey(key)
+	return g1 + ":" + name
 }
 
 // unshifted says which date tag of before that args named (shifts) is
@@ -476,7 +493,7 @@ func unshifted(before archiveops.Tags, after map[string]any, secs int64) string 
 			continue // a time under whole days, or a date under less than a day, stays
 		}
 		if reflect.DeepEqual(after[k], t.Value) {
-			missed = append(missed, k)
+			missed = append(missed, shown(k))
 		}
 	}
 	switch len(missed) {
@@ -724,11 +741,11 @@ func parseDate(v any) (dateValue, bool) {
 var layoutTags = map[string]bool{"ThumbnailOffset": true, "PreviewImageStart": true, "JpgFromRawStart": true, "OtherImageStart": true,
 	"MPImageStart": true}
 
-// derived reports whether tag key ("Group1:Name") is computed from other
+// derived reports whether tag key ("Group0:Group1:Name") is computed from other
 // data a shift legitimately changes: a layout pointer (layoutTags), or the
 // digest of the IPTC block, which changes when its dates do.
 func derived(key string) bool {
-	_, name, _ := strings.Cut(key, ":")
+	_, name := splitKey(key)
 	return layoutTags[name] || name == "CurrentIPTCDigest" || name == "IPTCDigest"
 }
 
@@ -758,10 +775,10 @@ func compareTags(before, after map[string]any, secs int64) string {
 		a, inA := after[k]
 		switch {
 		case !inA:
-			problems = append(problems, k+" is gone")
+			problems = append(problems, shown(k)+" is gone")
 			continue
 		case !inB:
-			problems = append(problems, k+" was added")
+			problems = append(problems, shown(k)+" was added")
 			continue
 		case reflect.DeepEqual(a, b):
 			continue
@@ -769,7 +786,7 @@ func compareTags(before, after map[string]any, secs int64) string {
 		db, okB := parseDate(b)
 		da, okA := parseDate(a)
 		if !okA || !okB || db.date != da.date || db.time != da.time || db.frac != da.frac || db.zone != da.zone {
-			problems = append(problems, fmt.Sprintf("%s changed from %v to %v", k, b, a))
+			problems = append(problems, fmt.Sprintf("%s changed from %v to %v", shown(k), b, a))
 			continue
 		}
 		if !db.date || !db.time {
@@ -777,12 +794,12 @@ func compareTags(before, after map[string]any, secs int64) string {
 			// moves by the shift's whole days, a time by the rest, round the
 			// clock. Where its other half sits next to it, pairs checks the two.
 			if want := shiftPart(db, secs); !da.t.Equal(want) {
-				problems = append(problems, fmt.Sprintf("%s moved from %v to %v, not as a shift of %s moves it", k, b, a, FormatShift(secs)))
+				problems = append(problems, fmt.Sprintf("%s moved from %v to %v, not as a shift of %s moves it", shown(k), b, a, FormatShift(secs)))
 			}
 			continue
 		}
 		if da.t.Sub(db.t) != time.Duration(secs)*time.Second {
-			problems = append(problems, fmt.Sprintf("%s moved from %v to %v, not by %s", k, b, a, FormatShift(secs)))
+			problems = append(problems, fmt.Sprintf("%s moved from %v to %v, not by %s", shown(k), b, a, FormatShift(secs)))
 		}
 	}
 	problems = append(problems, pairs(before, after, secs)...)
@@ -820,11 +837,11 @@ func pairs(before, after map[string]any, secs int64) []string {
 	var out []string
 	for _, k := range slices.Sorted(maps.Keys(before)) {
 		dk := k
-		g, name, _ := strings.Cut(dk, ":")
-		if !strings.Contains(name, "Date") {
+		i := strings.LastIndex(dk, ":")
+		if i < 0 || !strings.Contains(dk[i+1:], "Date") {
 			continue
 		}
-		tk := g + ":" + strings.Replace(name, "Date", "Time", 1)
+		tk := dk[:i+1] + strings.Replace(dk[i+1:], "Date", "Time", 1) // the same groups
 		db, ok1 := parseDate(before[dk])
 		tb, ok2 := parseDate(before[tk])
 		da, ok3 := parseDate(after[dk])
@@ -839,7 +856,7 @@ func pairs(before, after map[string]any, secs int64) []string {
 			return time.Date(d.t.Year(), d.t.Month(), d.t.Day(), t.t.Hour(), t.t.Minute(), t.t.Second(), 0, time.UTC)
 		}
 		if at(da, ta).Sub(at(db, tb)) != time.Duration(secs)*time.Second {
-			out = append(out, fmt.Sprintf("%s and %s would end up a day apart (the shift takes the time past midnight)", dk, tk))
+			out = append(out, fmt.Sprintf("%s and %s would end up a day apart (the shift takes the time past midnight)", shown(dk), shown(tk)))
 		}
 	}
 	return out

@@ -621,3 +621,33 @@ func TestShiftTagChecksOnCameraFiles(t *testing.T) {
 	}
 	t.Logf("%d files", n)
 }
+
+// Two tags with one family 1 group and one name, under two family 0 groups
+// (FLIR.jpg's Emissivity in its maker notes and in its APP1 segment), are
+// both kept and both compared, the same way every run.
+func TestTagsKeepSameNamesApart(t *testing.T) {
+	read := func(makerNotes, app1 string) archiveops.Tags {
+		t.Helper()
+		tags, err := archiveops.ParseTags([]byte(`[{"SourceFile":"x.jpg","MakerNotes:FLIR:Camera:Emissivity":` + makerNotes +
+			`,"APP1:FLIR:Camera:Emissivity":` + app1 + `,"EXIF:IFD0:Time:ModifyDate":"2010:01:21 10:05:33"}]`))
+		if err != nil || len(tags) != 1 {
+			t.Fatal(err)
+		}
+		return tags[0]
+	}
+	before := read("0.8", "0.800000011920929")
+	if len(before) != 3 || before["MakerNotes:FLIR:Emissivity"].Value == nil || before["APP1:FLIR:Emissivity"].Value == nil {
+		t.Fatalf("tags: %v", before)
+	}
+	for range 20 { // map order must not decide it
+		if got := compareTags(before.Values(), read("0.8", "0.800000011920929").Values(), 3600); got != "" {
+			t.Fatalf("unchanged: %q", got)
+		}
+		if got := compareTags(before.Values(), read("0.8", "0.9").Values(), 3600); got != "FLIR:Emissivity changed from 0.800000011920929 to 0.9." {
+			t.Fatalf("APP1's changed: %q", got)
+		}
+		if got := compareTags(before.Values(), read("0.7", "0.800000011920929").Values(), 3600); got != "FLIR:Emissivity changed from 0.8 to 0.7." {
+			t.Fatalf("the maker notes' changed: %q", got)
+		}
+	}
+}

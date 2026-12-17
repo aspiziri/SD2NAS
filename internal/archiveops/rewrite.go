@@ -492,9 +492,9 @@ type Tag struct {
 	Value          any
 }
 
-// Tags are every tag exiftool read from a file, keyed "Group1:Name"
-// ("IFD0:ModifyDate"), without SourceFile and the System group (the
-// file's name, folder and times).
+// Tags are every tag exiftool read from a file, keyed
+// "Group0:Group1:Name" ("EXIF:IFD0:ModifyDate"), without SourceFile and
+// the System group (the file's name, folder and times).
 type Tags map[string]Tag
 
 // Values is t's values by key, as Verify compares them.
@@ -559,7 +559,10 @@ func ParseTags(out []byte) ([]Tags, error) {
 			if g1 == "System" {
 				continue
 			}
-			tags[i][g1+":"+name] = Tag{Group0: g0, Group2: g2, Value: v}
+			// Keyed with family 0 too: a family 1 group can sit under two
+			// family 0 groups (FLIR's maker notes and its APP1 segment),
+			// and each tag must be kept and compared on its own.
+			tags[i][g0+":"+g1+":"+name] = Tag{Group0: g0, Group2: g2, Value: v}
 		}
 	}
 	return tags, nil
