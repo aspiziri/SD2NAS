@@ -740,7 +740,7 @@ type mediaLayout struct {
 	mdats  []payload  // the top-level mdat payloads, in file order
 	tracks [][]uint64 // each trak's chunk offsets (stco or co64), in file order
 	// other names a top-level box whose offsets into the media data
-	// chunkOffsets doesn't read: a fragment (moof) or a HEIF item list (meta).
+	// readLayout doesn't read: a fragment (moof) or a HEIF item list (meta).
 	other string
 }
 
