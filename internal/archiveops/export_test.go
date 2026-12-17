@@ -7,3 +7,6 @@ func SetCrash(e *Engine, stop func(point string, step catalog.ChangeStep) bool) 
 
 // ErrCrashed is what an apply or revert stopped by SetCrash returns.
 var ErrCrashed = errCrashed
+
+// SetAfterCopy makes e run f on each rewritten copy before it is checked.
+func SetAfterCopy(e *Engine, f func(path string)) { e.afterCopy = f }

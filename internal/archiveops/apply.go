@@ -99,6 +99,7 @@ func (e *Engine) Apply(ctx context.Context, id int64) (Result, error) {
 	if err := e.db.SetChangesetState(ctx, id, catalog.ChangePlanned, catalog.ChangeApplying); err != nil {
 		return Result{}, err
 	}
+	defer e.endSession() // rewrite steps share one exiftool process
 	res := Result{Skipped: []Skip{}}
 	for _, g := range groups(cs.Steps) {
 		if err := e.applyGroup(ctx, id, cs.FindingID, g, &res); err != nil {

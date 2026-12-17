@@ -13,6 +13,7 @@
   import { formatBytes, formatCapture } from '../../lib/format.js';
   import { toast } from '../../lib/toast.svelte.js';
   import { parseAmount, secondsBetween, MAX_SHIFT } from '../../lib/shift.js';
+  import { watchApply, resultOf, WatchError } from '../../lib/applywatch.js';
   import { leaf, changeToast, formatShift, shiftCameraLine, shiftLeft, planBytes, shownSteps } from '../../lib/checks.js';
   import Dialog from '../Dialog.svelte';
   import Thumb from '../Thumb.svelte';
@@ -33,6 +34,7 @@
   let previewing = $state(false);
   let applying = $state(false);
   let applyError = $state('');
+  let progress = $state(null); // { done, total } while applying
   let timer = null;
   let seq = 0;
 
@@ -138,11 +140,21 @@
     }
   }
 
+  // Apply waits for every file, so the change is polled for how far it
+  // got meanwhile; a refusal, a lost connection or a stall ends in an
+  // error here, never an endless "Shifting…" (watchApply).
   async function apply() {
     applying = true;
     applyError = '';
+    progress = null;
+    const id = plan.id;
     try {
-      const res = await api(`/api/changes/${plan.id}/apply`, { method: 'POST' });
+      const out = await watchApply({
+        start: () => api(`/api/changes/${id}/apply`, { method: 'POST' }),
+        poll: () => api(`/api/changes/${id}`),
+        onProgress: (p) => (progress = p),
+      });
+      const res = out.result ?? resultOf(out.changeset);
       const t = changeToast('Applied', res);
       toast(t.kind === 'bad' ? t.text : `${t.text} Run the check again to see the folder's new suggestion.`, t.kind, t.kind === 'ok' ? 7000 : 12000);
       plan = null;
@@ -150,8 +162,11 @@
       onclose();
     } catch (err) {
       applyError = describeError(err);
+      // It may still be running: no second Apply of this preview.
+      if (err instanceof WatchError) plan = null;
     } finally {
       applying = false;
+      progress = null;
     }
   }
 
@@ -243,12 +258,15 @@
         </div>
         <p class="muted small">Afterwards, run the check again: the folder's suggestion follows the corrected dates. Immich and Frameleaf read the files again at their next scan. Large videos take a while.</p>
       {/if}
+      {#if applying}
+        <p class="small" aria-live="polite">{progress ? `${progress.done} of ${plural(progress.total, 'file', 'files')} done.` : 'Starting…'} Each file is rewritten and checked before its original goes to quarantine.</p>
+      {/if}
       {#if applyError}<div class="note bad" role="alert">{applyError}</div>{/if}
     {/if}
   {/if}
   {#snippet actions()}
     <button class="btn" onclick={close} disabled={applying}>Cancel</button>
-    <button class="btn primary" onclick={apply} disabled={!current || applying}>{applying ? 'Shifting…' : current ? `Shift ${plural(plan.steps.length, 'file', 'files')}` : 'Shift'}</button>
+    <button class="btn primary" onclick={apply} disabled={!current || applying}>{applying ? (progress ? `Shifting ${progress.done} of ${progress.total}…` : 'Shifting…') : current ? `Shift ${plural(plan.steps.length, 'file', 'files')}` : 'Shift'}</button>
   {/snippet}
 </Dialog>
 

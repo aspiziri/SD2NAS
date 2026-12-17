@@ -577,20 +577,11 @@ func TestShiftTimesCrashRecovery(t *testing.T) {
 }
 
 // A copy that isn't the original with its dates shifted is never swapped
-// in: here a "broken" exiftool also changes the Software tag. Each file
-// is skipped with the reason, its original untouched, the copy deleted.
+// in: here each copy also gets an XMP tag after exiftool wrote it. Each
+// file is skipped with the reason, its original untouched, the copy deleted.
 func TestShiftTimesRefusesABadCopy(t *testing.T) {
 	e := newShiftEnv(t)
-	real := needTool(t, "exiftool")
-	wrapper := filepath.Join(t.TempDir(), "exiftool")
-	script := "#!/bin/sh\nout=''; prev=''\nfor a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\n" +
-		real + " \"$@\" || exit $?\n" +
-		"if [ -n \"$out\" ]; then " + real + " -q -m -overwrite_original -XMP-xmp:CreatorTool=Tampered \"$out\"; fi\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	e.exiftool = wrapper
-	e.ops = e.engine()
+	archiveops.SetAfterCopy(e.ops, func(p string) { tamper(t, p) })
 	orig := e.chelan()
 	cs := e.shiftGoPro()
 	res, err := e.ops.Apply(t.Context(), cs.ID)
@@ -827,15 +818,11 @@ func TestShiftTimesNeedsRoom(t *testing.T) {
 func TestShiftTimesNeverSplitsAPair(t *testing.T) {
 	e := newShiftEnv(t)
 	real := needTool(t, "exiftool")
-	wrapper := filepath.Join(t.TempDir(), "exiftool")
-	script := "#!/bin/sh\nout=''; prev=''\nfor a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\n" +
-		real + " \"$@\" || exit $?\n" +
-		"case \"$out\" in *.MP4) " + real + " -q -m -overwrite_original -XMP-xmp:CreatorTool=Tampered \"$out\";; esac\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	e.exiftool = wrapper
-	e.ops = e.engine()
+	archiveops.SetAfterCopy(e.ops, func(p string) {
+		if strings.HasSuffix(p, ".MP4") {
+			tamper(t, p)
+		}
+	})
 	e.chelan()
 	// The MP4 half of goproJPG2 (2010-01-21 10.15.00.JPG): its own content, the same name.
 	pairMP4 := lake + "/2010-01-21 10.15.00.MP4"
@@ -870,6 +857,44 @@ func TestShiftTimesNeverSplitsAPair(t *testing.T) {
 	matches, _ := filepath.Glob(e.abs(lake + "/2015-06-18 13.15.00*"))
 	if len(matches) != 0 {
 		t.Errorf("a half took the new name: %v", matches)
+	}
+	e.scanClean()
+}
+
+// tamper adds an XMP tag to the file at p, as a broken exiftool might.
+func tamper(t *testing.T, p string) {
+	t.Helper()
+	if out, err := exec.Command("exiftool", "-q", "-m", "-overwrite_original", "-XMP-xmp:CreatorTool=Tampered", p).CombinedOutput(); err != nil {
+		t.Errorf("tamper %s: %v %s", p, err, out)
+	}
+}
+
+// MYPR-588 follow-up: Apply of 18 photos on the NAS stayed on "Shifting…".
+// Each file started exiftool twice, and each write expanded eight
+// "-GROUP:time:all" wildcards, about 2.7 s a file. An apply now runs every
+// exiftool command through one process, and names the tags it shifts.
+func TestShiftTimesOneExiftoolPerApply(t *testing.T) {
+	e := newShiftEnv(t)
+	real := needTool(t, "exiftool")
+	dir := t.TempDir()
+	log := filepath.Join(dir, "starts")
+	wrapper := filepath.Join(dir, "exiftool")
+	script := "#!/bin/sh\necho \"$*\" >> " + log + "\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.exiftool = wrapper
+	e.ops = e.engine()
+	e.chelan()
+	cs := e.shiftGoPro()
+	res, err := e.ops.Apply(t.Context(), cs.ID)
+	if err != nil || res.Done != 4 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	b, _ := os.ReadFile(log)
+	starts := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(starts) != 1 || starts[0] != "-stay_open True -@ -" {
+		t.Errorf("exiftool started %d times for 4 files: %q; want once, kept open", len(starts), starts)
 	}
 	e.scanClean()
 }

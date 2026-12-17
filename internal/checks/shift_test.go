@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -279,7 +280,7 @@ func TestShiftVerifyComparesPictures(t *testing.T) {
 	d := shiftDeps{db: e.db, now: func() time.Time { return e.now }}
 	cs := catalog.Changeset{ID: 1, Input: string(shiftIn("GoPro HERO3+ Black Edition", secs, "", ""))}
 	st := catalog.ChangeStep{Seq: 1, From: rel, To: rel, SHA256: oldSHA}
-	args, err := d.args(cs, st)
+	args, err := d.args(cs, st, readTags(t, filepath.Join(e.photos, rel)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +388,7 @@ func TestShiftVerifyComparesVideoData(t *testing.T) {
 	d := shiftDeps{db: e.db, photos: e.photos, now: func() time.Time { return e.now }}
 	cs := catalog.Changeset{ID: 1, Input: string(shiftIn("GoPro HERO3+ Black Edition", 3600, "", ""))}
 	st := catalog.ChangeStep{Seq: 1, From: rel, To: rel, SHA256: oldSHA}
-	args, err := d.args(cs, st)
+	args, err := d.args(cs, st, readTags(t, filepath.Join(e.photos, rel)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,5 +445,46 @@ func TestShiftVerifyComparesVideoData(t *testing.T) {
 	// Not an MP4 at all.
 	if _, err := mdatHash(filepath.Join("..", "..", "testdata", "shift", "gopro.JPG")); err == nil {
 		t.Error("mdatHash of a JPEG")
+	}
+}
+
+// readTags reads p's tags as the engine does (archiveops.TagArgs).
+func readTags(t *testing.T, p string) archiveops.Tags {
+	t.Helper()
+	out, err := exec.Command("exiftool", append(append([]string{}, archiveops.TagArgs...), p)...).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags, err := archiveops.ParseTags(out)
+	if err != nil || len(tags) != 1 {
+		t.Fatalf("tags of %s: %v", p, err)
+	}
+	return tags[0]
+}
+
+// Shift times names each date and time tag it moves (no "time:all"
+// wildcard, which exiftool expands again for every file: seconds a file on
+// a NAS), GPS and the other kept groups left out.
+func TestShiftArgsNameTheTags(t *testing.T) {
+	needExiftool(t)
+	d := shiftDeps{}
+	cs := catalog.Changeset{ID: 1, Input: string(shiftIn("Apple iPhone 6", -3600, "", ""))}
+	args, err := d.args(cs, catalog.ChangeStep{}, readTags(t, filepath.Join("..", "..", "testdata", "shift", "iphone.JPG")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"-q", "-P", "-wm", "w", "-api", "LargeFileSupport=1",
+		"-ExifIFD:CreateDate-=0:0:0 1:0:0", "-ExifIFD:DateTimeOriginal-=0:0:0 1:0:0", "-IFD0:ModifyDate-=0:0:0 1:0:0",
+		"-XMP-photoshop:DateCreated-=0:0:0 1:0:0", "-XMP-xmp:CreateDate-=0:0:0 1:0:0", "-XMP-x:XMPToolkit<XMP-x:XMPToolkit"}
+	if strings.Join(args, "|") != strings.Join(want, "|") {
+		t.Errorf("args:\n%q\nwant\n%q", args, want)
+	}
+	mov, err := d.args(cs, catalog.ChangeStep{}, readTags(t, filepath.Join("..", "..", "testdata", "shift", "iphone.MOV")))
+	if err != nil || !slices.Contains(mov, "-Keys:CreationDate-=0:0:0 1:0:0") || !slices.Contains(mov, "-Track1:TrackCreateDate-=0:0:0 1:0:0") ||
+		slices.ContainsFunc(mov, func(a string) bool { return strings.Contains(a, "time:all") }) {
+		t.Errorf("MOV args: %q, %v", mov, err)
+	}
+	if _, err := d.args(cs, catalog.ChangeStep{}, archiveops.Tags{"IFD0:Make": {Group0: "EXIF", Group2: "Camera", Value: "Apple"}}); err == nil {
+		t.Error("a file with no date to shift got arguments")
 	}
 }

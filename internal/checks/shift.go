@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/bits"
 	"os"
 	"path"
@@ -45,12 +46,29 @@ const maxShiftSeconds = 3155760000
 // never rewritten (parent decision).
 var shiftExts = map[string]bool{"jpg": true, "jpeg": true, "heic": true, "mp4": true, "mov": true}
 
-// shiftGroups are the tag groups whose date and time tags a shift moves.
-// GPS is left out: its date and time come from the satellites, not the
-// camera's clock, so they are right even when the clock was wrong (and a
-// separate date and time can't be shifted exactly by exiftool). The ICC
-// profile's date is the profile's, not the picture's.
-var shiftGroups = []string{"IFD0", "ExifIFD", "IFD1", "InteropIFD", "XMP", "IPTC", "QuickTime", "MakerNotes"}
+// shiftGroups0 are the family 0 groups whose date and time tags a shift
+// moves, and shiftEXIF the EXIF directories among them. GPS is left out:
+// its date and time come from the satellites, not the camera's clock, so
+// they are right even when the clock was wrong (and a separate date and
+// time can't be shifted exactly by exiftool). The ICC profile's date is
+// the profile's, not the picture's.
+var (
+	shiftGroups0 = map[string]bool{"EXIF": true, "XMP": true, "IPTC": true, "QuickTime": true, "MakerNotes": true}
+	shiftEXIF    = map[string]bool{"IFD0": true, "ExifIFD": true, "IFD1": true, "InteropIFD": true}
+)
+
+// shifts reports whether a shift moves tag key ("Group1:Name") of a file:
+// a date or time value in exiftool's Time group, in one of the shifted groups.
+func shifts(key string, t archiveops.Tag) bool {
+	if t.Group2 != "Time" || !shiftGroups0[t.Group0] {
+		return false
+	}
+	if g1, _, _ := strings.Cut(key, ":"); t.Group0 == "EXIF" && !shiftEXIF[g1] {
+		return false
+	}
+	_, ok := parseDate(t.Value)
+	return ok
+}
 
 // ShiftTimesInput is the owner's input to Shift times: the camera whose
 // clock was wrong, and the shift in seconds (the dialog works it out from
@@ -384,13 +402,16 @@ func exifShift(secs int64) string {
 	return fmt.Sprintf("0:0:%d %d:%d:%d", days, rest/3600, rest/60%60, rest%60)
 }
 
-// args are exiftool's arguments for a shift: every existing date and time
-// tag of shiftGroups moves by the shift (-wm w: no tag is created). -P
-// keeps the modified time (the engine sets it to the nanosecond too).
+// args are exiftool's arguments for a shift: each date and time tag the
+// original has in the shifted groups (shifts) moves by the shift, named
+// one by one. exiftool's "-EXIF:time:all+=" does the same, but expands its
+// wildcard again for every file, which cost more than a second a file on a
+// NAS (MYPR-588: an apply of 18 photos looked hung). -wm w creates no tag;
+// -P keeps the modified time (the engine sets it to the nanosecond too).
 // Writing XMP stamps exiftool's own version into XMP-x:XMPToolkit, so it
 // is copied over from the original: a file whose XMP another program wrote
 // keeps its toolkit (and the copy passes verify's "nothing else changed").
-func (d shiftDeps) args(cs catalog.Changeset, _ catalog.ChangeStep) ([]string, error) {
+func (d shiftDeps) args(cs catalog.Changeset, _ catalog.ChangeStep, before archiveops.Tags) ([]string, error) {
 	secs, err := shiftSeconds(cs)
 	if err != nil {
 		return nil, err
@@ -400,10 +421,22 @@ func (d shiftDeps) args(cs catalog.Changeset, _ catalog.ChangeStep) ([]string, e
 		op = "-="
 	}
 	out := []string{"-q", "-P", "-wm", "w", "-api", "LargeFileSupport=1"}
-	for _, g := range shiftGroups {
-		out = append(out, "-"+g+":time:all"+op+exifShift(secs))
+	xmp := false
+	for _, k := range slices.Sorted(maps.Keys(before)) {
+		t := before[k]
+		if !shifts(k, t) {
+			continue
+		}
+		out = append(out, "-"+k+op+exifShift(secs))
+		xmp = xmp || t.Group0 == "XMP"
 	}
-	return append(out, "-XMP-x:XMPToolkit<XMP-x:XMPToolkit"), nil
+	if len(out) == 6 {
+		return nil, errors.New("it has no date or time tag to shift")
+	}
+	if xmp {
+		out = append(out, "-XMP-x:XMPToolkit<XMP-x:XMPToolkit")
+	}
+	return out, nil
 }
 
 // verify checks a shifted copy against its original before it takes the

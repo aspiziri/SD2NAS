@@ -1,0 +1,67 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { watchApply, stepsRun, resultOf, WatchError } from './applywatch.js';
+import { ApiError } from './api.js';
+
+// A fake clock: sleep moves it on at once.
+function clock() {
+  let t = 0;
+  return { now: () => t, sleep: async (ms) => { t += ms; await Promise.resolve(); } };
+}
+const cs = (state, states) => ({ state, steps: states.map((s, i) => ({ seq: i + 1, state: s })) });
+const never = () => new Promise(() => {});
+
+test('stepsRun counts the steps that ran', () => {
+  assert.deepEqual(stepsRun(cs('applying', ['done', 'skipped', 'pending', 'planned'])), { done: 2, total: 4 });
+  assert.deepEqual(stepsRun(null), { done: 0, total: 0 });
+});
+
+test('watchApply returns the answer and reports progress meanwhile', async () => {
+  const c = clock();
+  let resolve;
+  const seen = [];
+  const polls = [cs('applying', ['done', 'planned']), cs('applying', ['done', 'done'])];
+  const p = watchApply({ start: () => new Promise((r) => (resolve = r)), poll: async () => polls.shift() ?? cs('applied', ['done', 'done']),
+    onProgress: (x) => { seen.push(x.done); if (x.done === 2) resolve({ done: 2 }); }, ...c });
+  assert.deepEqual(await p, { result: { done: 2 } });
+  assert.deepEqual(seen.slice(0, 2), [1, 2]);
+});
+
+test('watchApply throws a refusal at once', async () => {
+  const c = clock();
+  const err = new ApiError(409, 'This change was applied already.');
+  await assert.rejects(watchApply({ start: () => Promise.reject(err), poll: async () => cs('planned', ['planned']), ...c }), err);
+});
+
+test('a stall becomes an error, never an endless wait', async () => {
+  const c = clock();
+  await assert.rejects(watchApply({ start: never, poll: async () => cs('applying', ['done', 'pending', 'planned']), stallMs: 60000, ...c }),
+    (e) => e instanceof WatchError && /No file has finished in 1 minute \(1 of 3 done\)/.test(e.message));
+});
+
+test('losing the server becomes an error', async () => {
+  const c = clock();
+  await assert.rejects(watchApply({ start: never, poll: () => Promise.reject(new ApiError(0, 'down')), ...c }),
+    (e) => e instanceof WatchError && /Lost contact/.test(e.message));
+});
+
+test('a server that stops answering becomes an error too', async () => {
+  const c = clock();
+  await assert.rejects(watchApply({ start: never, poll: never, ...c }), (e) => e instanceof WatchError && /Lost contact/.test(e.message));
+});
+
+test('a dropped request still reports how the change ended', async () => {
+  const c = clock();
+  const done = cs('applied', ['done', 'skipped']);
+  const states = [cs('applying', ['done', 'planned']), done];
+  assert.deepEqual(await watchApply({ start: () => Promise.reject(new ApiError(504, 'Gateway Timeout')), poll: async () => states.shift(), ...c }),
+    { changeset: done });
+  // It never started: the request's error.
+  const gone = new ApiError(0, 'SD2NAS is not reachable');
+  await assert.rejects(watchApply({ start: () => Promise.reject(gone), poll: async () => cs('planned', ['planned']), ...c }), gone);
+});
+
+test('resultOf reads a change as an apply\'s result', () => {
+  const c = { title: 't', steps: [{ seq: 1, state: 'done' }, { seq: 2, state: 'skipped', from: 'a', to: 'b', reason: 'r' }] };
+  assert.deepEqual(resultOf(c), { changeset: c, done: 1, skipped: [{ from: 'a', to: 'b', reason: 'r' }] });
+});

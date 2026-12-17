@@ -292,7 +292,7 @@ func (e *Engine) applyRewrite(ctx context.Context, id, fixes int64, st catalog.C
 		}
 		return skip(catalog.StepPending, reason)
 	}
-	sum, size, why, err := e.writeCopy(ctx, cs, a, st, tmp)
+	sum, size, before, why, err := e.writeCopy(ctx, cs, a, st, tmp)
 	if err != nil {
 		return drop("Its new copy couldn't be written: " + err.Error())
 	}
@@ -300,7 +300,7 @@ func (e *Engine) applyRewrite(ctx context.Context, id, fixes int64, st catalog.C
 		e.log.Warn("archive change: a rewritten copy was refused", "changeset", id, "path", st.From, "why", why)
 		return drop(why)
 	}
-	verified, err := e.verifyCopy(ctx, cs, a, st, tmp, sum)
+	verified, err := e.verifyCopy(ctx, cs, a, st, tmp, sum, before)
 	if err != nil {
 		return drop("Its new copy couldn't be checked: " + err.Error())
 	}
@@ -369,48 +369,57 @@ func (e *Engine) unswap(st catalog.ChangeStep, tmp string) error {
 
 // writeCopy runs exiftool to write step st's new copy at tmp, gives it the
 // original's modified time and hashes it. why is a reason to refuse it.
-func (e *Engine) writeCopy(ctx context.Context, cs catalog.Changeset, a Action, st catalog.ChangeStep, tmp string) (sum string, size int64, why string, err error) {
-	args, err := a.Rewrite.Args(cs, st)
-	if err != nil {
-		return "", 0, "", err
-	}
+func (e *Engine) writeCopy(ctx context.Context, cs catalog.Changeset, a Action, st catalog.ChangeStep, tmp string) (sum string, size int64, before Tags, why string, err error) {
 	orig := e.abs(st.From)
 	fi, err := os.Lstat(orig)
 	if err != nil {
-		return "", 0, "", err
+		return "", 0, nil, "", err
 	}
 	if err := os.Remove(e.abs(tmp)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", 0, "", err // a copy an earlier attempt left
+		return "", 0, nil, "", err // a copy an earlier attempt left
+	}
+	read, err := e.readTags(ctx, orig)
+	if err != nil {
+		return "", 0, nil, "", err
+	}
+	before = read[0]
+	args, err := a.Rewrite.Args(cs, st, before)
+	if err != nil {
+		return "", 0, nil, sentence(err.Error()), nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, rewriteTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, e.exiftool, append(append([]string{}, args...), "-o", e.abs(tmp), orig)...)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Run(); err != nil {
-		return "", 0, "exiftool couldn't rewrite it: " + strings.TrimSpace(firstLine(out.String(), err.Error())), nil
+	_, stderr, err := e.session().run(cctx, append(append([]string{}, args...), "-o", e.abs(tmp), orig))
+	if err != nil {
+		return "", 0, nil, "", err
 	}
 	ti, err := os.Lstat(e.abs(tmp))
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", 0, "exiftool found nothing to change in it.", nil
+		if msg := firstError(stderr); msg != "" {
+			return "", 0, nil, "exiftool couldn't rewrite it: " + msg, nil
+		}
+		return "", 0, nil, "exiftool found nothing to change in it.", nil
 	}
 	if err != nil {
-		return "", 0, "", err
+		return "", 0, nil, "", err
 	}
 	if !ti.Mode().IsRegular() {
-		return "", 0, "", fmt.Errorf("%s is not a file", tmp)
+		return "", 0, nil, "", fmt.Errorf("%s is not a file", tmp)
 	}
 	if err := os.Chtimes(e.abs(tmp), fi.ModTime(), fi.ModTime()); err != nil {
-		return "", 0, "", err
+		return "", 0, nil, "", err
 	}
 	sum, size, err = hashFile(e.abs(tmp))
 	if err != nil {
-		return "", 0, "", err
+		return "", 0, nil, "", err
 	}
 	if sum == st.SHA256 {
-		return "", 0, "exiftool found nothing to change in it.", nil
+		return "", 0, nil, "exiftool found nothing to change in it.", nil
 	}
-	return sum, size, "", nil
+	if e.afterCopy != nil {
+		e.afterCopy(e.abs(tmp))
+	}
+	return sum, size, before, "", nil
 }
 
 // firstLine is the first non-empty line of s, else def.
@@ -423,15 +432,43 @@ func firstLine(s, def string) string {
 	return def
 }
 
-// verifyCopy reads every tag of the original and of the copy with
-// exiftool and asks the action's Verify.
-func (e *Engine) verifyCopy(ctx context.Context, cs catalog.Changeset, a Action, st catalog.ChangeStep, tmp, sum string) (Verified, error) {
-	tags, err := e.readTags(ctx, e.abs(st.From), e.abs(tmp))
+// firstError is the first line of exiftool's stderr that reports an
+// error ("Error: …"), or "" when there is none (warnings aren't errors).
+func firstError(stderr string) string {
+	for _, l := range strings.Split(stderr, "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "Error") {
+			return l
+		}
+	}
+	return ""
+}
+
+// session is the apply's exiftool process (exifSession), started on first use.
+func (e *Engine) session() *exifSession {
+	if e.exif == nil {
+		e.exif = &exifSession{cmd: e.exiftool}
+	}
+	return e.exif
+}
+
+// endSession stops the apply's exiftool, if it started one.
+func (e *Engine) endSession() {
+	if e.exif != nil {
+		e.log.Info("archive change: exiftool processes for this change", "started", e.exif.starts, "commands", e.exif.seq)
+		e.exif.close()
+		e.exif = nil
+	}
+}
+
+// verifyCopy reads every tag of the copy with exiftool and asks the
+// action's Verify, with the original's tags read before the copy was written.
+func (e *Engine) verifyCopy(ctx context.Context, cs catalog.Changeset, a Action, st catalog.ChangeStep, tmp, sum string, before Tags) (Verified, error) {
+	after, err := e.readTags(ctx, e.abs(tmp))
 	if err != nil {
 		return Verified{}, err
 	}
 	v, err := a.Rewrite.Verify(ctx, VerifyRequest{Changeset: cs, Step: st, Original: e.abs(st.From), Copy: e.abs(tmp),
-		NewSHA256: sum, Before: tags[0], After: tags[1]})
+		NewSHA256: sum, Before: before.Values(), After: after[0].Values()})
 	if err != nil {
 		return Verified{}, err
 	}
@@ -441,38 +478,83 @@ func (e *Engine) verifyCopy(ctx context.Context, cs catalog.Changeset, a Action,
 	return v, nil
 }
 
-// readTags reads every tag of files with exiftool (-j -a -G1 -n), keyed
-// "Group:Tag", without SourceFile and the System group (the file's name,
-// folder and times).
-func (e *Engine) readTags(ctx context.Context, files ...string) ([]map[string]any, error) {
+// Tag is one tag exiftool read from a file: its value, and the family 0
+// and family 2 groups it belongs to ("EXIF" and "Time" for
+// IFD0:ModifyDate).
+type Tag struct {
+	Group0, Group2 string
+	Value          any
+}
+
+// Tags are every tag exiftool read from a file, keyed "Group1:Name"
+// ("IFD0:ModifyDate"), without SourceFile and the System group (the
+// file's name, folder and times).
+type Tags map[string]Tag
+
+// Values is t's values by key, as Verify compares them.
+func (t Tags) Values() map[string]any {
+	out := make(map[string]any, len(t))
+	for k, v := range t {
+		out[k] = v.Value
+	}
+	return out
+}
+
+// readTags reads every tag of files with exiftool (-j -a -G0:1:2 -n),
+// through the apply's exiftool process.
+func (e *Engine) readTags(ctx context.Context, files ...string) ([]Tags, error) {
 	cctx, cancel := context.WithTimeout(ctx, rewriteTimeout)
 	defer cancel()
-	args := append([]string{"-j", "-a", "-G1", "-n", "-api", "LargeFileSupport=1"}, files...)
-	cmd := exec.CommandContext(cctx, e.exiftool, args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, stderr, err := e.session().run(cctx, append(append([]string{}, TagArgs...), files...))
 	if err != nil {
-		return nil, fmt.Errorf("exiftool: %s", firstLine(stderr.String(), err.Error()))
+		return nil, err
 	}
+	tags, err := ParseTags(out)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", err, firstLine(stderr, ""))
+	}
+	if len(tags) != len(files) {
+		return nil, fmt.Errorf("exiftool read %d files, not %d: %s", len(tags), len(files), firstLine(stderr, ""))
+	}
+	return tags, nil
+}
+
+// TagArgs are exiftool's arguments for the read ParseTags reads.
+var TagArgs = []string{"-j", "-a", "-G0:1:2", "-n", "-api", "LargeFileSupport=1"}
+
+// ParseTags reads exiftool's JSON (TagArgs) into one Tags per file.
+func ParseTags(out []byte) ([]Tags, error) {
 	dec := json.NewDecoder(bytes.NewReader(out))
 	dec.UseNumber()
 	var all []map[string]any
 	if err := dec.Decode(&all); err != nil {
-		return nil, fmt.Errorf("exiftool: %w", err)
+		return nil, fmt.Errorf("exiftool read nothing: %w", err)
 	}
-	if len(all) != len(files) {
-		return nil, fmt.Errorf("exiftool read %d files, not %d", len(all), len(files))
-	}
-	for _, m := range all {
-		delete(m, "SourceFile")
-		for k := range m {
-			if strings.HasPrefix(k, "System:") {
-				delete(m, k)
+	tags := make([]Tags, len(all))
+	for i, m := range all {
+		tags[i] = Tags{}
+		for k, v := range m {
+			if k == "SourceFile" {
+				continue
 			}
+			// "Family0:Family1:Family2:Name"; family 1 is left out when it
+			// is family 0's name ("QuickTime:Time:CreateDate").
+			parts := strings.Split(k, ":")
+			if len(parts) < 3 {
+				continue
+			}
+			name, g2 := parts[len(parts)-1], parts[len(parts)-2]
+			g0, g1 := parts[0], parts[0]
+			if len(parts) > 3 {
+				g1 = strings.Join(parts[1:len(parts)-2], ":")
+			}
+			if g1 == "System" {
+				continue
+			}
+			tags[i][g1+":"+name] = Tag{Group0: g0, Group2: g2, Value: v}
 		}
 	}
-	return all, nil
+	return tags, nil
 }
 
 // hashFile is the SHA-256 and size of file p.

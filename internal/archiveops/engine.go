@@ -116,9 +116,10 @@ type Action struct {
 type Rewrite struct {
 	// Label is the quarantine batch the originals go to (its check_id), e.g. "shift_times".
 	Label string
-	// Args are exiftool's arguments that write step st's new copy; the
-	// engine adds -o <copy> and the original's path.
-	Args func(cs catalog.Changeset, st catalog.ChangeStep) ([]string, error)
+	// Args are exiftool's arguments that write step st's new copy, from
+	// the original's tags; the engine adds -o <copy> and the original's
+	// path. An error is a reason the file is left as it is.
+	Args func(cs catalog.Changeset, st catalog.ChangeStep, before Tags) ([]string, error)
 	// Verify compares the copy with the original: a reason refuses the copy
 	// (it is deleted and the step skipped). It also says what the catalog
 	// records for the new content.
@@ -218,6 +219,12 @@ type Engine struct {
 	// crash, when set (tests), is asked at each journal point; true stops
 	// the apply or revert right there, as a stop of SD2NAS would.
 	crash func(point string, step catalog.ChangeStep) bool
+
+	// exif is the exiftool process of the apply running now (rewrite
+	// steps); nil when none has started. Guarded by mu.
+	exif *exifSession
+	// afterCopy, when set (tests), runs on each rewritten copy before it is checked.
+	afterCopy func(path string)
 }
 
 // What Config.Checking reports.
