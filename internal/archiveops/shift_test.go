@@ -673,6 +673,60 @@ func TestShiftTimesLakeChelanEndToEnd(t *testing.T) {
 	if ff, _, _ := e.svc.Findings(ctx, checks.CheckFolderDates, catalog.FindingOpen); len(ff) != 0 {
 		t.Errorf("open findings left: %+v", ff)
 	}
+
+	// Reverting the shift now says why it can't: the later Rename folder
+	// moved its files. Reverting that first, then the shift, works.
+	rres, err := e.ops.Revert(ctx, cs.ID)
+	if err != nil || rres.Done != 0 || len(rres.Skipped) != 4 {
+		t.Fatalf("revert the shift after the rename: %+v, %v", rres, err)
+	}
+	for _, s := range rres.Skipped {
+		if !strings.Contains(s.Reason, "was moved to 2015-06-18 - Lake Chelan/") || !strings.Contains(s.Reason, "Revert that change first") {
+			t.Errorf("reason: %q", s.Reason)
+		}
+	}
+	t.Logf("revert after Rename folder: %s", rres.Skipped[0].Reason)
+	if _, err := e.ops.Revert(ctx, rn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rres, err := e.ops.Revert(ctx, cs.ID); err != nil || rres.Done != 4 {
+		t.Fatalf("revert the shift after reverting the rename: %+v, %v", rres, err)
+	}
+	e.scanClean()
+}
+
+// The original's bytes are checked before it moves to quarantine: an edit
+// that kept the size and modified time (exiftool -P over SMB) is caught,
+// and that file is left as it is, so quarantine only ever holds the
+// content the catalog records.
+func TestShiftTimesHashesTheOriginal(t *testing.T) {
+	e := newShiftEnv(t)
+	ctx := t.Context()
+	e.chelan()
+	cs := e.shiftGoPro()
+	b, err := os.ReadFile(e.abs(goproJPG2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b[len(b)-10] ^= 0x01 // inside the picture data: same size
+	e.put(goproJPG2, b)  // same modified time
+	res, err := e.ops.Apply(ctx, cs.ID)
+	if err != nil || res.Done != 3 || len(res.Skipped) != 1 || res.Skipped[0].From != goproJPG2 ||
+		!strings.Contains(res.Skipped[0].Reason, "changed since the archive scan read it") {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	if sha(t, e.abs(goproJPG2)) != shaOf(b) {
+		t.Error("the edited original moved")
+	}
+	qs, err := e.db.QuarantineFiles(ctx)
+	if err != nil || len(qs) != 3 {
+		t.Fatalf("quarantine: %+v, %v", qs, err)
+	}
+	for _, q := range qs {
+		if sha(t, e.abs(q.QPath)) != q.SHA256 {
+			t.Errorf("%s in quarantine doesn't hold its recorded hash", q.QPath)
+		}
+	}
 }
 
 // The originals sit in quarantine as their own "Shift times" batch, which

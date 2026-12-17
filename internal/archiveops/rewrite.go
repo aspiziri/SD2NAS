@@ -127,6 +127,8 @@ func (e *Engine) checkRewrite(ctx context.Context, st *catalog.ChangeStep, forwa
 	}
 	fi, err := os.Lstat(e.abs(src))
 	switch {
+	case errors.Is(err, fs.ErrNotExist) && !forward:
+		return e.movedSince(ctx, st)
 	case errors.Is(err, fs.ErrNotExist):
 		return fmt.Sprintf("%s isn't there any more.", bare(src)), nil
 	case err != nil:
@@ -175,6 +177,21 @@ func (e *Engine) checkRewrite(ctx context.Context, st *catalog.ChangeStep, forwa
 		return e.free(ctx, st.From, st.To, false)
 	}
 	return e.free(ctx, st.To, st.From, false)
+}
+
+// movedSince words why a done rewrite can't go back when its file isn't
+// at To: the catalog says where its content went (a later Rename folder,
+// or a file rename), so the owner knows to revert that change first.
+func (e *Engine) movedSince(ctx context.Context, st *catalog.ChangeStep) (string, error) {
+	found, err := e.db.AssetsByHash(ctx, []string{st.NewSHA256})
+	if err != nil {
+		return "", err
+	}
+	if a, ok := found[st.NewSHA256]; ok && a.State == catalog.StateArchived && a.RelPath != "" && a.RelPath != st.To {
+		return fmt.Sprintf("%s was moved to %s after this change (by a later change such as Rename folder, or by hand). Revert that change first, then this one.",
+			bare(st.To), bare(a.RelPath)), nil
+	}
+	return fmt.Sprintf("%s isn't there any more.", bare(st.To)), nil
 }
 
 // tempPath is where step st's new copy is written: a dot file next to the
@@ -242,6 +259,14 @@ func (e *Engine) applyRewrite(ctx context.Context, id, fixes int64, st catalog.C
 	}
 	if why != "" {
 		return skip(catalog.StepPlanned, why)
+	}
+	// Size and modified time can stay the same through an edit (exiftool
+	// -P over SMB): the original's bytes are checked before it moves, so
+	// what goes to quarantine is exactly the content the catalog records.
+	if sum, _, err := hashFile(e.abs(st.From)); err != nil {
+		return skip(catalog.StepPlanned, "It couldn't be read: "+err.Error())
+	} else if sum != st.SHA256 {
+		return skip(catalog.StepPlanned, fmt.Sprintf("%s changed since the archive scan read it (its content isn't what the index has). Run the archive scan, then try again.", bare(st.From)))
 	}
 	if why, err := e.roomFor(ctx, uint64(st.Size)); err != nil || why != "" {
 		if err != nil {
