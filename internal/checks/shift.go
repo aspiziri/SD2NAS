@@ -253,26 +253,10 @@ func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiv
 		return archiveops.Plan{}, err
 	}
 	shift := time.Duration(secs) * time.Second
-	taken := map[string]bool{} // lower-cased rel_paths in the folder, and the plan's new names
-	as, err := d.db.ArchivePathsUnder(ctx, folder)
-	if err != nil {
-		return archiveops.Plan{}, err
-	}
-	for _, p := range as {
-		taken[strings.ToLower(p.RelPath)] = true
-	}
-	// Names are kept where phase 2's renames would ask first (MYPR-587):
-	// a folder with Capture One traces, or one the owner said never to
-	// rename files in. The contents are still shifted.
-	keepAll, err := d.keepNames(ctx, folder)
-	if err != nil {
-		return archiveops.Plan{}, err
-	}
 	type planned struct {
 		f          shiftFile
 		newCapture time.Time
 		want       string // the new name before any -1, -2; "" = its name has no stamp to rename
-		kept       string // why its name is kept
 	}
 	plan := archiveops.Plan{Left: []catalog.LeftOut{}}
 	var ps []*planned
@@ -295,69 +279,73 @@ func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiv
 		}
 		if name, ok := media.ShiftedName(path.Base(f.a.RelPath), stamp, media.ShiftWall(stamp, shift)); ok {
 			p.want = name
-			p.kept = keepAll
 		}
 		ps = append(ps, p)
 		dirs = append(dirs, path.Dir(f.a.RelPath))
 	}
-	// A file with the same name as another (a RAW and its JPG, a Live
-	// Photo's MOV, a sidecar) is renamed only with every one of them, to
-	// one new name: else they would no longer go together.
+	// The stems in use in each folder, under any extension, on disk (files
+	// the index doesn't list yet included) and in the catalog: a renamed
+	// file never takes one, or it would make a pair with a file it has
+	// nothing to do with. Its own stem counts too.
 	entries, err := readEntries(d.photos, dirs)
 	if err != nil {
 		return archiveops.Plan{}, err
 	}
-	stemKey := func(rel string) string { return path.Dir(rel) + "/" + strings.ToLower(stemOf(rel)) }
-	byStem := map[string][]*planned{}
-	for _, p := range ps {
-		byStem[stemKey(p.f.a.RelPath)] = append(byStem[stemKey(p.f.a.RelPath)], p)
+	as, err := d.db.ArchivePathsUnder(ctx, folder)
+	if err != nil {
+		return archiveops.Plan{}, err
 	}
-	for _, p := range ps {
-		if p.want == "" || p.kept != "" {
-			continue
-		}
-		dir, stem := path.Dir(p.f.a.RelPath), strings.ToLower(stemOf(p.f.a.RelPath))
-		group := byStem[stemKey(p.f.a.RelPath)]
-		inGroup := map[string]bool{}
-		for _, q := range group {
-			inGroup[strings.ToLower(path.Base(q.f.a.RelPath))] = true
-		}
-		for _, n := range entries[dir] {
-			if strings.ToLower(stemOf(n)) != stem || inGroup[strings.ToLower(n)] {
-				continue
-			}
-			p.kept = fmt.Sprintf("it shares its name with %s, which isn't shifted with it", n)
-			break
-		}
-		for _, q := range group {
-			if p.kept == "" && (q.want == "" || !strings.EqualFold(stemOf(q.want), stemOf(p.want))) {
-				p.kept = fmt.Sprintf("it shares its name with %s, whose new name would differ", path.Base(q.f.a.RelPath))
-			}
-		}
-		if p.kept != "" {
-			for _, q := range group {
-				if q.want != "" && q.kept == "" {
-					q.kept = p.kept
-				}
-			}
+	stems := map[string][]string{} // folder + "/" + lower-cased stem -> the names that use it
+	use := func(dir, name string) {
+		k := dir + "/" + strings.ToLower(stemOf(name))
+		if !slices.ContainsFunc(stems[k], func(n string) bool { return strings.EqualFold(n, name) }) {
+			stems[k] = append(stems[k], name)
 		}
 	}
+	for dir, names := range entries {
+		for _, n := range names {
+			use(dir, n)
+		}
+	}
+	for _, p := range as {
+		use(path.Dir(p.RelPath), path.Base(p.RelPath))
+	}
+	keep := map[string]string{} // session folder -> why its names are kept
 	for _, p := range ps {
 		f := p.f
-		dir := path.Dir(f.a.RelPath) + "/"
+		dir, base := path.Dir(f.a.RelPath), path.Base(f.a.RelPath)
 		to := f.a.RelPath
 		note := f.meta.CaptureTime.Format(noteLayout) + " → " + p.newCapture.Format(noteLayout)
-		switch {
-		case p.want != "" && p.kept == "":
-			for n := 0; ; n++ {
-				to = dir + media.SuffixName(p.want, n)
-				if !taken[strings.ToLower(to)] {
+		kept := ""
+		if p.want != "" {
+			// A file that shares its stem with another (a RAW and its JPG, a
+			// Live Photo's MOV, a sidecar) keeps its name: the engine
+			// shifts each file on its own, so a pair renamed together could
+			// still end up split.
+			for _, n := range stems[dir+"/"+strings.ToLower(stemOf(base))] {
+				if !strings.EqualFold(n, base) {
+					kept = fmt.Sprintf("it has a partner with the same name (%s)", n)
 					break
 				}
 			}
-			taken[strings.ToLower(to)] = true
-		case p.kept != "":
-			note += " · name kept: " + p.kept
+			if kept == "" {
+				if kept, err = d.keepNames(ctx, keep, sessionFolder(f.a.RelPath)); err != nil {
+					return archiveops.Plan{}, err
+				}
+			}
+		}
+		switch {
+		case kept != "":
+			note += " · name kept: " + kept
+		case p.want != "":
+			for n := 0; ; n++ {
+				name := media.SuffixName(p.want, n)
+				if len(stems[dir+"/"+strings.ToLower(stemOf(name))]) == 0 {
+					to = dir + "/" + name
+					use(dir, name)
+					break
+				}
+			}
 		}
 		plan.Steps = append(plan.Steps, archiveops.Step{Op: catalog.OpRewrite, From: f.a.RelPath, To: to, Note: note})
 	}
@@ -515,24 +503,32 @@ func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (ar
 	return out, nil
 }
 
-// keepNames says why no file of folder is renamed ("" = they may be): it
-// has Capture One traces, or the owner said never to rename files there.
-func (d shiftDeps) keepNames(ctx context.Context, folder string) (string, error) {
+// keepNames says why no file of session folder session (sessionFolder)
+// is renamed ("" = they may be): it has Capture One traces, or the owner
+// said never to rename files there, as phase 2's renames decide it. The
+// answer is cached in seen, one per session.
+func (d shiftDeps) keepNames(ctx context.Context, seen map[string]string, session string) (string, error) {
+	if why, ok := seen[session]; ok {
+		return why, nil
+	}
 	never, err := d.db.RenameNever(ctx)
 	if err != nil {
 		return "", err
 	}
-	if never[folder] {
-		return "you said never to rename files in this folder", nil
+	why := ""
+	if never[session] {
+		why = "you said never to rename files in this folder"
+	} else {
+		t, err := readTraces(d.photos, session)
+		if err != nil {
+			return "", err
+		}
+		if t.found != "" {
+			why = fmt.Sprintf("the folder has Capture One files (%s)", t.found)
+		}
 	}
-	t, err := readTraces(d.photos, folder)
-	if err != nil {
-		return "", err
-	}
-	if t.found != "" {
-		return fmt.Sprintf("the folder has Capture One files (%s)", t.found), nil
-	}
-	return "", nil
+	seen[session] = why
+	return why, nil
 }
 
 // stemOf is a file name without its last extension.

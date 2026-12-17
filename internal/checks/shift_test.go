@@ -72,28 +72,40 @@ func TestCompareTags(t *testing.T) {
 	}
 }
 
+// putDated archives a file at rel with its header already read: its
+// capture time (wall clock) and camera.
+func (e *env) putDated(rel, camera, at string) {
+	e.t.Helper()
+	sha := e.archive(rel, []byte("content of "+rel), 0)
+	ct, err := time.ParseInLocation("2006-01-02 15:04:05", at, time.Local)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.db.PutAssetMeta(e.t.Context(), catalog.AssetMeta{SHA256: sha, Reader: headerReader, ReadAt: e.now,
+		CaptureTime: ct, CaptureSource: string(media.SourceExif), Camera: camera}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 // lakeShift archives a Lake Chelan-shaped folder with its headers read:
 // GoPro files whose clock was reset, a RAW from it, and an iPhone photo.
 func (e *env) lakeShift() (folder string, finding Finding) {
 	e.t.Helper()
 	folder = "Archive/2015-06-21 - Lake Chelan"
-	put := func(name, camera, at string) {
-		sha := e.archive(folder+"/"+name, []byte("content of "+name), 0)
-		ct, err := time.ParseInLocation("2006-01-02 15:04:05", at, time.Local)
-		if err != nil {
-			e.t.Fatal(err)
-		}
-		if err := e.db.PutAssetMeta(e.t.Context(), catalog.AssetMeta{SHA256: sha, Reader: headerReader, ReadAt: e.now,
-			CaptureTime: ct, CaptureSource: string(media.SourceExif), Camera: camera}); err != nil {
-			e.t.Fatal(err)
-		}
-	}
+	put := func(name, camera, at string) { e.putDated(folder+"/"+name, camera, at) }
 	put("2010-01-21 10.05.33.JPG", "GoPro HERO3", "2010-01-21 10:05:33")
 	put("2010-01-21 10.05.33.ARW", "GoPro HERO3", "2010-01-21 10:05:33") // stands in for a RAW of that camera
 	put("2010-01-21 10.06.00.JPG", "GoPro HERO3", "2010-01-21 10:06:00")
 	put("GOPR0009.JPG", "GoPro HERO3", "2010-01-21 10:07:00")
-	put("2010-01-21 10.08.00.JPG", "GoPro HERO3", "2010-01-21 10:08:00") // a pair the plan renames together
+	put("2010-01-21 10.08.00.JPG", "GoPro HERO3", "2010-01-21 10:08:00") // a pair, both shifted: neither renamed
 	put("2010-01-21 10.08.00.MP4", "GoPro HERO3", "2010-01-21 10:08:00")
+	// Its new stem is a Live Photo's (catalogued HEIC, MOV on disk only): it takes -1, never a false pair.
+	put("2010-01-21 10.11.00.JPG", "GoPro HERO3", "2010-01-21 10:11:00")
+	put("2015-06-18 13.11.00.HEIC", "Apple iPhone 6", "2015-06-18 13:11:00")
+	e.write(folder+"/2015-06-18 13.11.00.MOV", []byte("a Live Photo's MOV the index doesn't list yet"))
+	// A file the index doesn't list yet holds its new name: -1, not a refused preview.
+	put("2010-01-21 10.12.00.JPG", "GoPro HERO3", "2010-01-21 10:12:00")
+	e.write(folder+"/2015-06-18 13.12.00.JPG", []byte("copied in over SMB since the last scan"))
 	put("2010-01-21 10.09.00.JPG", "GoPro HERO3", "2010-01-21 10:09:00")
 	e.write(folder+"/2010-01-21 10.09.00.xmp", []byte("a sidecar the index doesn't list"))
 	put("IMG_0001.JPG", "Apple iPhone 6", "2015-06-18 14:22:01")
@@ -119,7 +131,7 @@ func TestShiftTimesPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := got.(ShiftInspect)
-	if len(in.Cameras) != 2 || in.Cameras[0].Camera != "GoPro HERO3" || len(in.Cameras[0].Files) != 7 || in.Cameras[0].Shiftable != 6 {
+	if len(in.Cameras) != 2 || in.Cameras[0].Camera != "GoPro HERO3" || len(in.Cameras[0].Files) != 9 || in.Cameras[0].Shiftable != 8 {
 		t.Fatalf("inspect: %+v", in)
 	}
 	const secs = 1974*86400 + 3*3600
@@ -131,9 +143,11 @@ func TestShiftTimesPlan(t *testing.T) {
 		"2010-01-21 10.05.33.JPG": "2010-01-21 10.05.33.JPG",   // its RAW isn't rewritten: neither half is renamed alone
 		"2010-01-21 10.06.00.JPG": "2015-06-18 13.06.00-1.JPG", // the new name is taken by the iPhone photo
 		"GOPR0009.JPG":            "GOPR0009.JPG",
-		"2010-01-21 10.08.00.JPG": "2015-06-18 13.08.00.JPG", // both halves shifted: renamed together
-		"2010-01-21 10.08.00.MP4": "2015-06-18 13.08.00.MP4",
-		"2010-01-21 10.09.00.JPG": "2010-01-21 10.09.00.JPG", // its sidecar would be left behind
+		"2010-01-21 10.08.00.JPG": "2010-01-21 10.08.00.JPG", // a pair is never renamed: the engine shifts each half on its own
+		"2010-01-21 10.08.00.MP4": "2010-01-21 10.08.00.MP4",
+		"2010-01-21 10.09.00.JPG": "2010-01-21 10.09.00.JPG",   // its sidecar would be left behind
+		"2010-01-21 10.11.00.JPG": "2015-06-18 13.11.00-1.JPG", // 13.11.00 is a Live Photo's stem
+		"2010-01-21 10.12.00.JPG": "2015-06-18 13.12.00-1.JPG", // 13.12.00.JPG is on disk, not yet indexed
 	}
 	if len(plan.Steps) != len(want) {
 		t.Fatalf("steps: %+v", plan.Steps)
@@ -147,11 +161,14 @@ func TestShiftTimesPlan(t *testing.T) {
 	for _, s := range plan.Steps {
 		notes[path.Base(s.From)] = s.Note
 	}
-	if n := notes["2010-01-21 10.05.33.JPG"]; n != "2010-01-21 10:05:33 → 2015-06-18 13:05:33 · name kept: it shares its name with 2010-01-21 10.05.33.ARW, which isn't shifted with it" {
+	if n := notes["2010-01-21 10.05.33.JPG"]; n != "2010-01-21 10:05:33 → 2015-06-18 13:05:33 · name kept: it has a partner with the same name (2010-01-21 10.05.33.ARW)" {
 		t.Errorf("note: %q", n)
 	}
-	if n := notes["2010-01-21 10.09.00.JPG"]; !strings.Contains(n, "name kept: it shares its name with 2010-01-21 10.09.00.xmp") {
+	if n := notes["2010-01-21 10.09.00.JPG"]; !strings.Contains(n, "name kept: it has a partner with the same name (2010-01-21 10.09.00.xmp)") {
 		t.Errorf("sidecar note: %q", n)
+	}
+	if n := notes["2010-01-21 10.08.00.MP4"]; !strings.Contains(n, "name kept: it has a partner with the same name (2010-01-21 10.08.00.JPG)") {
+		t.Errorf("pair note: %q", n)
 	}
 	if n := notes["2010-01-21 10.06.00.JPG"]; strings.Contains(n, "name kept") {
 		t.Errorf("renamed note: %q", n)
@@ -159,7 +176,7 @@ func TestShiftTimesPlan(t *testing.T) {
 	if len(plan.Left) != 1 || !strings.HasSuffix(plan.Left[0].Path, ".ARW") || !strings.Contains(plan.Left[0].Reason, "RAW") {
 		t.Errorf("left: %+v; want the RAW", plan.Left)
 	}
-	if !strings.Contains(plan.Title, "6 files from GoPro HERO3 by +1974 days 3:00:00") {
+	if !strings.Contains(plan.Title, "8 files from GoPro HERO3 by +1974 days 3:00:00") {
 		t.Errorf("title: %q", plan.Title)
 	}
 	for name, input := range map[string]json.RawMessage{
@@ -185,6 +202,7 @@ func TestShiftTimesKeepsNamesWhereRenamesAsk(t *testing.T) {
 		"Capture One": func(e *env, folder string) { e.write(folder+"/Capture/Session.cosessiondb", []byte("db")) },
 		"never":       func(e *env, folder string) { _ = e.db.SetRenameNever(e.t.Context(), folder, true, e.now) },
 	} {
+		name := name
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
 			folder, f := e.lakeShift()
@@ -197,15 +215,52 @@ func TestShiftTimesKeepsNamesWhereRenamesAsk(t *testing.T) {
 			}
 			for _, s := range plan.Steps {
 				want := map[string]string{"Capture One": "Capture One files", "never": "never to rename"}[name]
-				if s.To != s.From || strings.Contains(path.Base(s.From), "10.0") && !strings.Contains(s.Note, want) {
+				stamped := strings.HasPrefix(path.Base(s.From), "2010-")
+				if s.To != s.From || stamped && !strings.Contains(s.Note, want) && !strings.Contains(s.Note, "has a partner") {
 					t.Errorf("%s -> %s (%s)", s.From, s.To, s.Note)
 				}
 			}
-			if len(plan.Steps) != 6 {
+			if len(plan.Steps) != 8 {
 				t.Errorf("steps: %d; want the contents still shifted", len(plan.Steps))
 			}
 		})
 	}
+	// A sub-folder that is a session of its own (sessionFolder) is decided
+	// on its own: its Capture One traces, or the owner's "never", keep its
+	// names while the outer folder's files are renamed.
+	t.Run("sub-folders", func(t *testing.T) {
+		e := newEnv(t)
+		folder, f := e.lakeShift()
+		e.putDated(folder+"/GoPro/2010-01-21 10.20.00.JPG", "GoPro HERO3", "2010-01-21 10:20:00")
+		e.write(folder+"/GoPro/GoPro.cosessiondb", []byte("db"))
+		e.putDated(folder+"/Nikon/2010-01-21 10.21.00.JPG", "GoPro HERO3", "2010-01-21 10:21:00")
+		if err := e.db.SetRenameNever(t.Context(), folder+"/Nikon", true, e.now); err != nil {
+			t.Fatal(err)
+		}
+		e.putDated(folder+"/Free/2010-01-21 10.22.00.JPG", "GoPro HERO3", "2010-01-21 10:22:00")
+		d := shiftDeps{db: e.db, photos: e.photos, now: func() time.Time { return e.now }}
+		plan, err := d.plan(t.Context(), archiveops.PlanRequest{Finding: catalog.Finding{ID: f.ID, Key: f.Key},
+			Input: shiftIn("GoPro HERO3", 1974*86400+3*3600, "", "")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]archiveops.Step{}
+		for _, s := range plan.Steps {
+			got[strings.TrimPrefix(s.From, folder+"/")] = s
+		}
+		if s := got["GoPro/2010-01-21 10.20.00.JPG"]; s.To != s.From || !strings.Contains(s.Note, "Capture One files (2015-06-21 - Lake Chelan/GoPro/GoPro.cosessiondb)") {
+			t.Errorf("GoPro/: %s (%s)", s.To, s.Note)
+		}
+		if s := got["Nikon/2010-01-21 10.21.00.JPG"]; s.To != s.From || !strings.Contains(s.Note, "never to rename") {
+			t.Errorf("Nikon/: %s (%s)", s.To, s.Note)
+		}
+		if s := got["Free/2010-01-21 10.22.00.JPG"]; s.To != folder+"/Free/2015-06-18 13.22.00.JPG" {
+			t.Errorf("Free/: %s (%s)", s.To, s.Note)
+		}
+		if s := got["2010-01-21 10.06.00.JPG"]; s.To == s.From {
+			t.Errorf("the outer folder's files keep their names too: %s", s.Note)
+		}
+	})
 }
 
 // A copy whose picture differs from the original's is refused, even when

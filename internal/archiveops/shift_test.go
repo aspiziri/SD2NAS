@@ -819,3 +819,57 @@ func TestShiftTimesNeedsRoom(t *testing.T) {
 		t.Errorf("preview: %v", err)
 	}
 }
+
+// A JPG and an MP4 with one name, both from the clock-reset GoPro, and an
+// exiftool that spoils only the MP4's copy (Reviewer's case): the engine
+// shifts each file on its own, so the plan never renames either half, and
+// the pair keeps one name whatever is skipped.
+func TestShiftTimesNeverSplitsAPair(t *testing.T) {
+	e := newShiftEnv(t)
+	real := needTool(t, "exiftool")
+	wrapper := filepath.Join(t.TempDir(), "exiftool")
+	script := "#!/bin/sh\nout=''; prev=''\nfor a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\n" +
+		real + " \"$@\" || exit $?\n" +
+		"case \"$out\" in *.MP4) " + real + " -q -m -overwrite_original -XMP-xmp:CreatorTool=Tampered \"$out\";; esac\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.exiftool = wrapper
+	e.ops = e.engine()
+	e.chelan()
+	// The MP4 half of goproJPG2 (2010-01-21 10.15.00.JPG): its own content, the same name.
+	pairMP4 := lake + "/2010-01-21 10.15.00.MP4"
+	src := filepath.Join(t.TempDir(), "pair.MP4")
+	if err := os.WriteFile(src, fixture(t, "gopro.MP4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(real, "-q", "-overwrite_original", "-QuickTime:CreateDate=2010:01:21 10:15:00", src).CombinedOutput(); err != nil {
+		t.Fatalf("exiftool: %v %s", err, out)
+	}
+	b, _ := os.ReadFile(src)
+	e.put(pairMP4, b)
+	e.index()
+	cs := e.shiftGoPro()
+	for _, st := range cs.Steps {
+		if (st.From == goproJPG2 || st.From == pairMP4) && (st.To != st.From || !strings.Contains(st.Note, "has a partner")) {
+			t.Errorf("planned %s -> %s (%s); want the name kept", st.From, st.To, st.Note)
+		}
+	}
+	res, err := e.ops.Apply(t.Context(), cs.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.exists(goproJPG2) || !e.exists(pairMP4) {
+		t.Errorf("the pair was split: JPG there %v, MP4 there %v", e.exists(goproJPG2), e.exists(pairMP4))
+	}
+	for _, s := range res.Skipped {
+		if s.From != pairMP4 && s.From != goproMP4 {
+			t.Errorf("skipped %s: %s", s.From, s.Reason)
+		}
+	}
+	matches, _ := filepath.Glob(e.abs(lake + "/2015-06-18 13.15.00*"))
+	if len(matches) != 0 {
+		t.Errorf("a half took the new name: %v", matches)
+	}
+	e.scanClean()
+}
