@@ -57,22 +57,27 @@ func busy(format string, args ...any) error {
 }
 
 // Step is what a planner asks for: one rename of a file, or with Dir of a
-// folder and everything in it. The engine fills in what it expects to find.
-// Steps with the same non-zero Group (a RAW and its JPG, a Live Photo and
-// its MOV) are applied and reverted together or not at all; a group's
-// steps follow each other in the plan.
+// folder and everything in it; or (catalog.OpRewrite) a file's content
+// rewritten by its action's Rewrite, and renamed to To when To differs
+// from From. The engine fills in what it expects to find. Steps with the
+// same non-zero Group (a RAW and its JPG, a Live Photo and its MOV) are
+// applied and reverted together or not at all; a group's steps follow
+// each other in the plan. Rewrite steps are never grouped.
 type Step struct {
-	Op    string // catalog.OpRename
+	Op    string // catalog.OpRename or catalog.OpRewrite
 	Dir   bool
 	From  string // slash paths below the photos root, inside Archive/
 	To    string
 	Group int
+	Note  string // a line for the preview (a file's old and new capture time)
 }
 
-// Plan is a planner's answer: what the change does, in one line, and its steps.
+// Plan is a planner's answer: what the change does, in one line, its
+// steps, and the files it leaves alone (with why), for the preview.
 type Plan struct {
 	Title string
 	Steps []Step
+	Left  []catalog.LeftOut
 }
 
 // PlanRequest is what a planner plans from: the finding (open, of the
@@ -95,6 +100,48 @@ type Action struct {
 	// applied (the folder locks held), for what the steps' own checks can't
 	// see: a reason ("" = go ahead) refuses the whole change.
 	Recheck func(ctx context.Context, cs catalog.Changeset) (why string, err error)
+	// Rewrite is how the action's rewrite steps change a file's content;
+	// required when its plans have rewrite steps.
+	Rewrite *Rewrite
+	// Inspect, when set, answers the action's dialog before a preview: what
+	// it needs to show to ask for the owner's input (JSON the action
+	// defines), from the finding and the input so far.
+	Inspect func(ctx context.Context, req PlanRequest) (any, error)
+}
+
+// Rewrite is how an action's rewrite steps change a file's content. The
+// engine runs exiftool, so every write into Archive/ stays in this package
+// (parent safety rule 9): the action gives exiftool's arguments and checks
+// the copy before it takes the original's place.
+type Rewrite struct {
+	// Label is the quarantine batch the originals go to (its check_id), e.g. "shift_times".
+	Label string
+	// Args are exiftool's arguments that write step st's new copy; the
+	// engine adds -o <copy> and the original's path.
+	Args func(cs catalog.Changeset, st catalog.ChangeStep) ([]string, error)
+	// Verify compares the copy with the original: a reason refuses the copy
+	// (it is deleted and the step skipped). It also says what the catalog
+	// records for the new content.
+	Verify func(ctx context.Context, req VerifyRequest) (Verified, error)
+}
+
+// VerifyRequest is a rewritten copy to check against its original.
+type VerifyRequest struct {
+	Changeset catalog.Changeset
+	Step      catalog.ChangeStep
+	Original  string // absolute paths
+	Copy      string
+	NewSHA256 string // the copy's content hash
+	// Before and After are every tag exiftool reads from each file
+	// (-a -G1 -n, keyed "Group:Tag"), without the System group.
+	Before, After map[string]any
+}
+
+// Verified is what Verify found.
+type Verified struct {
+	Why     string            // "" = the copy may replace the original
+	Capture time.Time         // the asset's new capture_time; zero: kept
+	Meta    catalog.AssetMeta // the new content's header data; its hash is filled in
 }
 
 // enabled reports whether action a is switched on (the master switch aside).
@@ -135,22 +182,30 @@ type Config struct {
 	Rewrite catalog.FindingRewrite
 	// Changed runs after every apply and revert (the checks' counts move). nil: nothing.
 	Changed func()
-	Now     func() time.Time // nil: time.Now
-	Log     *slog.Logger     // nil: slog.Default()
+	// Exiftool is the command rewrite steps run; "" is "exiftool".
+	Exiftool string
+	// FreeSpace returns the bytes free on the photos share's filesystem:
+	// a rewrite keeps its original in quarantine, so its new copy needs
+	// that much room above the free-space reserve. nil: not checked.
+	FreeSpace func(path string) (uint64, error)
+	Now       func() time.Time // nil: time.Now
+	Log       *slog.Logger     // nil: slog.Default()
 }
 
 // Engine plans, applies and reverts changesets, one at a time.
 type Engine struct {
-	db       *catalog.DB
-	photos   string
-	lock     func([]string) (func(), error)
-	held     func(string) bool
-	scanning func() bool
-	checking func() string
-	rewrite  catalog.FindingRewrite
-	changed  func()
-	now      func() time.Time
-	log      *slog.Logger
+	db        *catalog.DB
+	photos    string
+	lock      func([]string) (func(), error)
+	held      func(string) bool
+	scanning  func() bool
+	checking  func() string
+	rewrite   catalog.FindingRewrite
+	changed   func()
+	exiftool  string
+	freeSpace func(string) (uint64, error)
+	now       func() time.Time
+	log       *slog.Logger
 
 	actions map[string]Action
 
@@ -182,6 +237,11 @@ const (
 	pointMoved    = "moved"    // moved on disk; the catalog doesn't know yet
 	pointDone     = "done"     // moved and recorded; the changeset isn't finished
 	pointFinished = "finished" // applied; its undo log isn't written yet
+
+	// A rewrite's own points, between pending and moved (apply) or moved (revert).
+	pointCopied      = "copied"      // the new copy is written, checked and journalled; nothing moved yet
+	pointQuarantined = "quarantined" // the original is in quarantine; the copy isn't in its place yet
+	pointAside       = "aside"       // revert: the edited copy is in quarantine; the original isn't back yet
 )
 
 // plannedTTL is how long a preview the owner never applied is kept.
@@ -198,7 +258,11 @@ func New(cfg Config, actions ...Action) (*Engine, error) {
 		return nil, errors.New("archiveops: no photos root")
 	}
 	e := &Engine{db: cfg.DB, photos: cfg.PhotosRoot, lock: cfg.Lock, held: cfg.Held, scanning: cfg.Scanning, checking: cfg.Checking,
-		rewrite: cfg.Rewrite, changed: cfg.Changed, now: cfg.Now, log: cfg.Log, actions: map[string]Action{}}
+		rewrite: cfg.Rewrite, changed: cfg.Changed, exiftool: cfg.Exiftool, freeSpace: cfg.FreeSpace, now: cfg.Now, log: cfg.Log,
+		actions: map[string]Action{}}
+	if e.exiftool == "" {
+		e.exiftool = "exiftool"
+	}
 	if e.now == nil {
 		e.now = time.Now
 	}
@@ -208,6 +272,9 @@ func New(cfg Config, actions ...Action) (*Engine, error) {
 	for _, a := range actions {
 		if a.ID == "" || a.CheckID == "" || a.Plan == nil {
 			return nil, fmt.Errorf("archiveops: action %q is incomplete", a.ID)
+		}
+		if a.Rewrite != nil && (a.Rewrite.Label == "" || a.Rewrite.Args == nil || a.Rewrite.Verify == nil) {
+			return nil, fmt.Errorf("archiveops: action %q has an incomplete rewrite", a.ID)
 		}
 		if _, dup := e.actions[a.ID]; dup {
 			return nil, fmt.Errorf("archiveops: action %q is registered twice", a.ID)

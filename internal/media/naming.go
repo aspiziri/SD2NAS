@@ -46,3 +46,25 @@ func SuffixName(name string, n int) string {
 	ext := filepath.Ext(name)
 	return fmt.Sprintf("%s-%d%s", strings.TrimSuffix(name, ext), n, ext)
 }
+
+// stampLayout is the leading stamp of SD2NAS's file names (DestFileName).
+const stampLayout = "2006-01-02 15.04.05"
+
+// ShiftWall adds d to t's wall clock, ignoring t's location's DST rules:
+// capture times are naive wall clocks (catalog.CaptureLayout). The result
+// carries that wall clock in UTC, so a time that doesn't exist in t's zone
+// (a DST gap) is kept as it is; callers use only its wall fields. Staging's
+// and the archive's Shift times both use it.
+func ShiftWall(t time.Time, d time.Duration) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC).Add(d)
+}
+
+// ShiftedName replaces base's leading stamp when it is old's; anything
+// after it (video details, a "-1" burst suffix, the extension) is kept.
+func ShiftedName(base string, old, new time.Time) (string, bool) {
+	s := old.Format(stampLayout)
+	if !strings.HasPrefix(base, s) {
+		return base, false
+	}
+	return new.Format(stampLayout) + base[len(s):], true
+}

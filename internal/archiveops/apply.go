@@ -91,6 +91,11 @@ func (e *Engine) Apply(ctx context.Context, id int64) (Result, error) {
 			return Result{}, Refuse("%s", why)
 		}
 	}
+	if why, err := e.room(ctx, cs.Steps); err != nil {
+		return Result{}, err
+	} else if why != "" {
+		return Result{}, Refuse("%s", why)
+	}
 	if err := e.db.SetChangesetState(ctx, id, catalog.ChangePlanned, catalog.ChangeApplying); err != nil {
 		return Result{}, err
 	}
@@ -313,6 +318,9 @@ func (e *Engine) applyGroup(ctx context.Context, id, fixes int64, g []catalog.Ch
 // (or a catalog failure after a move that can't be moved back) returns an
 // error; anything else skips the step with a reason.
 func (e *Engine) applyStep(ctx context.Context, id, fixes int64, st catalog.ChangeStep, res *Result) error {
+	if st.Op == catalog.OpRewrite {
+		return e.applyRewrite(ctx, id, fixes, st, res)
+	}
 	skip := func(from, reason string) error {
 		res.Skipped = append(res.Skipped, Skip{From: st.From, To: st.To, Reason: reason})
 		return e.db.SetStepState(ctx, id, st.Seq, from, catalog.StepSkipped, reason)
@@ -615,6 +623,9 @@ func (e *Engine) groupHeld(ctx context.Context, done []catalog.ChangeStep) (stri
 // then record the paths and the step as undone in one transaction. A step
 // that can't go back stays done, with the reason.
 func (e *Engine) revertStep(ctx context.Context, id, fixes int64, st catalog.ChangeStep, res *Result) error {
+	if st.Op == catalog.OpRewrite {
+		return e.revertRewrite(ctx, id, fixes, st, res)
+	}
 	keep := func(from, reason string) error {
 		res.Skipped = append(res.Skipped, Skip{From: st.To, To: st.From, Reason: reason})
 		return e.db.SetStepState(ctx, id, st.Seq, from, catalog.StepDone, reason)
@@ -725,6 +736,10 @@ func (e *Engine) recover(ctx context.Context) error {
 func (e *Engine) settleChangeset(ctx context.Context, cs catalog.Changeset) error {
 	stuck := false
 	for _, st := range cs.Steps {
+		if st.Op == catalog.OpRewrite && (st.State == catalog.StepPending || st.State == catalog.StepUndoing) {
+			stuck = !e.settleRewrite(ctx, cs, st) || stuck
+			continue
+		}
 		switch st.State {
 		case catalog.StepPending:
 			stuck = !e.settle(ctx, cs.ID, cs.FindingID, st, true) || stuck

@@ -61,7 +61,7 @@ export const CHECKS = {
     headers: true,
     // lead depends on the master switch (the findings' `changes`).
     lead: ({ changes }) => (changes
-      ? 'Rename folder… shows the old and new paths before anything moves, and the Fixed tab can revert it. The cameras under each folder show whether its name is wrong or one camera\'s clock is. Dismiss folders that are right as they are.'
+      ? 'Rename folder… shows the old and new paths before anything moves, and the Fixed tab can revert it. The cameras under each folder show whether its name is wrong or one camera\'s clock is: when it\'s a clock, Shift times… corrects that camera\'s dates inside its files, then run the check again. Dismiss folders that are right as they are.'
       : 'Renaming from here is off. Turn on “Let SD2NAS change the archive” in Settings, or copy the suggested name and rename the folder yourself, then run the check again. Dismiss folders that are right as they are.'),
     options: [{ key: 'span_days', type: 'int', min: 1, max: 366, label: 'A dated folder covers', suffix: 'days after its date',
       help: 'A trip filed under its first day stays a match. A month folder (YYYY-MM) covers its month.' }],
@@ -591,4 +591,45 @@ export function renameGroups(steps) {
 export function shownSteps(steps, max = 6) {
   const list = steps ?? [];
   return { shown: list.slice(0, max), more: Math.max(0, list.length - max) };
+}
+
+// Shift times on an archive folder (MYPR-588).
+
+// formatShift words a shift in seconds as checks.FormatShift does: "+1974 days 3:00:00", "-0:00:05".
+export function formatShift(secs) {
+  const sign = secs < 0 ? '-' : '+';
+  const abs = Math.abs(secs);
+  const days = Math.floor(abs / 86400);
+  const rest = abs % 86400;
+  const hms = `${Math.floor(rest / 3600)}:${String(Math.floor(rest / 60) % 60).padStart(2, '0')}:${String(rest % 60).padStart(2, '0')}`;
+  if (days === 1) return `${sign}1 day ${hms}`;
+  if (days > 0) return `${sign}${days} days ${hms}`;
+  return sign + hms;
+}
+
+// shiftCameraLine words one camera of the Shift times dialog: its name, how
+// many of its files can be shifted, and their capture dates.
+export function shiftCameraLine(c) {
+  const dates = c.files.map((f) => f.capture.slice(0, 10)).sort();
+  const range = dates.length === 0 ? '' : dates[0] === dates[dates.length - 1] ? dates[0] : `${dates[0]} – ${dates[dates.length - 1]}`;
+  const left = c.files.length - c.shiftable;
+  const n = left ? `${c.shiftable} of ${plural(c.files.length, 'file', 'files')}` : plural(c.files.length, 'file', 'files');
+  return `${c.camera || 'Unknown camera'}: ${n}, ${range}`;
+}
+
+// shiftLeft groups a plan's files left alone by reason: [{reason, n}].
+export function shiftLeft(left) {
+  const by = new Map();
+  for (const l of left ?? []) by.set(l.reason, (by.get(l.reason) ?? 0) + 1);
+  return [...by].map(([reason, n]) => ({ reason, n }));
+}
+
+// planBytes is the size of a plan's files (what the originals take in quarantine).
+export const planBytes = (plan) => (plan?.steps ?? []).reduce((n, s) => n + (s.size ?? 0), 0);
+
+// batchTitle is a quarantine batch's heading after its day: its check, or
+// for a change's batch (Shift times) the action and its folder.
+export function batchTitle(b) {
+  if (b.check_id === 'shift_times') return `Shift times · ${leaf(sessionOf(b.files?.[0]?.rel_path ?? ''))}`;
+  return checkTitle(b.check_id);
 }

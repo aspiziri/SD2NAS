@@ -108,7 +108,7 @@ func newFullServer(t *testing.T) fullServer {
 			if err := chk.Refresh(context.Background()); err != nil {
 				t.Errorf("refresh the checks: %v", err)
 			}
-		}}, checks.Actions(db, photos)...)
+		}}, checks.Actions(db, photos, nil)...)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,7 +4,10 @@
   // folder with sample thumbnails, how many photos fall outside its date,
   // its dated files by camera (is the name wrong, or one camera's clock?)
   // and a suggested name. With archive changes on, Rename folder… opens the
-  // check's dialog (onaction); otherwise the name can be copied.
+  // check's dialog (onaction); otherwise the name can be copied. Shift
+  // times… (MYPR-588) corrects one camera's clock: shown for any folder
+  // with dated files, since a trip shot on one camera with a reset clock
+  // needs it as much as a mixed one.
   import Thumb from '../Thumb.svelte';
   import { toast } from '../../lib/toast.svelte.js';
   import { formatCount } from '../../lib/format.js';
@@ -13,6 +16,7 @@
   let { findings, selected, ontoggle, actions = [], onaction = null } = $props();
   const sections = $derived(mismatchGroups(findings));
   const rename = $derived(onaction ? actions.find((a) => a.id === 'rename_folder') : null);
+  const shift = $derived(onaction ? actions.find((a) => a.id === 'shift_times') : null);
 
   async function copy(text) {
     try {
@@ -49,6 +53,12 @@
                 <ul class="cams small" aria-label="Dated files by camera">
                   {#each cams as line (line)}<li>{line}</li>{/each}
                 </ul>
+              {/if}
+              {#if shift && cams.length}
+                <span class="sugg small">
+                  <span class="muted">A camera's clock wrong?</span>
+                  <button class="btn" onclick={() => onaction(shift.id, f)}>{shift.title}…</button>
+                </span>
               {/if}
               <span class="sugg small">
                 <span class="muted">Suggested name</span><span class="mono">{f.suggest}</span>

@@ -230,3 +230,21 @@ test('old file names: tiers, reasons, groups and capped steps', async () => {
   assert.match(lead(CHECKS.old_names, false), /Let SD2NAS change the archive/);
   assert.equal(CHECKS.old_names.summary({ open: 2 }), '2 folders with old file names');
 });
+
+test('Shift times helpers (MYPR-588)', async () => {
+  const { formatShift, shiftCameraLine, shiftLeft, planBytes, batchTitle } = await import('./checks.js');
+  assert.equal(formatShift(1974 * 86400 + 3 * 3600), '+1974 days 3:00:00');
+  assert.equal(formatShift(-5), '-0:00:05');
+  assert.equal(formatShift(86400 + 61), '+1 day 0:01:01');
+  const cam = {
+    camera: 'GoPro HERO3', shiftable: 2,
+    files: [{ capture: '2010-01-23T10:00:00' }, { capture: '2010-01-21T10:05:33' }, { capture: '2010-01-21T10:05:33' }],
+  };
+  assert.equal(shiftCameraLine(cam), 'GoPro HERO3: 2 of 3 files, 2010-01-21 – 2010-01-23');
+  assert.equal(shiftCameraLine({ camera: '', shiftable: 1, files: [{ capture: '2015-06-18T21:30:00' }] }), 'Unknown camera: 1 file, 2015-06-18');
+  assert.deepEqual(shiftLeft([{ path: 'a', reason: 'RAW' }, { path: 'b', reason: 'RAW' }, { path: 'c', reason: 'x' }]), [{ reason: 'RAW', n: 2 }, { reason: 'x', n: 1 }]);
+  assert.deepEqual(shiftLeft(undefined), []);
+  assert.equal(planBytes({ steps: [{ size: 10 }, { size: 5 }] }), 15);
+  assert.equal(batchTitle({ check_id: 'shift_times', files: [{ rel_path: 'Archive/2015-06-21 - Lake Chelan/a.JPG' }] }), 'Shift times · 2015-06-21 - Lake Chelan');
+  assert.equal(batchTitle({ check_id: 'duplicates', files: [] }), 'Exact duplicates');
+});

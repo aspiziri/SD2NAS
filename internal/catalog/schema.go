@@ -2,7 +2,7 @@ package catalog
 
 // migrations[i] upgrades a database from user_version i to i+1. Append only;
 // never edit a migration that has shipped.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11}
 
 const schemaV1 = `
 CREATE TABLE ingests (
@@ -396,4 +396,27 @@ CREATE TABLE rename_never (
   folder TEXT PRIMARY KEY,
   set_at TEXT NOT NULL
 );
+`
+
+// schemaV11 (MYPR-588): rewrites. A rewrite step (Shift times on an archive
+// folder) changes a file's content: exiftool writes a new copy, the
+// original goes to quarantine and the copy takes its place. Its journal
+// keeps where the original went (qpath), the copy's content hash and size
+// (new_sha256, new_size; sha256 and size stay the original's), the
+// asset's capture_time before the change (capture_before), and on revert
+// where the edited copy went (back_qpath). note is a planner's line about
+// a step for the preview (a file's old and new capture time); a
+// changeset's notes are the files its plan left alone, and why (JSON).
+// A quarantine row's changeset_id ties it to the change that moved it
+// there: only that change's Revert brings it back.
+const schemaV11 = `
+ALTER TABLE changeset_steps ADD COLUMN note           TEXT NOT NULL DEFAULT '';
+ALTER TABLE changeset_steps ADD COLUMN qpath          TEXT NOT NULL DEFAULT '';
+ALTER TABLE changeset_steps ADD COLUMN new_sha256     TEXT NOT NULL DEFAULT '';
+ALTER TABLE changeset_steps ADD COLUMN new_size       INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE changeset_steps ADD COLUMN back_qpath     TEXT NOT NULL DEFAULT '';
+ALTER TABLE changeset_steps ADD COLUMN capture_before TEXT NOT NULL DEFAULT '';
+ALTER TABLE changesets ADD COLUMN notes TEXT NOT NULL DEFAULT '';
+ALTER TABLE quarantine ADD COLUMN changeset_id INTEGER;
+CREATE INDEX quarantine_changeset ON quarantine(changeset_id) WHERE changeset_id IS NOT NULL;
 `

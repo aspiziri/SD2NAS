@@ -24,28 +24,9 @@ const maxSteps = 20_000
 // with the owner's input, checks every step against the disk and the
 // catalog, and stores the plan frozen (planned): Apply runs exactly it.
 func (e *Engine) Preview(ctx context.Context, actionID string, findingID int64, input json.RawMessage) (catalog.Changeset, error) {
-	if err := e.requireEnabled(ctx); err != nil {
-		return catalog.Changeset{}, err
-	}
-	a, ok := e.actions[actionID]
-	if !ok {
-		return catalog.Changeset{}, fmt.Errorf("%w: action %q", ErrNotFound, actionID)
-	}
-	if on, err := a.enabled(ctx); err != nil {
-		return catalog.Changeset{}, err
-	} else if !on {
-		return catalog.Changeset{}, Refuse("%s is switched off.", a.Title)
-	}
-	rows, err := e.db.FindingsByID(ctx, a.CheckID, []int64{findingID})
+	a, f, err := e.actionOn(ctx, actionID, findingID)
 	if err != nil {
 		return catalog.Changeset{}, err
-	}
-	f, ok := rows[findingID]
-	if !ok {
-		return catalog.Changeset{}, Refuse("This finding is gone. Run the check again.")
-	}
-	if f.State != catalog.FindingOpen {
-		return catalog.Changeset{}, Refuse("This finding was dismissed or fixed already.")
 	}
 	plan, err := a.Plan(ctx, PlanRequest{Finding: f, Input: input})
 	if err != nil {
@@ -63,14 +44,22 @@ func (e *Engine) Preview(ctx context.Context, actionID string, findingID int64, 
 	if err := grouped(plan.Steps); err != nil {
 		return catalog.Changeset{}, err
 	}
+	if err := e.canRewrite(a, plan.Steps); err != nil {
+		return catalog.Changeset{}, err
+	}
 	cs := catalog.Changeset{Action: a.ID, CheckID: a.CheckID, FindingID: f.ID, FindingKey: f.Key, Title: plan.Title,
-		Input: string(input), CreatedAt: e.now()}
+		Input: string(input), CreatedAt: e.now(), Left: plan.Left}
 	for _, s := range plan.Steps {
 		st, err := e.freeze(ctx, s)
 		if err != nil {
 			return catalog.Changeset{}, err
 		}
 		cs.Steps = append(cs.Steps, st)
+	}
+	if why, err := e.room(ctx, cs.Steps); err != nil {
+		return catalog.Changeset{}, err
+	} else if why != "" {
+		return catalog.Changeset{}, Refuse("%s", why)
 	}
 	id, err := e.db.AddChangeset(ctx, cs)
 	if err != nil {
@@ -79,11 +68,57 @@ func (e *Engine) Preview(ctx context.Context, actionID string, findingID int64, 
 	return e.db.Changeset(ctx, id)
 }
 
-// distinct refuses steps that touch the same path, or one inside another's folder.
+// actionOn finds action actionID, switched on, and its check's open
+// finding findingID: what a preview (or the dialog's Inspect) works from.
+func (e *Engine) actionOn(ctx context.Context, actionID string, findingID int64) (Action, catalog.Finding, error) {
+	if err := e.requireEnabled(ctx); err != nil {
+		return Action{}, catalog.Finding{}, err
+	}
+	a, ok := e.actions[actionID]
+	if !ok {
+		return Action{}, catalog.Finding{}, fmt.Errorf("%w: action %q", ErrNotFound, actionID)
+	}
+	if on, err := a.enabled(ctx); err != nil {
+		return Action{}, catalog.Finding{}, err
+	} else if !on {
+		return Action{}, catalog.Finding{}, Refuse("%s is switched off.", a.Title)
+	}
+	rows, err := e.db.FindingsByID(ctx, a.CheckID, []int64{findingID})
+	if err != nil {
+		return Action{}, catalog.Finding{}, err
+	}
+	f, ok := rows[findingID]
+	if !ok {
+		return Action{}, catalog.Finding{}, Refuse("This finding is gone. Run the check again.")
+	}
+	if f.State != catalog.FindingOpen {
+		return Action{}, catalog.Finding{}, Refuse("This finding was dismissed or fixed already.")
+	}
+	return a, f, nil
+}
+
+// Inspect answers action actionID's dialog about finding findingID before
+// a preview (Action.Inspect), with the owner's input so far.
+func (e *Engine) Inspect(ctx context.Context, actionID string, findingID int64, input json.RawMessage) (any, error) {
+	a, f, err := e.actionOn(ctx, actionID, findingID)
+	if err != nil {
+		return nil, err
+	}
+	if a.Inspect == nil {
+		return nil, fmt.Errorf("%w: action %q has nothing to inspect", ErrNotFound, actionID)
+	}
+	return a.Inspect(ctx, PlanRequest{Finding: f, Input: input})
+}
+
+// distinct refuses steps that touch the same path, or one inside another's
+// folder. A rewrite that keeps its name touches its path once.
 func distinct(steps []Step) error {
 	var paths []string
 	for _, s := range steps {
-		paths = append(paths, s.From, s.To)
+		paths = append(paths, s.From)
+		if s.To != s.From {
+			paths = append(paths, s.To)
+		}
 	}
 	for i, p := range paths {
 		for _, q := range paths[i+1:] {
@@ -122,13 +157,16 @@ func bare(rel string) string { return strings.TrimPrefix(rel, catalog.ArchiveRoo
 
 // freeze checks a planned step and records what it expects to find at From.
 func (e *Engine) freeze(ctx context.Context, s Step) (catalog.ChangeStep, error) {
-	if s.Op != catalog.OpRename {
+	if s.Op != catalog.OpRename && s.Op != catalog.OpRewrite {
 		return catalog.ChangeStep{}, fmt.Errorf("archiveops: unknown step %q", s.Op)
 	}
 	if !archivePath(s.From) || !archivePath(s.To) {
 		return catalog.ChangeStep{}, fmt.Errorf("archiveops: a step from %q to %q leaves Archive/", s.From, s.To)
 	}
-	if s.From == s.To {
+	if s.Op == catalog.OpRewrite && (s.Dir || s.Group != 0) {
+		return catalog.ChangeStep{}, fmt.Errorf("archiveops: a rewrite of %q is a folder or in a group", s.From)
+	}
+	if s.From == s.To && s.Op != catalog.OpRewrite {
 		return catalog.ChangeStep{}, Refuse("The new name is the same as the old one.")
 	}
 	if s.Dir && (strings.HasPrefix(s.To, s.From+"/") || strings.HasPrefix(s.From, s.To+"/")) {
@@ -142,7 +180,7 @@ func (e *Engine) freeze(ctx context.Context, s Step) (catalog.ChangeStep, error)
 		}
 		return catalog.ChangeStep{}, BadInput("%s", msg)
 	}
-	st := catalog.ChangeStep{Op: s.Op, Dir: s.Dir, From: s.From, To: s.To, Group: s.Group, State: catalog.StepPlanned}
+	st := catalog.ChangeStep{Op: s.Op, Dir: s.Dir, From: s.From, To: s.To, Group: s.Group, Note: s.Note, State: catalog.StepPlanned}
 	why, err := e.check(ctx, &st, true, true)
 	if err != nil {
 		return catalog.ChangeStep{}, err
@@ -172,6 +210,9 @@ func sentence(msg string) string {
 // holds in st instead of comparing. why is the reason it can't run ("" = it
 // can); err is a catalog or disk failure.
 func (e *Engine) check(ctx context.Context, st *catalog.ChangeStep, forward, freeze bool) (why string, err error) {
+	if st.Op == catalog.OpRewrite {
+		return e.checkRewrite(ctx, st, forward, freeze)
+	}
 	src, dst := st.From, st.To
 	if !forward {
 		src, dst = st.To, st.From

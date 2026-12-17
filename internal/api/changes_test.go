@@ -87,7 +87,7 @@ func TestRenameFolderOverHTTP(t *testing.T) {
 		t.Fatalf("switch on: %d %s", rec.Code, rec.Body)
 	}
 	page = findingsOf(t, f, checks.CheckFolderDates, "open")
-	if !page.Changes || len(page.Actions) != 1 || page.Actions[0].ID != checks.ActionRenameFolder {
+	if !page.Changes || len(page.Actions) != 2 || page.Actions[0].ID != checks.ActionRenameFolder || page.Actions[1].ID != checks.ActionShiftTimes {
 		t.Fatalf("with the switch on: actions %+v", page.Actions)
 	}
 	if p := findingsOf(t, f, checks.CheckDuplicates, "open"); len(p.Actions) != 0 {
@@ -211,7 +211,7 @@ func TestHealthzListsStuckChangesLive(t *testing.T) {
 				t.Error(err)
 			}
 			return f, false, errors.New("disk full")
-		}}, checks.Actions(db, photos)...)
+		}}, checks.Actions(db, photos, nil)...)
 	if err != nil {
 		t.Fatal(err)
 	}

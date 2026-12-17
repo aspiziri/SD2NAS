@@ -19,6 +19,8 @@ var mutators = map[string]bool{
 	"os.WriteFile": true, "os.Create": true, "os.CreateTemp": true, "os.OpenFile": true, "os.Chtimes": true,
 	"os.Chmod": true, "os.Chown": true, "os.Lchown": true, "os.Truncate": true, "os.Mkdir": true, "os.MkdirAll": true,
 	"syscall.Rename": true, "syscall.Renameat": true, "syscall.Syscall6": true, "syscall.Unlink": true,
+	// A command can write anywhere it is pointed (exiftool -o, ffmpeg).
+	"os/exec.Command": true, "os/exec.CommandContext": true,
 }
 
 // writers is every package that changes the filesystem, with what it may
@@ -30,7 +32,9 @@ var mutators = map[string]bool{
 // be added here on purpose.
 var writers = map[string][]string{
 	// The changeset engine: renames in Archive/ (renameat2 for folders), and its undo logs (created, never overwritten).
-	"internal/archiveops": {"os.Link", "os.MkdirAll", "os.OpenFile", "os.Remove", "os.Rename", "syscall.Syscall6"},
+	// Rewrites (MYPR-588): exiftool writes a new copy next to the original (os/exec, below), which gets the
+	// original's modified time; the original moves into quarantine and the copy takes its place.
+	"internal/archiveops": {"os.Chtimes", "os.Link", "os.MkdirAll", "os.OpenFile", "os.Remove", "os.Rename", "os/exec.CommandContext", "syscall.Syscall6"},
 	// Quarantine: moves into and out of Management/SD2NAS/Quarantine/ and purges there.
 	"internal/checks": {"os.MkdirAll", "os.Remove"},
 	// Staging operations, and promote, which moves staging folders into new archive folders.
@@ -42,7 +46,8 @@ var writers = map[string][]string{
 	// Catalog backups in the backup folder.
 	"internal/indexer": {"os.CreateTemp", "os.MkdirAll", "os.OpenFile", "os.Remove", "os.Rename"},
 	// The thumbnail cache in the config folder.
-	"internal/thumbs": {"os.CreateTemp", "os.MkdirAll", "os.Remove", "os.Rename", "os.RemoveAll"},
+	// exiftool and ffmpeg render previews into it (they only read the archive).
+	"internal/thumbs": {"os.CreateTemp", "os.MkdirAll", "os.Remove", "os.Rename", "os.RemoveAll", "os/exec.Command", "os/exec.CommandContext"},
 	// The startup write probe.
 	"internal/api": {"os.CreateTemp", "os.Remove"},
 	// The config folder's lock file.

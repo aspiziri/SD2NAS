@@ -19,7 +19,11 @@
         <div class="linfo">
           <span class="lname"><b>{c?.title ?? f.folder}</b></span>
           {#each done.shown as s (s.seq)}
-            <span class="mono small step"><span class="muted">{bare(s.from)}</span> <span aria-label="renamed to">→</span> {bare(s.to)}</span>
+            {#if s.op === 'rewrite'}
+              <span class="mono small step">{#if s.to !== s.from}<span class="muted">{bare(s.from)}</span> <span aria-label="renamed to">→</span>{' '}{/if}{bare(s.to)} <span class="muted">({s.note})</span></span>
+            {:else}
+              <span class="mono small step"><span class="muted">{bare(s.from)}</span> <span aria-label="renamed to">→</span> {bare(s.to)}</span>
+            {/if}
           {/each}
           {#if done.more}<span class="muted small">and {plural(done.more, 'more', 'more')} (all in the undo log)</span>{/if}
           <span class="muted small">{fixedLine(c)}</span>

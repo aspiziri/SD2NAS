@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -47,6 +48,7 @@ const (
 	whyTaken     = "Something else is at its old path now."
 	whyQGone     = "It's no longer in the quarantine folder."
 	whyQChanged  = "Its quarantined file changed size."
+	whyChange    = "It belongs to a %s change, so it isn't restored by itself: Revert on the Fixed tab of Folder/date mismatch brings an original back. A copy a revert set aside can only be purged."
 )
 
 // lockNames are the archive folder names whose locks cover rel: every
@@ -444,12 +446,14 @@ func (s *Service) undoPending(f catalog.QuarantineFile) error {
 	return nil
 }
 
-// Batch is the quarantined files of one check on one day.
+// Batch is the quarantined files of one check on one day, or of one archive
+// change (a Shift times on one folder).
 type Batch struct {
-	CheckID string                   `json:"check_id"`
-	Day     string                   `json:"day"`
-	Files   []catalog.QuarantineFile `json:"files"`
-	Bytes   int64                    `json:"bytes"`
+	CheckID     string                   `json:"check_id"`
+	Day         string                   `json:"day"`
+	ChangesetID int64                    `json:"changeset_id,omitempty"`
+	Files       []catalog.QuarantineFile `json:"files"`
+	Bytes       int64                    `json:"bytes"`
 }
 
 // QuarantineList is everything in quarantine, newest day first.
@@ -470,8 +474,8 @@ func (s *Service) Quarantined(ctx context.Context) (QuarantineList, error) {
 	out := QuarantineList{Version: v, Batches: []Batch{}}
 	for _, f := range files {
 		n := len(out.Batches)
-		if n == 0 || out.Batches[n-1].Day != f.Day || out.Batches[n-1].CheckID != f.CheckID {
-			out.Batches = append(out.Batches, Batch{CheckID: f.CheckID, Day: f.Day})
+		if n == 0 || out.Batches[n-1].Day != f.Day || out.Batches[n-1].CheckID != f.CheckID || out.Batches[n-1].ChangesetID != f.ChangesetID {
+			out.Batches = append(out.Batches, Batch{CheckID: f.CheckID, Day: f.Day, ChangesetID: f.ChangesetID})
 			n++
 		}
 		b := &out.Batches[n-1]
@@ -540,6 +544,11 @@ func (s *Service) restoreFile(ctx context.Context, f catalog.QuarantineFile) (st
 	if !archivePath(f.RelPath) || !quarantinePath(f.QPath) {
 		return "", fmt.Errorf("quarantined file %d has a path outside the photos share", f.ID)
 	}
+	if f.ChangesetID != 0 {
+		// A rewrite's original goes back only with its change's Revert,
+		// which also sets the edited copy aside and puts the catalog back.
+		return fmt.Sprintf(whyChange, changeName(f)), nil
+	}
 	release, ok := s.lockFor([]string{f.RelPath})
 	if !ok {
 		return whyBusy, nil
@@ -578,6 +587,14 @@ func (s *Service) restoreFile(ctx context.Context, f catalog.QuarantineFile) (st
 		return "", err
 	}
 	return "", s.finishRestore(ctx, f, dst)
+}
+
+// changeName words the archive change a quarantined file belongs to.
+func changeName(f catalog.QuarantineFile) string {
+	if f.CheckID == ShiftTimesLabel {
+		return "Shift times"
+	}
+	return "change " + strconv.FormatInt(f.ChangesetID, 10)
 }
 
 // finishRestore records a file that is back at dst and tidies the quarantine folders.
