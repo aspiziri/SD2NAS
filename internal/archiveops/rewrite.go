@@ -92,9 +92,13 @@ func (e *Engine) roomFor(ctx context.Context, need uint64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if free < need+set.ReserveBytes {
-		return fmt.Sprintf("The new copies need %s while the originals are kept in quarantine, and only %s is free above the %s free-space reserve.",
-			gb(need), gb(max(free, set.ReserveBytes)-set.ReserveBytes), gb(set.ReserveBytes)), nil
+	switch {
+	case free < set.ReserveBytes:
+		return fmt.Sprintf("The new copies need %s while the originals are kept in quarantine, and only %s is free: less than the %s free-space reserve (Settings).",
+			gb(need), gb(free), gb(set.ReserveBytes)), nil
+	case free < need+set.ReserveBytes:
+		return fmt.Sprintf("The new copies need %s while the originals are kept in quarantine, and only %s is free above the %s free-space reserve (Settings).",
+			gb(need), gb(free-set.ReserveBytes), gb(set.ReserveBytes)), nil
 	}
 	return "", nil
 }

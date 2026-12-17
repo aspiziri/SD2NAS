@@ -320,6 +320,9 @@ func exifShift(secs int64) string {
 // args are exiftool's arguments for a shift: every existing date and time
 // tag of shiftGroups moves by the shift (-wm w: no tag is created). -P
 // keeps the modified time (the engine sets it to the nanosecond too).
+// Writing XMP stamps exiftool's own version into XMP-x:XMPToolkit, so it
+// is copied over from the original: a file whose XMP another program wrote
+// keeps its toolkit (and the copy passes verify's "nothing else changed").
 func (d shiftDeps) args(cs catalog.Changeset, _ catalog.ChangeStep) ([]string, error) {
 	secs, err := shiftSeconds(cs)
 	if err != nil {
@@ -333,7 +336,7 @@ func (d shiftDeps) args(cs catalog.Changeset, _ catalog.ChangeStep) ([]string, e
 	for _, g := range shiftGroups {
 		out = append(out, "-"+g+":time:all"+op+exifShift(secs))
 	}
-	return out, nil
+	return append(out, "-XMP-x:XMPToolkit<XMP-x:XMPToolkit"), nil
 }
 
 // verify checks a shifted copy against its original before it takes the

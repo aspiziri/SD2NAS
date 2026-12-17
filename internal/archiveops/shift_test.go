@@ -129,6 +129,23 @@ func (e *shiftEnv) variant(name, at string) []byte {
 	return b
 }
 
+// tagged is fixture name with exiftool's assignment set applied.
+func (e *shiftEnv) tagged(name, set string) []byte {
+	e.t.Helper()
+	src := filepath.Join(e.t.TempDir(), name)
+	if err := os.WriteFile(src, fixture(e.t, name), 0o644); err != nil {
+		e.t.Fatal(err)
+	}
+	if out, err := exec.Command("exiftool", "-q", "-overwrite_original", set, src).CombinedOutput(); err != nil {
+		e.t.Fatalf("exiftool: %v: %s", err, out)
+	}
+	b, err := os.ReadFile(src)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return b
+}
+
 // chelan files, by camera. The GoPro's clock was reset: its files say
 // 2010-01-21, and the photo named 10.05:33 was really taken at
 // 2015-06-18 13:05:33.
@@ -157,7 +174,8 @@ func (e *shiftEnv) chelan() map[string][]byte {
 		goproJPG2: e.variant("gopro.JPG", "2010:01:21 10:15:00"),
 		goproJPG3: e.variant("gopro.JPG", "2010:01:21 10:20:00"),
 		goproMP4:  fixture(e.t, "gopro.MP4"),
-		iphoneJPG: fixture(e.t, "iphone.JPG"),
+		// Its XMP was written by another program: exiftool must keep that toolkit.
+		iphoneJPG: e.tagged("iphone.JPG", "-XMP-x:XMPToolkit=Adobe XMP Core 5.6-c140"),
 		iphoneMOV: fixture(e.t, "iphone.MOV"),
 		// The HEIC fixture was taken in 2026: here it is one of the trip's.
 		iphoneHEIC: e.variant("iphone.HEIC", "2015:06:18 16:00:00"),
