@@ -439,11 +439,40 @@ func (d shiftDeps) args(cs catalog.Changeset, _ catalog.ChangeStep, before archi
 	return out, nil
 }
 
+// unshifted says which date tag of before that args named (shifts) is
+// unchanged in after ("" = none): exiftool can skip a tag it was asked to
+// shift (a second IPTC block, IPTC2:DateCreated, isn't writable), and
+// compareTags alone would take an unchanged tag as fine. A time without a
+// date may stay as it was under a shift of whole days.
+func unshifted(before archiveops.Tags, after map[string]any, secs int64) string {
+	var missed []string
+	for _, k := range slices.Sorted(maps.Keys(before)) {
+		t := before[k]
+		if !shifts(k, t) {
+			continue
+		}
+		if d, _ := parseDate(t.Value); !d.date && secs%86400 == 0 {
+			continue
+		}
+		if reflect.DeepEqual(after[k], t.Value) {
+			missed = append(missed, k)
+		}
+	}
+	switch len(missed) {
+	case 0:
+		return ""
+	case 1:
+		return missed[0] + " wasn't shifted."
+	}
+	return fmt.Sprintf("%s and %d other date %s weren't shifted.", missed[0], len(missed)-1, plural(len(missed)-1, "tag", "tags"))
+}
+
 // verify checks a shifted copy against its original before it takes the
 // original's place:
 //   - every tag exiftool reads is the same, except date and time tags,
 //     which moved by exactly the shift (a date without a time, or a time
-//     without a date, only by whole days);
+//     without a date, only by whole days), and every date tag args named
+//     did move (unshifted);
 //   - the header pass finds nothing wrong with the copy, and reads the
 //     same camera, size, Software and length, and a capture time moved by
 //     the shift;
@@ -458,6 +487,9 @@ func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (ar
 		return archiveops.Verified{Why: "The shifted copy was not used: " + fmt.Sprintf(format, args...)}, nil
 	}
 	if why := compareTags(req.Before, req.After, secs); why != "" {
+		return refuse("%s", why)
+	}
+	if why := unshifted(req.Tags, req.After, secs); why != "" {
 		return refuse("%s", why)
 	}
 	found, err := d.db.AssetsByHash(ctx, []string{req.Step.SHA256})

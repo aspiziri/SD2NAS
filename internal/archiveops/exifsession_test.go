@@ -67,3 +67,12 @@ func TestExifSessionTimeout(t *testing.T) {
 		}
 	}
 }
+
+// A command's time limit grows with the file: a 4 GB GoPro chapter gets 10 minutes.
+func TestExifTimeout(t *testing.T) {
+	for size, want := range map[int64]time.Duration{0: 2 * time.Minute, 2_200_000: 2 * time.Minute, 4_000_000_000: 10 * time.Minute} {
+		if got := exifTimeout(size); got != want {
+			t.Errorf("exifTimeout(%d) = %v, want %v", size, got, want)
+		}
+	}
+}

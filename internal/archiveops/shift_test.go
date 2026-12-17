@@ -898,3 +898,76 @@ func TestShiftTimesOneExiftoolPerApply(t *testing.T) {
 	}
 	e.scanClean()
 }
+
+// exiftool dying, or hanging past its timeout, in the middle of an apply:
+// the file it was on is skipped with the reason, its original stays in
+// place byte for byte, no copy is left behind, and the files after it are
+// shifted by a new exiftool.
+func TestShiftTimesExiftoolFailsMidApply(t *testing.T) {
+	for name, body := range map[string]string{"dies": "exit 1", "hangs": "exec sleep 60"} {
+		t.Run(name, func(t *testing.T) {
+			e := newShiftEnv(t)
+			real := needTool(t, "exiftool")
+			defer archiveops.SetExifTimeout(5 * time.Second)()
+			dir := t.TempDir()
+			// The next exiftool started fails once, then the real one runs again.
+			once := filepath.Join(dir, "once")
+			broken := filepath.Join(dir, "exiftool")
+			script := "#!/bin/sh\nif [ ! -e " + once + " ]; then : > " + once + "; " + body + "; fi\nexec " + real + " \"$@\"\n"
+			if err := os.WriteFile(broken, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			orig := e.chelan()
+			cs := e.shiftGoPro()
+			var victim string
+			archiveops.SetAfterCopy(e.ops, func(p string) {
+				if victim == "" { // the first copy: its check runs on the broken exiftool
+					victim = p
+					archiveops.SetExiftool(e.ops, broken)
+				}
+			})
+			res, err := e.ops.Apply(t.Context(), cs.ID)
+			if err != nil || res.Done != 3 || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Reason, "exiftool") {
+				t.Fatalf("apply: %+v, %v", res, err)
+			}
+			skipped := res.Skipped[0].From
+			if sha(t, e.abs(skipped)) != shaOf(orig[skipped]) {
+				t.Errorf("%s isn't its original", skipped)
+			}
+			if _, err := os.Lstat(victim); err == nil {
+				t.Errorf("its copy %s is still there", victim)
+			}
+			if m, _ := filepath.Glob(e.abs(lake + "/.sd2nas-*")); len(m) != 0 {
+				t.Errorf("copies left behind: %v", m)
+			}
+			t.Logf("%s: %s", skipped, res.Skipped[0].Reason)
+			e.scanClean()
+		})
+	}
+}
+
+// A copy where one date tag args named stayed as it was is refused (here
+// the hook puts IFD0:ModifyDate back, as when exiftool can't write a tag):
+// "no date tag missed" holds by construction, not only by the fixtures.
+func TestShiftTimesRefusesAMissedTag(t *testing.T) {
+	e := newShiftEnv(t)
+	e.chelan()
+	cs := e.shiftGoPro()
+	archiveops.SetAfterCopy(e.ops, func(p string) {
+		if strings.HasSuffix(p, ".JPG") {
+			if out, err := exec.Command("exiftool", "-q", "-overwrite_original", "-IFD0:ModifyDate-=0:0:1974 3:0:0", p).CombinedOutput(); err != nil {
+				t.Errorf("exiftool: %v %s", err, out)
+			}
+		}
+	})
+	res, err := e.ops.Apply(t.Context(), cs.ID)
+	if err != nil || res.Done != 1 || len(res.Skipped) != 3 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	for _, s := range res.Skipped {
+		if !strings.Contains(s.Reason, "IFD0:ModifyDate wasn't shifted") {
+			t.Errorf("%s: %s", s.From, s.Reason)
+		}
+	}
+	e.scanClean()
+}

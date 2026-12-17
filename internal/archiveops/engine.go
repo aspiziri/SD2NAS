@@ -136,6 +136,8 @@ type VerifyRequest struct {
 	// Before and After are every tag exiftool reads from each file
 	// (-a -G1 -n, keyed "Group:Tag"), without the System group.
 	Before, After map[string]any
+	// Tags are the original's tags with their groups: what Args was given.
+	Tags Tags
 }
 
 // Verified is what Verify found.

@@ -46,8 +46,14 @@ import (
 // back from quarantine to From (moved), and the catalog follows (undone).
 // It refuses when the file changed since, or its original was purged.
 
-// rewriteTimeout bounds one exiftool run: a large video is copied whole.
-const rewriteTimeout = 30 * time.Minute
+// exifTimeout bounds one exiftool command on a file of size bytes: a write
+// copies the file whole, and a read of a large video walks it, so the
+// limit grows with the size (2 minutes, plus a minute per 500 MB). A
+// command that runs past it is killed, so a hung exiftool holds the
+// engine and the folder's locks only that long. A variable for tests.
+var exifTimeout = func(size int64) time.Duration {
+	return 2*time.Minute + time.Duration(size/500_000_000)*time.Minute
+}
 
 // canRewrite checks that a plan's rewrite steps can run: the action says
 // how, and exiftool is there.
@@ -378,7 +384,7 @@ func (e *Engine) writeCopy(ctx context.Context, cs catalog.Changeset, a Action, 
 	if err := os.Remove(e.abs(tmp)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", 0, nil, "", err // a copy an earlier attempt left
 	}
-	read, err := e.readTags(ctx, orig)
+	read, err := e.readTags(ctx, fi.Size(), orig)
 	if err != nil {
 		return "", 0, nil, "", err
 	}
@@ -387,7 +393,7 @@ func (e *Engine) writeCopy(ctx context.Context, cs catalog.Changeset, a Action, 
 	if err != nil {
 		return "", 0, nil, sentence(err.Error()), nil
 	}
-	cctx, cancel := context.WithTimeout(ctx, rewriteTimeout)
+	cctx, cancel := context.WithTimeout(ctx, exifTimeout(fi.Size()))
 	defer cancel()
 	_, stderr, err := e.session().run(cctx, append(append([]string{}, args...), "-o", e.abs(tmp), orig))
 	if err != nil {
@@ -406,6 +412,9 @@ func (e *Engine) writeCopy(ctx context.Context, cs catalog.Changeset, a Action, 
 	if !ti.Mode().IsRegular() {
 		return "", 0, nil, "", fmt.Errorf("%s is not a file", tmp)
 	}
+	if e.afterCopy != nil {
+		e.afterCopy(e.abs(tmp)) // tests: as if exiftool had written this
+	}
 	if err := os.Chtimes(e.abs(tmp), fi.ModTime(), fi.ModTime()); err != nil {
 		return "", 0, nil, "", err
 	}
@@ -415,9 +424,6 @@ func (e *Engine) writeCopy(ctx context.Context, cs catalog.Changeset, a Action, 
 	}
 	if sum == st.SHA256 {
 		return "", 0, nil, "exiftool found nothing to change in it.", nil
-	}
-	if e.afterCopy != nil {
-		e.afterCopy(e.abs(tmp))
 	}
 	return sum, size, before, "", nil
 }
@@ -463,12 +469,12 @@ func (e *Engine) endSession() {
 // verifyCopy reads every tag of the copy with exiftool and asks the
 // action's Verify, with the original's tags read before the copy was written.
 func (e *Engine) verifyCopy(ctx context.Context, cs catalog.Changeset, a Action, st catalog.ChangeStep, tmp, sum string, before Tags) (Verified, error) {
-	after, err := e.readTags(ctx, e.abs(tmp))
+	after, err := e.readTags(ctx, st.Size, e.abs(tmp))
 	if err != nil {
 		return Verified{}, err
 	}
 	v, err := a.Rewrite.Verify(ctx, VerifyRequest{Changeset: cs, Step: st, Original: e.abs(st.From), Copy: e.abs(tmp),
-		NewSHA256: sum, Before: before.Values(), After: after[0].Values()})
+		NewSHA256: sum, Before: before.Values(), After: after[0].Values(), Tags: before})
 	if err != nil {
 		return Verified{}, err
 	}
@@ -502,8 +508,8 @@ func (t Tags) Values() map[string]any {
 
 // readTags reads every tag of files with exiftool (-j -a -G0:1:2 -n),
 // through the apply's exiftool process.
-func (e *Engine) readTags(ctx context.Context, files ...string) ([]Tags, error) {
-	cctx, cancel := context.WithTimeout(ctx, rewriteTimeout)
+func (e *Engine) readTags(ctx context.Context, size int64, files ...string) ([]Tags, error) {
+	cctx, cancel := context.WithTimeout(ctx, exifTimeout(size))
 	defer cancel()
 	out, stderr, err := e.session().run(cctx, append(append([]string{}, TagArgs...), files...))
 	if err != nil {

@@ -78,7 +78,10 @@ func (s *exifSession) run(ctx context.Context, args []string) ([]byte, string, e
 		case r := <-replies:
 			if r.err != nil {
 				s.kill()
-				return nil, "", fmt.Errorf("exiftool: %w: %s", r.err, strings.TrimSpace(string(stderr)))
+				if msg := strings.TrimSpace(string(stderr)); msg != "" {
+					return nil, "", fmt.Errorf("exiftool: %w: %s", r.err, msg)
+				}
+				return nil, "", fmt.Errorf("exiftool: %w", r.err)
 			}
 			if r.stderr {
 				stderr = r.data

@@ -307,7 +307,7 @@ func TestShiftVerifyComparesPictures(t *testing.T) {
 		return all[0]
 	}
 	req := archiveops.VerifyRequest{Changeset: cs, Step: st, Original: filepath.Join(e.photos, rel), Copy: cp, NewSHA256: newSHA,
-		Before: tagsOf(filepath.Join(e.photos, rel)), After: tagsOf(cp)}
+		Before: tagsOf(filepath.Join(e.photos, rel)), After: tagsOf(cp), Tags: readTags(t, filepath.Join(e.photos, rel))}
 	stripes := image.NewGray(image.Rect(0, 0, 90, 80))
 	for x := range 90 {
 		for y := range 80 {
@@ -420,7 +420,7 @@ func TestShiftVerifyComparesVideoData(t *testing.T) {
 	verify := func() archiveops.Verified {
 		b, _ := os.ReadFile(cp)
 		v, err := d.verify(t.Context(), archiveops.VerifyRequest{Changeset: cs, Step: st, Original: filepath.Join(e.photos, rel), Copy: cp,
-			NewSHA256: shaOf(b), Before: tagsOf(filepath.Join(e.photos, rel)), After: tagsOf(cp)})
+			NewSHA256: shaOf(b), Before: tagsOf(filepath.Join(e.photos, rel)), After: tagsOf(cp), Tags: readTags(t, filepath.Join(e.photos, rel))})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -486,5 +486,36 @@ func TestShiftArgsNameTheTags(t *testing.T) {
 	}
 	if _, err := d.args(cs, catalog.ChangeStep{}, archiveops.Tags{"IFD0:Make": {Group0: "EXIF", Group2: "Camera", Value: "Apple"}}); err == nil {
 		t.Error("a file with no date to shift got arguments")
+	}
+}
+
+// Every date tag args named must have moved: exiftool can skip one it was
+// asked to shift (a second IPTC block isn't writable), and an unchanged
+// tag would pass compareTags. A time without a date may stay under a shift
+// of whole days.
+func TestUnshifted(t *testing.T) {
+	before := archiveops.Tags{
+		"ExifIFD:DateTimeOriginal": {Group0: "EXIF", Group2: "Time", Value: "2010:01:21 10:05:33"},
+		"IPTC2:DateCreated":        {Group0: "IPTC", Group2: "Time", Value: "2010:01:21"},
+		"IPTC:TimeCreated":         {Group0: "IPTC", Group2: "Time", Value: "10:05:33+00:00"},
+		"GPS:GPSDateStamp":         {Group0: "EXIF", Group2: "Time", Value: "2010:01:21"}, // kept on purpose
+		"IFD0:Make":                {Group0: "EXIF", Group2: "Camera", Value: "GoPro"},
+	}
+	const days = 1500 * 86400
+	after := map[string]any{"ExifIFD:DateTimeOriginal": "2014:03:01 10:05:33", "IPTC2:DateCreated": "2010:01:21",
+		"IPTC:TimeCreated": "10:05:33+00:00", "GPS:GPSDateStamp": "2010:01:21", "IFD0:Make": "GoPro"}
+	if got := unshifted(before, after, days); got != "IPTC2:DateCreated wasn't shifted." {
+		t.Errorf("a skipped IPTC2 date: %q", got)
+	}
+	after["IPTC2:DateCreated"] = "2014:03:01"
+	if got := unshifted(before, after, days); got != "" {
+		t.Errorf("everything moved (the time-only tag may stay under whole days): %q", got)
+	}
+	if got := unshifted(before, after, days+3600); got != "IPTC:TimeCreated wasn't shifted." {
+		t.Errorf("a time that should have moved: %q", got)
+	}
+	after["ExifIFD:DateTimeOriginal"] = "2010:01:21 10:05:33"
+	if got := unshifted(before, after, days+3600); !strings.Contains(got, "and 1 other date tag weren't shifted") {
+		t.Errorf("two missed: %q", got)
 	}
 }

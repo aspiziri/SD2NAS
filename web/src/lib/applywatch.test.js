@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { watchApply, stepsRun, resultOf, WatchError } from './applywatch.js';
+import { watchApply, stepsRun, resultOf, stallFor, WatchError } from './applywatch.js';
 import { ApiError } from './api.js';
 
 // A fake clock: sleep moves it on at once.
@@ -48,6 +48,20 @@ test('losing the server becomes an error', async () => {
 test('a server that stops answering becomes an error too', async () => {
   const c = clock();
   await assert.rejects(watchApply({ start: never, poll: never, ...c }), (e) => e instanceof WatchError && /Lost contact/.test(e.message));
+});
+
+test('a server error is the answer: its message reaches the owner', async () => {
+  const c = clock();
+  const err = new ApiError(500, 'apply a change: disk I/O error');
+  let polls = 0;
+  await assert.rejects(watchApply({ start: () => Promise.reject(err), poll: async () => { polls++; return cs('reverted', ['undone']); }, ...c }), err);
+  assert.equal(polls, 0);
+});
+
+test('the stall limit grows with the largest file', () => {
+  assert.equal(stallFor(0), 180000);
+  assert.equal(stallFor(2.2e6), 180900);
+  assert.equal(Math.round(stallFor(4e9) / 60000), 23); // a 4 GB GoPro chapter
 });
 
 test('a dropped request still reports how the change ended', async () => {

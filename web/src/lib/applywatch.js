@@ -3,10 +3,12 @@
 // done, which for Shift times can take a while, so the dialog polls the
 // change for progress meanwhile. It settles, one way or another:
 //   - the request answers: { result } (the engine's Result);
-//   - the request is refused (an answer 4xx: nothing was applied): it throws that error;
-//   - the request fails some other way (the network, a proxy's timeout):
-//     the change itself says how it ended, polled until it isn't applying
-//     any more: { changeset };
+//   - the server answers with an error (4xx: refused, nothing applied; 5xx:
+//     it failed part way and the engine has already settled the change):
+//     it throws that error, so its message reaches the owner;
+//   - there is no answer from SD2NAS (the network failed, or a proxy in
+//     front of it gave up: 502 or 504): the change itself says how it
+//     ended, polled until it isn't applying any more: { changeset };
 //   - no file finishes for stallMs, or the polls fail (or don't answer
 //     within pollTimeoutMs) failLimit times in a row: it throws a
 //     WatchError saying the change may still finish.
@@ -25,7 +27,17 @@ export function stepsRun(changeset) {
   return { done: steps.filter((s) => !['planned', 'pending'].includes(s.state)).length, total: steps.length };
 }
 
-const refused = (err) => err?.status >= 400 && err?.status < 500;
+// answered reports whether err is SD2NAS's own answer: an HTTP status, but
+// not a proxy's "no answer from upstream" (502, 504) nor a network failure (0).
+const answered = (err) => err?.status > 0 && err.status !== 502 && err.status !== 504;
+
+// stallFor is how long to wait for a file to finish before calling the
+// apply stalled, for a plan whose largest file is maxBytes: 3 minutes,
+// plus 0.3 s a MB. Each file is read and written about six times (two
+// hashes, exiftool's copy, the copy's hash, both media hashes), and an
+// Unraid array with parity writes can manage 20 MB/s: a 4 GB GoPro
+// chapter gets 23 minutes.
+export const stallFor = (maxBytes) => 180000 + Math.ceil((maxBytes || 0) / 1e6) * 300;
 
 export async function watchApply({ start, poll, onProgress = () => {}, intervalMs = 1500, stallMs = 180000, failLimit = 5,
   pollTimeoutMs = 10000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now() }) {
@@ -37,7 +49,7 @@ export async function watchApply({ start, poll, onProgress = () => {}, intervalM
   for (;;) {
     await Promise.race([req, sleep(intervalMs)]);
     if (answer?.result !== undefined) return { result: answer.result };
-    if (answer?.error && refused(answer.error)) throw answer.error;
+    if (answer?.error && answered(answer.error)) throw answer.error;
     let cs = null;
     try {
       // A poll that never answers (a server that froze) counts as a failed one.

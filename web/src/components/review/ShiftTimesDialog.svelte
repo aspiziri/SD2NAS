@@ -13,7 +13,7 @@
   import { formatBytes, formatCapture } from '../../lib/format.js';
   import { toast } from '../../lib/toast.svelte.js';
   import { parseAmount, secondsBetween, MAX_SHIFT } from '../../lib/shift.js';
-  import { watchApply, resultOf, WatchError } from '../../lib/applywatch.js';
+  import { watchApply, resultOf, stallFor, WatchError } from '../../lib/applywatch.js';
   import { leaf, changeToast, formatShift, shiftCameraLine, shiftLeft, planBytes, shownSteps } from '../../lib/checks.js';
   import Dialog from '../Dialog.svelte';
   import Thumb from '../Thumb.svelte';
@@ -153,6 +153,7 @@
         start: () => api(`/api/changes/${id}/apply`, { method: 'POST' }),
         poll: () => api(`/api/changes/${id}`),
         onProgress: (p) => (progress = p),
+        stallMs: stallFor(Math.max(0, ...plan.steps.map((s) => s.size ?? 0))),
       });
       const res = out.result ?? resultOf(out.changeset);
       const t = changeToast('Applied', res);
@@ -162,8 +163,9 @@
       onclose();
     } catch (err) {
       applyError = describeError(err);
-      // It may still be running: no second Apply of this preview.
-      if (err instanceof WatchError) plan = null;
+      // It may still be running, or the server has settled it already
+      // (a 5xx): either way this preview can't be applied again.
+      if (err instanceof WatchError || err?.status >= 500) plan = null;
     } finally {
       applying = false;
       progress = null;
