@@ -496,13 +496,10 @@ func unshifted(before archiveops.Tags, after map[string]any, secs int64) string 
 			missed = append(missed, shown(k))
 		}
 	}
-	switch len(missed) {
-	case 0:
-		return ""
-	case 1:
-		return missed[0] + " wasn't shifted."
+	for i, k := range missed {
+		missed[i] = k + " wasn't shifted"
 	}
-	return fmt.Sprintf("%s and %d other date %s weren't shifted.", missed[0], len(missed)-1, plural(len(missed)-1, "tag", "tags"))
+	return listAll(missed)
 }
 
 // verify checks a shifted copy against its original before it takes the
@@ -803,13 +800,16 @@ func compareTags(before, after map[string]any, secs int64) string {
 		}
 	}
 	problems = append(problems, pairs(before, after, secs)...)
-	switch len(problems) {
-	case 0:
+	return listAll(problems)
+}
+
+// listAll words every problem found, one sentence each (never "and N
+// others": the log and the toast must say exactly what differed).
+func listAll(problems []string) string {
+	if len(problems) == 0 {
 		return ""
-	case 1:
-		return problems[0] + "."
 	}
-	return fmt.Sprintf("%s, and %d other %s.", problems[0], len(problems)-1, plural(len(problems)-1, "difference", "differences"))
+	return strings.Join(problems, "; ") + "."
 }
 
 // shiftPart is where exiftool moves a date-only or time-only value d by a

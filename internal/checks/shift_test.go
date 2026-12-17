@@ -35,6 +35,19 @@ func TestFormatShift(t *testing.T) {
 // A date and a time stored apart (IPTC's DateCreated and TimeCreated) are
 // each moved by exiftool's rule; together they must move by the shift, so
 // a shift that takes the time past midnight is refused.
+// A refusal names every difference, never "and N others" (MYPR-588: the
+// owner's log said "and 1 other difference" without saying which).
+func TestCompareTagsListsEveryDifference(t *testing.T) {
+	before := map[string]any{"Casio:PreviewImageStart": json.Number("2286"), "IFD0:Make": "CASIO COMPUTER CO.,LTD.",
+		"IFD0:Model": "EX-Z750", "ExifIFD:DateTimeOriginal": "2005:01:01 10:00:00"}
+	after := map[string]any{"Casio:PreviewImageStart": json.Number("2286"), "IFD0:Make": "x", "IFD0:Model": "y",
+		"ExifIFD:DateTimeOriginal": "2005:01:01 10:00:00"}
+	want := "IFD0:Make changed from CASIO COMPUTER CO.,LTD. to x; IFD0:Model changed from EX-Z750 to y."
+	if got := compareTags(before, after, 3600); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
 func TestCompareTagsPairs(t *testing.T) {
 	before := map[string]any{"IPTC:DateCreated": "2004:02:26", "IPTC:TimeCreated": "22:30:00+01:00"}
 	ok := map[string]any{"IPTC:DateCreated": "2004:02:26", "IPTC:TimeCreated": "23:30:00+01:00"}
@@ -534,7 +547,7 @@ func TestUnshifted(t *testing.T) {
 		t.Errorf("a time that should have moved: %q", got)
 	}
 	after["ExifIFD:DateTimeOriginal"] = "2010:01:21 10:05:33"
-	if got := unshifted(before, after, days+3600); !strings.Contains(got, "and 1 other date tag weren't shifted") {
+	if got := unshifted(before, after, days+3600); got != "ExifIFD:DateTimeOriginal wasn't shifted; IPTC:TimeCreated wasn't shifted." {
 		t.Errorf("two missed: %q", got)
 	}
 	// A date without a time stays under a shift of part of a day (IPTC.jpg at -2:00:01).
