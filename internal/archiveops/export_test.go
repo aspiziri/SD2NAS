@@ -30,3 +30,10 @@ func SetExiftool(e *Engine, cmd string) {
 		e.exif.cmd = cmd
 	}
 }
+
+// SetWatchEvery makes a slow file say so after d.
+func SetWatchEvery(d time.Duration) (restore func()) {
+	old := watchEvery
+	watchEvery = d
+	return func() { watchEvery = old }
+}

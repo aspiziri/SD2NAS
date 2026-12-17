@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aspiziri/SD2NAS/internal/catalog"
@@ -200,6 +201,50 @@ func (e *Engine) movedSince(ctx context.Context, st *catalog.ChangeStep) (string
 	return fmt.Sprintf("%s isn't there any more.", bare(st.To)), nil
 }
 
+// watchEvery is how often a file that is taking long says so in the log. A variable for tests.
+var watchEvery = time.Minute
+
+// watch logs, every watchEvery while a file of changeset id is being
+// rewritten, what it is doing and for how long: a slow exiftool, a
+// thumbnail waiting its turn or a slow disk never makes an apply silent.
+// The function it returns sets the stage; "" stops the watch.
+func (e *Engine) watch(id int64, path string) func(stage string) {
+	var mu sync.Mutex
+	current := "starting"
+	start := time.Now()
+	done := make(chan struct{})
+	go func() {
+		t := time.NewTicker(watchEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				mu.Lock()
+				now := current
+				mu.Unlock()
+				e.log.Warn("archive change: still working on a file", "changeset", id, "path", path, "stage", now,
+					"for", time.Since(start).Round(time.Second))
+			}
+		}
+	}()
+	stopped := false
+	return func(stage string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if stopped {
+			return
+		}
+		if stage == "" {
+			stopped = true
+			close(done)
+			return
+		}
+		current = stage
+	}
+}
+
 // tempPath is where step st's new copy is written: a dot file next to the
 // original (the indexer skips dot files), named for the changeset and the
 // step, with the original's extension (exiftool writes by type).
@@ -247,7 +292,10 @@ func (e *Engine) moveInto(src, dst string) error {
 // Like applyStep, only a stop or a failure that leaves the disk unsettled
 // returns an error; anything else skips the step with a reason.
 func (e *Engine) applyRewrite(ctx context.Context, id, fixes int64, st catalog.ChangeStep, res *Result) error {
+	stage := e.watch(id, st.From)
+	defer stage("")
 	skip := func(from, reason string) error {
+		e.log.Warn("archive change: a step was skipped", "changeset", id, "path", st.From, "why", reason)
 		res.Skipped = append(res.Skipped, Skip{From: st.From, To: st.To, Reason: reason})
 		return e.db.SetStepState(ctx, id, st.Seq, from, catalog.StepSkipped, reason)
 	}
@@ -259,6 +307,7 @@ func (e *Engine) applyRewrite(ctx context.Context, id, fixes int64, st catalog.C
 	if !ok || a.Rewrite == nil {
 		return skip(catalog.StepPlanned, "SD2NAS no longer knows how to rewrite this file.")
 	}
+	stage("checking it against the archive index")
 	why, err := e.checkRewrite(ctx, &st, true, false)
 	if err != nil {
 		return skip(catalog.StepPlanned, "It couldn't be checked: "+err.Error())
@@ -269,6 +318,7 @@ func (e *Engine) applyRewrite(ctx context.Context, id, fixes int64, st catalog.C
 	// Size and modified time can stay the same through an edit (exiftool
 	// -P over SMB): the original's bytes are checked before it moves, so
 	// what goes to quarantine is exactly the content the catalog records.
+	stage("reading the original")
 	if sum, _, err := hashFile(e.abs(st.From)); err != nil {
 		return skip(catalog.StepPlanned, "It couldn't be read: "+err.Error())
 	} else if sum != st.SHA256 {
@@ -298,20 +348,20 @@ func (e *Engine) applyRewrite(ctx context.Context, id, fixes int64, st catalog.C
 		}
 		return skip(catalog.StepPending, reason)
 	}
+	stage("writing the shifted copy with exiftool")
 	sum, size, before, why, err := e.writeCopy(ctx, cs, a, st, tmp)
 	if err != nil {
 		return drop("Its new copy couldn't be written: " + err.Error())
 	}
 	if why != "" {
-		e.log.Warn("archive change: a rewritten copy was refused", "changeset", id, "path", st.From, "why", why)
 		return drop(why)
 	}
+	stage("checking the shifted copy (tags, picture, video data)")
 	verified, err := e.verifyCopy(ctx, cs, a, st, tmp, sum, before)
 	if err != nil {
 		return drop("Its new copy couldn't be checked: " + err.Error())
 	}
 	if verified.Why != "" {
-		e.log.Warn("archive change: a rewritten copy was refused", "changeset", id, "path", st.From, "why", verified.Why)
 		return drop(verified.Why)
 	}
 	if err := e.db.SetRewriteJournal(ctx, id, st.Seq, catalog.StepPending, catalog.StepPending, qpath, sum, size, ""); err != nil {
@@ -321,6 +371,7 @@ func (e *Engine) applyRewrite(ctx context.Context, id, fixes int64, st catalog.C
 	if e.stop(pointCopied, st) {
 		return errCrashed
 	}
+	stage("moving the original to quarantine and the copy into place")
 	if err := e.moveInto(st.From, qpath); err != nil {
 		e.log.Warn("archive change: an original was not moved to quarantine", "changeset", id, "from", st.From, "err", err)
 		return drop(moveReason(qpath, err))
@@ -460,7 +511,7 @@ func (e *Engine) session() *exifSession {
 // endSession stops the apply's exiftool, if it started one.
 func (e *Engine) endSession() {
 	if e.exif != nil {
-		e.log.Info("archive change: exiftool processes for this change", "started", e.exif.starts, "commands", e.exif.seq)
+		e.log.Info("archive change: exiftool for this change", "started", e.exif.starts, "commands", e.exif.seq)
 		e.exif.close()
 		e.exif = nil
 	}

@@ -44,6 +44,7 @@ type env struct {
 	pics     checks.Thumbnailer     // Shift times compares photos through it; nil: it refuses photos
 	exiftool string                 // Config.Exiftool; "": exiftool
 	free     func(string) (uint64, error)
+	logs     *syncBuffer // the engine's log, when set
 }
 
 func newEnv(t *testing.T) *env {
@@ -127,7 +128,11 @@ func (e *env) engine() *archiveops.Engine {
 	if rewrite == nil {
 		rewrite = checks.RewriteFinding
 	}
-	ops, err := archiveops.New(archiveops.Config{DB: e.db, PhotosRoot: e.photos, Log: slog.New(slog.DiscardHandler),
+	log := slog.New(slog.DiscardHandler)
+	if e.logs != nil {
+		log = slog.New(slog.NewTextHandler(e.logs, nil))
+	}
+	ops, err := archiveops.New(archiveops.Config{DB: e.db, PhotosRoot: e.photos, Log: log,
 		Held: func(rel string) bool {
 			h := e.held.Load().(string)
 			return h != "" && strings.HasPrefix(rel, h)

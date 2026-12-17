@@ -1,6 +1,7 @@
 package archiveops_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -970,4 +972,93 @@ func TestShiftTimesRefusesAMissedTag(t *testing.T) {
 		}
 	}
 	e.scanClean()
+}
+
+// syncBuffer is a log the engine and its watch goroutine write to at once.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// MYPR-588: the owner's Apply left nothing in docker logs. Every outcome
+// of an apply is logged now: its start, each file shifted or skipped
+// (with why), and how it ended.
+func TestShiftTimesLogsEveryOutcome(t *testing.T) {
+	e := newShiftEnv(t)
+	e.logs = &syncBuffer{}
+	e.ops = e.engine()
+	archiveops.SetAfterCopy(e.ops, func(p string) {
+		if strings.HasSuffix(p, ".MP4") {
+			tamper(t, p)
+		}
+	})
+	e.chelan()
+	cs := e.shiftGoPro()
+	if res, err := e.ops.Apply(t.Context(), cs.ID); err != nil || res.Done != 3 || len(res.Skipped) != 1 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	log := e.logs.String()
+	for _, want := range []string{
+		fmt.Sprintf(`msg="archive change: applying" changeset=%d action=shift_times`, cs.ID),
+		`msg="archive change: a step was skipped" changeset=` + fmt.Sprint(cs.ID) + ` path="` + goproMP4 + `" why="The shifted copy was not used:`,
+		`msg="archive change: rewrote a file"`,
+		fmt.Sprintf(`msg="archive change: finished" changeset=%d state=applied done=3 skipped=1`, cs.ID),
+		`msg="archive change: exiftool for this change" started=1`,
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log has no %s\n%s", want, log)
+		}
+	}
+	if n := strings.Count(log, `msg="archive change: rewrote a file"`); n != 3 {
+		t.Errorf("%d files logged as rewritten, want 3", n)
+	}
+}
+
+// A file that takes long says what it is doing every so often, and an
+// apply or revert that waits for another change says so.
+func TestShiftTimesLogsWaits(t *testing.T) {
+	e := newShiftEnv(t)
+	e.logs = &syncBuffer{}
+	e.ops = e.engine()
+	defer archiveops.SetWatchEvery(50 * time.Millisecond)()
+	e.chelan()
+	cs := e.shiftGoPro()
+	reverted := make(chan error, 1)
+	first := true
+	archiveops.SetAfterCopy(e.ops, func(string) {
+		if !first {
+			return
+		}
+		first = false
+		go func() { _, err := e.ops.Revert(context.Background(), cs.ID); reverted <- err }()
+		time.Sleep(400 * time.Millisecond) // a slow exiftool
+	})
+	if _, err := e.ops.Apply(t.Context(), cs.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-reverted; err != nil {
+		t.Fatalf("the revert that waited: %v", err)
+	}
+	log := e.logs.String()
+	for _, want := range []string{
+		`msg="archive change: still working on a file" changeset=` + fmt.Sprint(cs.ID) + ` path="` + goproJPG + `" stage="writing the shifted copy with exiftool"`,
+		fmt.Sprintf(`msg="archive change: waiting for another change to finish" changeset=%d for=revert`, cs.ID),
+		fmt.Sprintf(`msg="archive change: the other change finished" changeset=%d for=revert`, cs.ID),
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log has no %s\n%s", want, log)
+		}
+	}
 }
