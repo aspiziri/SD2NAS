@@ -151,3 +151,77 @@ func TestSetDateFixesEveryFinding(t *testing.T) {
 		t.Errorf("title %q", cs.Title)
 	}
 }
+
+// A revert that can't bring every original back (one was purged) opens
+// again each photo's finding whose original is back, and keeps the other
+// fixed: each finding stands for its own file. Reverting again changes
+// nothing, and the next run finds no photo twice.
+func TestSetDatePartialRevertOpensWhatCameBack(t *testing.T) {
+	e := newShiftEnv(t)
+	ctx := t.Context()
+	for name, at := range map[string]string{
+		"2000-01-01 00.03.12.JPG": "2000:01:01 00:03:12",
+		"2000-01-01 00.05.00.JPG": "2000:01:01 00:05:00",
+		"2000-01-01 00.07.00.JPG": "2000:01:01 00:07:00",
+	} {
+		e.put(bbq+"/"+name, e.variant("gopro.JPG", at))
+	}
+	e.index()
+	open := e.badDates(catalog.FindingOpen)
+	anchor := open["2000-01-01 00.03.12.JPG"]
+	var ids []int64
+	for _, f := range open {
+		ids = append(ids, f.ID)
+	}
+	secs := int64(time.Date(2014, 7, 4, 0, 3, 12, 0, time.UTC).Sub(time.Date(2000, 1, 1, 0, 3, 12, 0, time.UTC)) / time.Second)
+	input, _ := json.Marshal(checks.SetDateInput{IDs: ids, Seconds: &secs})
+	cs, err := e.ops.Preview(ctx, checks.ActionSetDate, anchor.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := e.ops.Apply(ctx, cs.ID); err != nil || res.Done != 3 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	// Purge the last photo's original: Revert can't bring that one back.
+	purged := bbq + "/2000-01-01 00.07.00.JPG"
+	q, err := e.db.QuarantineFiles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(q, func(f catalog.QuarantineFile) bool { return f.RelPath == purged })
+	if i < 0 {
+		t.Fatalf("%s isn't in quarantine: %+v", purged, q)
+	}
+	if res, err := e.svc.Purge(ctx, []int64{q[i].ID}); err != nil || res.Done != 1 {
+		t.Fatalf("purge: %+v, %v", res, err)
+	}
+	want := func(when string) {
+		t.Helper()
+		if got, _ := e.db.Changeset(ctx, cs.ID); got.State != catalog.ChangeApplied {
+			t.Errorf("%s: the change is %s, want applied", when, got.State)
+		}
+		fixed, reopened := e.datesIn(catalog.FindingFixed), e.datesIn(catalog.FindingOpen)
+		if f, ok := fixed["2000-01-01 00.07.00.JPG"]; len(fixed) != 1 || !ok || f.ID != open["2000-01-01 00.07.00.JPG"].ID {
+			t.Errorf("%s: fixed %+v; want only the purged photo's finding", when, fixed)
+		}
+		if len(reopened) != 2 {
+			t.Errorf("%s: open %+v; want the two photos that are back", when, reopened)
+		}
+		for _, name := range []string{"2000-01-01 00.03.12.JPG", "2000-01-01 00.05.00.JPG"} {
+			if f := reopened[name]; f.ID != open[name].ID || f.Key != open[name].Key {
+				t.Errorf("%s: %s is %+v; want finding %d open under %q", when, name, f, open[name].ID, open[name].Key)
+			}
+		}
+	}
+	rres, err := e.ops.Revert(ctx, cs.ID)
+	if err != nil || rres.Done != 2 || len(rres.Skipped) != 1 {
+		t.Fatalf("revert: %+v, %v", rres, err)
+	}
+	want("after the partial revert")
+	if rres, err := e.ops.Revert(ctx, cs.ID); err != nil || rres.Done != 0 || len(rres.Skipped) != 1 {
+		t.Fatalf("revert again: %+v, %v", rres, err)
+	}
+	want("after reverting again")
+	e.badDates(catalog.FindingOpen)
+	want("after the next run")
+}

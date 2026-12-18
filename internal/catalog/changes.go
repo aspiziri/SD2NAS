@@ -494,6 +494,34 @@ func (d *DB) FinishChangeset(ctx context.Context, id int64, from, to string, at 
 	return nil
 }
 
+// RevertedPart moves changeset id from reverting back to applied (a revert
+// that left some steps done), in one transaction with its findings: each
+// finding a step of it fixed (MYPR-608) whose step is undone opens again,
+// since its file is back; the rest stay fixed until Revert brings theirs
+// back too. A change whose finding is its own keeps it fixed: that finding
+// stands for the whole change.
+func (d *DB) RevertedPart(ctx context.Context, id int64, at time.Time) error {
+	now := formatTime(at)
+	err := d.tx(ctx, func(tx *sql.Tx) error {
+		var check string
+		err := tx.QueryRowContext(ctx, "SELECT check_id FROM changesets WHERE id = ? AND state = ?", id, ChangeReverting).Scan(&check)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("changeset %d is not %s: %w", id, ChangeReverting, ErrWrongState)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE changesets SET state = ? WHERE id = ?", ChangeApplied, id); err != nil {
+			return err
+		}
+		return reopenStepFindings(ctx, tx, id, check, now, true)
+	})
+	if err != nil {
+		return fmt.Errorf("finish changeset %d's partial revert: %w", id, err)
+	}
+	return nil
+}
+
 // finishStepFindings is FinishChangeset for a change whose steps name the
 // findings they fix: applied fixes each open one whose step is done, under
 // FixedKey of its own key; reverted opens again each one this change fixed
@@ -506,8 +534,16 @@ func finishStepFindings(ctx context.Context, tx *sql.Tx, id int64, check, to, no
 			FixedKey("", id), now, check, id)
 		return err
 	}
+	return reopenStepFindings(ctx, tx, id, check, now, false)
+}
+
+// reopenStepFindings opens again each finding a step of changeset id fixed
+// (its key is this change's FixedKey): of every step, or with undone only
+// of the steps a revert moved back.
+func reopenStepFindings(ctx context.Context, tx *sql.Tx, id int64, check, now string, undone bool) error {
 	rows, err := tx.QueryContext(ctx, `SELECT f.id, f.key FROM check_findings f
-		WHERE f.check_id = ? AND f.state = 'fixed' AND f.id IN (SELECT finding_id FROM changeset_steps WHERE changeset_id = ?) ORDER BY f.id`, check, id)
+		WHERE f.check_id = ? AND f.state = 'fixed' AND f.id IN
+			(SELECT finding_id FROM changeset_steps WHERE changeset_id = ? AND (? = 0 OR state = ?)) ORDER BY f.id`, check, id, undone, StepUndone)
 	if err != nil {
 		return err
 	}

@@ -472,3 +472,73 @@ func TestLiveKey(t *testing.T) {
 		t.Errorf("a live key: %q", got)
 	}
 }
+
+// A revert that leaves some steps of a change of several findings done
+// (MYPR-608) opens again each finding whose step went back, under its own
+// key, and keeps the rest fixed; a change whose finding is its own keeps it
+// fixed, since that finding stands for the whole change.
+func TestRevertedPart(t *testing.T) {
+	d := openTest(t)
+	ctx := t.Context()
+	if err := d.ReplaceFindings(ctx, "c", []FindingInput{{Key: "a", Data: "{}"}, {Key: "b", Data: "{}"}, {Key: "own", Data: "{}"}}, t0, t0); err != nil {
+		t.Fatal(err)
+	}
+	ff, _, _ := d.Findings(ctx, "c", FindingOpen, 10)
+	ids := map[string]int64{}
+	for _, f := range ff {
+		ids[f.Key] = f.ID
+	}
+	apply := func(c Changeset) int64 {
+		t.Helper()
+		id, err := d.AddChangeset(ctx, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.SetChangesetState(ctx, id, ChangePlanned, ChangeApplying); err != nil {
+			t.Fatal(err)
+		}
+		for i := range c.Steps {
+			if err := d.SetStepState(ctx, id, i+1, StepPlanned, StepDone, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := d.FinishChangeset(ctx, id, ChangeApplying, ChangeApplied, t0); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.SetChangesetState(ctx, id, ChangeApplied, ChangeReverting); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.SetStepState(ctx, id, 1, StepDone, StepUndone, ""); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	several := apply(Changeset{Action: "x", CheckID: "c", FindingID: ids["a"], FindingKey: "a", Title: "t", CreatedAt: t0,
+		Steps: []ChangeStep{
+			{Op: OpRewrite, From: "Archive/f/a.jpg", To: "Archive/f/a.jpg", FindingID: ids["a"]},
+			{Op: OpRewrite, From: "Archive/f/b.jpg", To: "Archive/f/b.jpg", FindingID: ids["b"]},
+		}})
+	own := apply(Changeset{Action: "x", CheckID: "c", FindingID: ids["own"], FindingKey: "own", Title: "t", CreatedAt: t0,
+		Steps: []ChangeStep{{Op: OpRewrite, From: "Archive/f/c.jpg", To: "Archive/f/c.jpg"}, {Op: OpRewrite, From: "Archive/f/d.jpg", To: "Archive/f/d.jpg"}}})
+	for _, id := range []int64{several, own} {
+		if err := d.RevertedPart(ctx, id, t0); err != nil {
+			t.Fatal(err)
+		}
+		if cs, _ := d.Changeset(ctx, id); cs.State != ChangeApplied {
+			t.Errorf("changeset %d: %s, want applied", id, cs.State)
+		}
+	}
+	got, _ := d.FindingsByID(ctx, "c", []int64{ids["a"], ids["b"], ids["own"]})
+	if f := got[ids["a"]]; f.State != FindingOpen || f.Key != "a" {
+		t.Errorf("a, its step undone: %s %q; want open under its key", f.State, f.Key)
+	}
+	if f := got[ids["b"]]; f.State != FindingFixed || f.Key != FixedKey("b", several) {
+		t.Errorf("b, its step still done: %s %q; want fixed", f.State, f.Key)
+	}
+	if f := got[ids["own"]]; f.State != FindingFixed || f.Key != FixedKey("own", own) {
+		t.Errorf("own, a change's own finding: %s %q; want fixed", f.State, f.Key)
+	}
+	if err := d.RevertedPart(ctx, several, t0); !errors.Is(err, ErrWrongState) {
+		t.Errorf("from applied: %v", err)
+	}
+}

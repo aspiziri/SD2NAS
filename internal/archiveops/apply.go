@@ -708,7 +708,8 @@ func (e *Engine) revertStep(ctx context.Context, id, fixes int64, st catalog.Cha
 
 // finishRevert ends a reverting changeset: reverted (its finding open
 // again) when no step is still done, else applied again, with the steps
-// that stayed and why.
+// that stayed and why (a change that fixed several findings opens again
+// each whose step went back).
 func (e *Engine) finishRevert(ctx context.Context, id int64, res Result) (Result, error) {
 	cs, err := e.db.Changeset(ctx, id)
 	if err != nil {
@@ -717,7 +718,7 @@ func (e *Engine) finishRevert(ctx context.Context, id int64, res Result) (Result
 	state := catalog.ChangeReverted
 	if slices.ContainsFunc(cs.Steps, func(s catalog.ChangeStep) bool { return s.State == catalog.StepDone }) {
 		state = catalog.ChangeApplied
-		err = e.db.SetChangesetState(ctx, id, catalog.ChangeReverting, catalog.ChangeApplied)
+		err = e.db.RevertedPart(ctx, id, e.now()) // a finding whose own file is back opens again
 	} else {
 		err = e.db.FinishChangeset(ctx, id, catalog.ChangeReverting, catalog.ChangeReverted, e.now())
 	}
