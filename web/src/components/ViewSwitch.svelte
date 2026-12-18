@@ -10,10 +10,13 @@
 </div>
 
 <style>
-  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel2); flex: none; }
-  button { background: none; border: 0; border-right: 1px solid var(--line); color: var(--muted); font: inherit; font-size: 13px; padding: 0 14px;
-    min-height: 44px; min-width: 44px; cursor: pointer; }
-  button:last-child { border-right: 0; }
+  /* Neutral (Tidy 2.2): the active view is --panel2, not an accent fill. Accent is for primary actions. */
+  .seg { display: inline-flex; gap: 2px; border: 1px solid var(--line); border-radius: 8px; padding: 2px; background: none; flex: none; }
+  button { background: none; border: 0; border-radius: 6px; color: var(--muted); font: inherit; font-size: 13px; padding: 0 12px;
+    min-height: var(--hit); min-width: 44px; cursor: pointer; }
   button:hover { color: var(--text); }
-  button.on { background: var(--accent); color: #fff; }
+  button.on { background: var(--panel2); color: var(--text); }
+  @media (min-width: 761px) and (pointer: fine) {
+    button { min-height: 32px; }
+  }
 </style>

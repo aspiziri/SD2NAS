@@ -11,32 +11,30 @@
   let { findings, canRevert = false, onrevert } = $props();
 </script>
 
-<div class="rows">
+<div class="card flush">
   {#each findings as f (f.id)}
     {@const c = f.change}
     {@const left = revertLeft(c)}
     {@const done = shownSteps(stepsOf(c, f.id).filter((s) => s.state === 'done'))}
     {@const together = changeFindings(c)}
-    <div class="lrow fixed">
-      <div class="lbody">
-        <div class="linfo">
-          <span class="lname"><b>{c?.title ?? f.folder}</b></span>
-          {#each done.shown as s (s.seq)}
-            {#if s.op === 'rewrite'}
-              <span class="mono small step">{#if s.to !== s.from}<span class="muted">{bare(s.from)}</span> <span aria-label="renamed to">→</span>{' '}{/if}{bare(s.to)} <span class="muted">({s.note})</span></span>
-            {:else}
-              <span class="mono small step"><span class="muted">{bare(s.from)}</span> <span aria-label="renamed to">→</span> {bare(s.to)}</span>
-            {/if}
-          {/each}
-          {#if done.more}<span class="muted small">and {plural(done.more, 'more', 'more')} (all in the undo log)</span>{/if}
-          <span class="muted small">{fixedLine(c)}</span>
-          {#if together > 1}<span class="muted small">Changed together with {plural(together - 1, 'other', 'others')}: Revert brings them all back.</span>{/if}
-          {#if left}<div class="note warn small">The last revert left it as it is: {left}</div>{/if}
-        </div>
-        {#if canRevert && c}
-          <button class="btn" onclick={() => onrevert(f)}>Revert</button>
-        {/if}
+    <div class="card-row fixed">
+      <div class="linfo">
+        <span class="lname">{c?.title ?? f.folder}</span>
+        {#each done.shown as s (s.seq)}
+          {#if s.op === 'rewrite'}
+            <span class="mono small step">{#if s.to !== s.from}<span class="muted">{bare(s.from)}</span> <span class="arrow" aria-label="renamed to">→</span>{' '}{/if}{bare(s.to)} <span class="muted">({s.note})</span></span>
+          {:else}
+            <span class="mono small step"><span class="muted">{bare(s.from)}</span> <span class="arrow" aria-label="renamed to">→</span> {bare(s.to)}</span>
+          {/if}
+        {/each}
+        {#if done.more}<span class="muted small">and {plural(done.more, 'more', 'more')} (all in the undo log)</span>{/if}
+        <span class="muted small">{fixedLine(c)}</span>
+        {#if together > 1}<span class="muted small">Changed together with {plural(together - 1, 'other', 'others')}: Revert brings them all back.</span>{/if}
+        {#if left}<div class="note warn small">The last revert left it as it is: {left}</div>{/if}
       </div>
+      {#if canRevert && c}
+        <button class="btn sm" onclick={() => onrevert(f)}>Revert</button>
+      {/if}
     </div>
   {/each}
 </div>

@@ -411,6 +411,46 @@ export function mismatchLine(f) {
   return `${formatCount(f.outside)} of ${plural(f.total, 'photo', 'photos')} ${f.outside === 1 ? 'was' : 'were'} taken ${when}${rel}.`;
 }
 
+// mismatchOff is a folder/date mismatch's pill: how far its photos are off the
+// folder's date, from the numbers mismatchLine words ("~5 years early",
+// "~3 months late", "12 days early", "1 day early").
+export function mismatchOff(f) {
+  const dir = f.from < f.folder_date ? 'early' : 'late';
+  if (f.reason === 'utc') return `1 day ${dir}`;
+  const n = Math.abs(monthsBetween(f.folder_date, f.from));
+  if (n >= 11 && n <= 13) return `~1 year ${dir}`;
+  if (n > 13) return `~${Math.round(n / 12)} years ${dir}`;
+  if (n >= 2) return `~${n} months ${dir}`;
+  const dayFolder = f.folder_date.length === 10 && !f.folder_date.endsWith('-00');
+  if (dayFolder && f.offset_days >= 1) return `${plural(f.offset_days, 'day', 'days')} ${dir}`;
+  return n === 1 ? `~1 month ${dir}` : '';
+}
+
+// folderWindow is the span of dates (YYYY-MM-DD, inclusive) a folder's name
+// covers for the camera Status column: a day folder from its date to `days`
+// days after it (the check's "A dated folder covers" option), a month folder
+// (YYYY-MM or YYYY-MM-00) its month. Null for a date it can't read.
+export function folderWindow(folderDate, days) {
+  const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(folderDate ?? '');
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]) - 1;
+  const iso = (t) => new Date(t).toISOString().slice(0, 10);
+  if (m[3] === undefined || m[3] === '00') return { from: iso(Date.UTC(y, mo, 1)), to: iso(Date.UTC(y, mo + 1, 0)) };
+  if (!Number.isInteger(days) || days < 0) return null;
+  const start = Date.UTC(y, mo, Number(m[3])); // 2007-09-31 reads as 2007-10-01, as the check does
+  return { from: iso(start), to: iso(start + days * 86_400_000) };
+}
+
+// cameraMatches says whether camera c of mismatch finding f (its files' date
+// range, c.from–c.to) overlaps the dates the folder's name covers: display
+// only, for the "Matches folder / Off" column. Null when it can't tell.
+export function cameraMatches(f, c, days) {
+  const w = folderWindow(f?.folder_date, days);
+  if (!w || !c?.from || !c?.to) return null;
+  return c.from <= w.to && c.to >= w.from;
+}
+
 // FOLDER_GROUPS are a folder/date mismatch's groups (Finding.group), the most urgent first.
 export const FOLDER_GROUPS = [
   { key: 'year', title: 'Wrong year', note: 'About a year or more off: a mistyped year, or a camera clock that was reset.' },

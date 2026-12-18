@@ -1,166 +1,125 @@
-/* Archive → Checks (M8), from the Designer's approved checks.css. Every value
-   is an existing token or one a component already uses; the only new element
-   is the .verdict tag, which reuses FileTile's "In archive" tag shape. Shared
-   by ChecksCard, Checks, CheckReview and Quarantine, so it is global. */
+/* Archive → Checks (M8), restyled for Tidy (MYPR-609, docs/design/tidy/SPEC.md).
+   Shared by Checks, CheckReview, Quarantine and the review lists, so it is
+   global. The card parts (.card-head, .card-body, .card-row, .card-foot) and
+   the page header live in app.css. */
 
-/* The page header: back link, title, page action (Folder.svelte / Staging.svelte). */
-.back { margin: 0 0 10px; }
-.titlerow { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
-.titlerow h1 { flex: 1; min-width: 0; margin: 0; }
-
-/* Archive page: the Checks summary card. Rows reuse ul.plain; each row is a link. */
-.ctitle { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-.ctitle h2 { margin: 0; flex: 1; }
-ul.plain.sum li { padding: 0; }
-.sum a { display: flex; align-items: center; gap: 10px; min-height: var(--hit); color: var(--text); text-decoration: none; }
-.sum a:hover .n { color: var(--accent); }
-.sum .n { flex: 1; min-width: 0; }
-.sum .c { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.sum .chev { color: var(--muted); }
-.sum .grp { display: block; }
-.c.warn { color: var(--warn); } .c.bad { color: var(--bad); } .c.ok { color: var(--ok); } .c.acc { color: var(--accent); }
-.sumfoot { margin-top: 8px; display: grid; gap: 2px; }
-
-/* Checks list: one card per check. */
-.chk h2 { margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.chk-head { display: flex; gap: 10px 16px; align-items: flex-start; }
-.chk-title { flex: 1; min-width: 0; }
-.chk-title p { margin: 4px 0 0; }
-.chk-acts { display: flex; gap: 10px; flex: none; }
-.chk-foot { display: flex; align-items: center; gap: 4px 16px; flex-wrap: wrap; margin-top: 10px; padding-top: 4px; border-top: 1px solid var(--line); }
-.nightly { display: inline-flex; align-items: center; gap: 10px; min-height: var(--hit); cursor: pointer; }
-.chk-foot .spacer { flex: 1; }
+/* Checks list: one card per check. Header: title + pill, blurb, actions; footer: Run nightly, schedule, Settings. */
+.chk .card-head { align-items: flex-start; padding-top: 12px; padding-bottom: 12px; }
+.chk .card-head .name { margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.chk .card-head p { margin: 2px 0 0; }
+.chk .card-head .acts { padding-top: 2px; }
+.chk .card-body { padding-top: 12px; }
+.chk .card-body > .note:last-child { margin-bottom: 0; }
+.chk .card-body > .note:first-child { margin-top: 0; }
+.nightly { display: inline-flex; align-items: center; gap: 10px; min-height: var(--hit); cursor: pointer; color: var(--text); }
 details.set { background: none; padding: 0; margin: 0; }
-details.set > summary { color: var(--accent); font-size: 13px; list-style: none; padding: 12px 0; }
+details.set > summary { color: var(--accent); font-size: 13px; list-style: none; padding: 12px 0; width: max-content; margin: -10px 0 -10px auto; }
 details.set > summary::-webkit-details-marker { display: none; }
-details.set > summary { width: max-content; margin-left: auto; }
-details.set[open] { flex-basis: 100%; margin-top: calc(-1 * var(--hit) + 7px); }
-.chk-foot details.set:not([open]) summary { margin: -10px 0; }
-.setbox { background: var(--panel2); border-radius: 8px; padding: 4px 12px 12px; margin-top: 4px; }
+/* Open, the settings take the footer's full width under its first line. */
+details.set[open] { flex-basis: 100%; margin-top: calc(-1 * var(--hit) + 4px); }
+details.set[open] > summary { margin-bottom: 0; }
+.setbox { background: var(--panel2); border-radius: 8px; padding: 4px 12px 12px; margin: 4px 0 8px; color: var(--text); font-size: 14px; }
 .setbox label.opt { display: flex; align-items: center; gap: 10px; min-height: var(--hit); }
 .setbox select { width: auto; }
-.run { margin-top: 12px; }
 .run .line { overflow-wrap: anywhere; }
-.quar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.quar b { font-size: 15px; }
+.run .phases { margin-top: 0; }
+.quar .card-head b { font-size: 15px; }
 
-/* Review pages */
-.filters { margin: 0 0 12px; }
-.group { margin-bottom: 18px; }
-.group .head select { width: auto; min-width: 0; }
-.headact { flex: none; }
-/* The Dismissed tab's Open again, at the end of a list row (MYPR-606). */
-.review .rowact { flex: none; align-self: center; min-height: var(--hit); }
+/* The review pages' list: cards of rows. */
+.review .card-body.rows { padding: 0; }
+.review .rows > .card-row:first-child { border-top: 0; }
+.review .lpick { flex: none; width: var(--hit); align-self: stretch; min-height: var(--hit); padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; color: inherit; }
+.review .lpick:disabled { cursor: default; opacity: .5; }
+.review .box, .pair .lpick .box { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; border: 2px solid var(--muted); color: transparent; }
+.review .box.on, .pair .lpick .box.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.review .check { display: grid; place-items: center; width: var(--hit); height: var(--hit); flex: none; cursor: pointer; }
+.review .lname { overflow-wrap: anywhere; }
+.review .rthumb { display: block; width: 60px; }
+.review .rthumb .thumb { border-radius: 4px; }
+.review .rowact { flex: none; min-height: var(--hit); }
+.review .card-row .end { display: flex; gap: 4px; justify-content: flex-end; flex-wrap: wrap; }
+.review .card-head .line .mono { color: var(--muted); }
+.review .card-row .mono.muted { color: var(--muted); }
 
-/* HEIC/JPG pair card: the list row's selected treatment (Folder.svelte .lrow.sel)
-   on a card holding two Thumbs. */
+/* Bad capture dates (MYPR-607): the folder's name and counts fold its photos away. */
+.dgrid { grid-template-columns: var(--hit) 60px minmax(0, 1.4fr) minmax(0, 1fr) 170px 120px; }
+.cols.dgrid { margin-left: 1px; }
+.review .card-head .fold { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, max-content) auto 1fr; align-items: center; column-gap: 8px; min-height: var(--hit);
+  background: none; border: 0; padding: 4px 0; margin: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.review .card-head .fold .name { grid-column: 1; grid-row: 1; }
+.review .card-head .fold .chev { grid-column: 2; grid-row: 1; width: 20px; text-align: center; color: var(--muted); transition: transform .15s; }
+.review .card-head .fold .line { grid-column: 1 / -1; grid-row: 2; }
+.review .group.folded .chev { transform: rotate(-90deg); }
+.dgrid .when { color: var(--text); }
+
+/* Folder/date mismatch: section titles, then one card per folder (strip | camera table). */
+.mmgroup { scroll-margin-top: 64px; }
+.mmgroup:first-child .sec { margin-top: 0; }
+.mmgroup .sec h2 .count { font-weight: 400; }
+.mm .card-head .off { flex: none; }
+.mmbody { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 20px; align-items: start; }
+.mleft { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.strip { display: grid; grid-template-columns: repeat(5, 64px); gap: 4px; }
+.mbar { height: 6px; background: var(--panel2); border-radius: 99px; overflow: hidden; }
+.mbar > i { display: block; height: 100%; background: var(--warn); }
+table.cams { font-size: 13px; }
+table.cams th { font-size: 12px; font-weight: 500; color: var(--faint); padding: 0 10px 6px; border-bottom: 1px solid var(--line); }
+table.cams td { padding: 7px 10px; border-bottom: 0; border-top: 1px solid var(--line-soft); overflow-wrap: anywhere; }
+table.cams tbody tr:first-child td { border-top: 0; }
+table.cams th:first-child, table.cams td:first-child { padding-left: 0; }
+table.cams .st { color: var(--warn); white-space: nowrap; }
+table.cams .st.ok { color: var(--ok); }
+.mm .card-foot .sugg { color: var(--text); }
+
+/* HEIC/JPG pair card: ticked like a row, two thumbnails tagged Keep and Remove. */
 .pairs { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: var(--tile-gap); }
-.pair { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 0 10px 2px; min-width: 0; }
+.pair { background: #1e2a3c; border: 1px solid var(--line-soft); border-radius: 8px; padding: 0 10px; min-width: 0; }
 .pair.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .ptop { display: flex; align-items: center; gap: 6px; min-height: var(--hit); margin-left: -10px; }
-.ptop .lpick { min-height: var(--hit); }
+.pair .lpick { flex: none; width: var(--hit); min-height: var(--hit); padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; color: inherit; }
 .pname { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.pair .dims { margin-left: auto; font-size: 11px; color: var(--faint); white-space: nowrap; }
 .twins { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.twins figure { margin: 0; min-width: 0; }
+.twins figure { margin: 0; min-width: 0; position: relative; }
 .twins figcaption { font-size: 11px; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pfoot { display: flex; align-items: center; gap: 8px; min-height: var(--hit); }
+.pfoot { display: flex; align-items: center; gap: 8px; min-height: var(--hit); margin: 8px -10px 0; padding: 0 4px 0 10px; border-top: 1px solid var(--line-soft); }
 .pfoot .why { flex: 1; min-width: 0; }
 /* Keep / Remove: FileTile's "In archive" tag (top-right on the thumbnail), coloured by its border. */
-.twins figure { position: relative; }
 .verdict { position: absolute; top: 4px; right: 4px; font-size: 10px; font-weight: 600; line-height: 1;
   padding: 3px 6px; border-radius: 999px; background: rgba(0,0,0,.6); color: #fff; border: 1px solid var(--ok); }
 .verdict.rm { border-color: var(--bad); }
 .pair:not(.sel) .verdict.rm { border-color: var(--muted); }
 
-/* Exact duplicates: list rows with the copies under the name. */
-.copies { display: grid; margin-top: 2px; }
-.copy { display: flex; align-items: center; gap: 10px; min-height: var(--hit); min-width: 0; }
-.copy .p { min-width: 0; overflow-wrap: anywhere; flex: 1; }
-.copy .pill { flex: none; width: 58px; text-align: center; }
+/* Exact duplicates: rows with the copies in their own column. */
+.dupgrid { grid-template-columns: var(--hit) 72px minmax(0, 1fr) minmax(0, 1.6fr); align-items: start; padding-top: 6px; padding-bottom: 6px; }
+.dupgrid .lpick { min-height: var(--hit); align-self: start; }
+.dupgrid .rthumb { width: 72px; margin-top: 6px; }
+.dupgrid .file { display: flex; flex-direction: column; padding-top: 10px; }
+.copies { display: grid; }
+.copy { display: grid; grid-template-columns: 18px 62px minmax(0, 1fr); gap: 10px; align-items: center; min-height: var(--hit); min-width: 0; cursor: pointer; }
+.copy .p { min-width: 0; overflow-wrap: anywhere; }
+.copy .pill { text-align: center; }
+.review .head .headact { display: flex; align-items: center; gap: 8px; flex: none; }
+.review .head .headact select { width: auto; min-width: 0; }
 
-/* Folder/date mismatch */
-.mm { align-items: flex-start; }
-.mm .lpick { min-height: var(--hit); }
-.strip { display: grid; grid-template-columns: repeat(5, 64px); gap: 4px; margin: 6px 0 2px; }
-.mbar { height: 8px; background: var(--panel2); border-radius: 99px; overflow: hidden; margin: 6px 0 2px; max-width: 360px; }
-.mbar > i { display: block; height: 100%; background: var(--warn); }
-.sugg { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.mmgroup + .mmgroup { margin-top: 20px; }
-.mmgroup > h2 { margin: 0; font-size: 16px; }
-.mmgroup > p { margin: 2px 0 8px; }
+/* Broken files: one card, a row per file. */
+.bgrid { grid-template-columns: var(--hit) 72px minmax(0, 1fr) 150px 120px; }
+.bgrid .rthumb { width: 72px; }
+.bgrid .file { display: flex; flex-direction: column; gap: 1px; padding: 8px 0; }
+.bgrid .file .mono { margin-left: 4px; }
 
-/* Quarantine */
-.batch .tiles { margin-top: 12px; }
-.bhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.bhead h2 { margin: 0; }
-.bhead .t { flex: 1; min-width: 0; }
-.bacts { display: flex; gap: 10px; }
+/* The Fixed tab: one card, a row per change, Revert at the end. */
+.card-row.fixed { grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; padding: 10px 16px; }
+.review .card-row.fixed:first-child { border-top: 0; }
+.fixed .linfo { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fixed .lname { font-weight: 600; }
+.fixed .step { overflow-wrap: anywhere; }
+.fixed .note { margin: 4px 0 0; }
+
+/* Quarantine: one card per batch, its tiles in the body. */
+.batch .card-head .name { margin: 0; }
+.batch .card-body > .hint { margin: 0 0 12px; }
 .cell .orig { display: block; font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-@media (max-width: 760px) {
-  .chk-head { flex-direction: column; }
-  .chk-acts { width: 100%; flex-direction: column-reverse; }
-  .chk-acts .btn { width: 100%; justify-content: center; }
-  .chk-foot .spacer { display: none; }
-  .pairs { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .bacts { width: 100%; }
-  .bacts .btn { flex: 1; justify-content: center; }
-  .strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .strip > :nth-child(5) { display: none; }
-  /* Exact duplicates: the "Keep copies in" select would keep its longest folder
-     name's width and crush the title, so it takes its own line under the title. */
-  .review .head { flex-wrap: wrap; }
-  label.headact { flex: 1 0 100%; display: flex; align-items: center; gap: 10px; padding: 0 0 4px calc(var(--hit) + 6px); min-width: 0; }
-  .group .head label.headact select { flex: 1; min-width: 0; }
-  details.set[open] { margin-top: 0; }
-  details.set > summary { margin-left: 0; }
-}
-
-/* Exact duplicates: the thumbnail lines up with the file name, the tick with it. */
-.lrow.dup { align-items: flex-start; }
-.lrow.dup .lpick { min-height: 0; height: 64px; align-self: flex-start; }
-.lrow.dup .lbody { align-items: flex-start; }
-.lrow.dup .lthumb { margin-top: 10px; }
-.mm .lpick { align-self: flex-start; min-height: 0; height: 52px; }
-/* Old file names (MYPR-587): the folder's example renames under its counts. */
-.nm { align-items: flex-start; }
-.nm .lpick { align-self: flex-start; min-height: 0; height: 52px; }
-
-/* Review pages: Folder.svelte's list rows and Staging's folder headers, for the checks' lists. */
-.review .rows { display: flex; flex-direction: column; gap: 4px; }
-.review .lrow { display: flex; align-items: center; min-height: var(--row-h); min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
-.review .lrow.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.review .lpick { flex: none; width: var(--hit); align-self: stretch; min-height: var(--row-h); padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; color: inherit; }
-.review .lpick:disabled { cursor: default; opacity: .5; }
-.review .box { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; border: 2px solid var(--muted); color: transparent; }
-.review .box.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-.review .lbody { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 0; }
-.review .lthumb { flex: none; width: 84px; }
-.review .linfo { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.review .lname { overflow-wrap: anywhere; }
-.review .lmeta { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: center; }
-.review .head { display: flex; align-items: center; gap: 6px; min-height: var(--row-h); background: var(--panel); border: 1px solid var(--line);
-  border-radius: var(--r); padding: 4px 8px 4px 2px; margin-bottom: 8px; }
-.review .head.all { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.review .head .check { display: grid; place-items: center; width: var(--hit); height: var(--hit); flex: none; cursor: pointer; }
-.review .head .title { flex: 1; min-width: 0; padding: 4px 0; }
-.review .head .name { font-weight: 600; overflow-wrap: anywhere; }
-.review .head .line { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; }
-/* Bad capture dates (MYPR-607): the folder's name and counts fold its photos away. */
-.review .head .fold { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; min-height: var(--hit);
-  background: none; border: 0; padding: 4px 0; margin: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.review .head .fold .name { display: block; grid-column: 1; }
-.review .head .fold .line { grid-column: 1; }
-.review .head .fold .chev { grid-column: 2; grid-row: 1 / span 2; width: 24px; text-align: center; color: var(--muted); transition: transform .15s; }
-.review .group.folded { margin-bottom: 8px; }
-.review .group.folded .head { margin-bottom: 0; }
-.review .group.folded .chev { transform: rotate(-90deg); }
-.pair .lpick { flex: none; width: var(--hit); padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; color: inherit; }
-.pair .lpick .box { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; border: 2px solid var(--muted); color: transparent; }
-.pair .lpick .box.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-.pair .dims { margin-left: auto; font-size: 11px; color: var(--muted); }
-.copy input { flex: none; }
-.dup .lbody { align-items: flex-start; }
 .cell.q { position: relative; min-width: 0; }
 .cell.q .tile { display: block; width: 100%; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 6px; }
 .cell.q.sel .thumb { outline: var(--sel-ring); outline-offset: 1px; }
@@ -168,17 +127,44 @@ details.set[open] { flex-basis: 100%; margin-top: calc(-1 * var(--hit) + 7px); }
 .cell.q .pick { position: absolute; top: 0; left: 0; width: var(--hit); height: var(--hit); display: grid; place-items: center; pointer-events: none; }
 .cell.q .pick span { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700;
   background: var(--accent); border: 2px solid var(--accent); color: #fff; }
-.review .lead { margin: 0 0 12px; }
 
-/* Folder/date mismatch: the folder's dated files by camera (MYPR-586). */
-.cams { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
-.cams li { overflow-wrap: anywhere; }
+@media (min-width: 761px) and (pointer: fine) {
+  .copy { min-height: 34px; }
+}
 
-/* The Fixed tab: one card per change, Revert at the end of the row. */
-.review .lrow.fixed .lbody { padding: 10px 12px; align-items: center; }
-.review .lrow.fixed .step { overflow-wrap: anywhere; }
-.review .lrow.fixed .note { margin: 4px 0 0; }
 @media (max-width: 760px) {
-  .review .lrow.fixed .lbody { flex-direction: column; align-items: stretch; }
-  .review .lrow.fixed .lbody > .btn { justify-content: center; }
+  /* Checks list */
+  details.set[open] { margin-top: 0; }
+  details.set > summary { margin-left: 0; }
+  .chk .card-head .acts { flex-direction: row-reverse; justify-content: flex-end; }
+  /* Rows: tick | thumbnail | everything else stacked under the name, in source order. */
+  .dgrid, .dupgrid, .bgrid { grid-template-columns: var(--hit) 64px minmax(0, 1fr); row-gap: 2px; padding-top: 8px; padding-bottom: 8px; align-items: start; }
+  .dgrid > :nth-child(n+3), .dupgrid > :nth-child(n+3), .bgrid > :nth-child(n+3) { grid-column: 3; }
+  .dgrid .rthumb, .dupgrid .rthumb, .bgrid .rthumb { width: 64px; margin-top: 0; }
+  .dgrid .lpick, .bgrid .lpick { min-height: var(--hit); align-self: start; }
+  .review .card-row .end { justify-content: flex-start; }
+  .review .card-row .end .rowact { padding-left: 0; }
+  .dupgrid .file, .bgrid .file { padding: 0; }
+  .bgrid .file .mono { display: block; margin-left: 0; }
+  /* Exact duplicates: the "Keep copies in" select takes its own line under the title. */
+  .review .head .headact { flex: 1 0 100%; padding: 0 0 4px var(--hit); min-width: 0; }
+  .review .head .headact select { flex: 1; min-width: 0; }
+  /* Mismatch: the body stacks; the camera table puts camera + files, then dates + status, on two lines. */
+  .mmbody { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .strip > :nth-child(5) { display: none; }
+  table.cams, table.cams tbody, table.cams tr { display: block; }
+  table.cams thead { display: none; }
+  table.cams tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 6px 0; border-top: 1px solid var(--line-soft); }
+  table.cams tbody tr:first-child { border-top: 0; }
+  table.cams td { padding: 0; border: 0; }
+  table.cams.nostatus td:nth-child(3) { grid-column: 1 / -1; }
+  .mm .card-foot .spacer { flex-basis: 100%; }
+  /* Pairs: one column */
+  .pairs { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  /* Fixed: Revert under the change */
+  .card-row.fixed { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
+  .card-row.fixed > .btn { justify-content: center; }
+  /* Quarantine */
+  .batch .card-head .acts { padding-left: 0; }
 }

@@ -4,6 +4,7 @@ import {
   countLabel, countClass, checkState, statusPill, runProblem, phaseSteps, progressPercent, progressLine,
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, removals, removalBytes, removalCount,
   brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, brokenOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
+  mismatchOff, folderWindow, cameraMatches,
 } from './checks.js';
 
 const last = { finished_at: '2026-12-08T03:21:00Z', found: 1 };
@@ -305,4 +306,36 @@ test('Set date: eligible photos, the selection, the prefill, cameras, a change o
   assert.equal(batchTitle({ check_id: 'set_date', files: [{ rel_path: `${bbq}/a.jpg` }] }), 'Set date · 2014-07-04 - BBQ');
   assert.match(lead(CHECKS.bad_dates, true), /^Set date… corrects/);
   assert.match(lead(CHECKS.bad_dates, false), /^Setting dates from here is off/);
+});
+
+test('mismatchOff: the folder card pill, from the numbers mismatchLine uses', () => {
+  assert.equal(mismatchOff({ from: '2015-01-01', folder_date: '2019-07-21', offset_days: 1662 }), '~5 years early');
+  assert.equal(mismatchOff({ from: '2015-07-04', folder_date: '2014-07-04', offset_days: 365 }), '~1 year late');
+  assert.equal(mismatchOff({ from: '2015-03-11', folder_date: '2014-12-31', offset_days: 70 }), '~3 months late');
+  assert.equal(mismatchOff({ from: '2014-06-20', folder_date: '2014-07-04', offset_days: 14 }), '14 days early');
+  assert.equal(mismatchOff({ from: '2021-01-02', folder_date: '2020-12', offset_days: 32 }), '~1 month late');
+  assert.equal(mismatchOff({ reason: 'utc', from: '2026-12-03', folder_date: '2026-12-04', offset_days: 1 }), '1 day early');
+});
+
+test('folderWindow: a day folder covers N days after its date, a month folder its month', () => {
+  assert.deepEqual(folderWindow('2019-07-21', 31), { from: '2019-07-21', to: '2019-08-21' });
+  assert.deepEqual(folderWindow('2019-07-21', 0), { from: '2019-07-21', to: '2019-07-21' });
+  assert.deepEqual(folderWindow('2016-02', 31), { from: '2016-02-01', to: '2016-02-29' });
+  assert.deepEqual(folderWindow('2016-12-00', undefined), { from: '2016-12-01', to: '2016-12-31' });
+  assert.deepEqual(folderWindow('2007-09-31', 1), { from: '2007-10-01', to: '2007-10-02' });
+  assert.equal(folderWindow('2019-07-21', undefined), null); // the option isn't known: no column
+  assert.equal(folderWindow('Misc', 31), null);
+});
+
+test('cameraMatches: a camera whose dates overlap the folder window matches', () => {
+  const f = { folder_date: '2019-07-21' };
+  assert.equal(cameraMatches(f, { from: '2019-07-21', to: '2019-07-21' }, 31), true);
+  assert.equal(cameraMatches(f, { from: '2019-07-01', to: '2019-07-21' }, 31), true); // overlaps its first day
+  assert.equal(cameraMatches(f, { from: '2019-08-21', to: '2019-09-01' }, 31), true); // overlaps its last day
+  assert.equal(cameraMatches(f, { from: '2019-08-22', to: '2019-09-01' }, 31), false);
+  assert.equal(cameraMatches(f, { from: '2015-01-01', to: '2015-01-06' }, 31), false);
+  assert.equal(cameraMatches(f, { from: '2019-07-20', to: '2019-07-20' }, 31), false); // the day before
+  assert.equal(cameraMatches({ folder_date: '2016-08' }, { from: '2016-10-01', to: '2016-10-06' }, 31), false);
+  assert.equal(cameraMatches({ folder_date: '2016-08' }, { from: '2016-08-31', to: '2016-09-02' }, 31), true);
+  assert.equal(cameraMatches(f, { from: '2019-07-21', to: '2019-07-21' }, undefined), null);
 });

@@ -27,41 +27,49 @@
   }
 </script>
 
+<!-- One card per folder (Tidy): its header folds the rows away; the rows line up in columns across cards. -->
+{#if groups.length}
+  <div class="cols dgrid" aria-hidden="true"><span></span><span></span><span>File</span><span>Date in the file</span><span>Problem</span><span></span></div>
+{/if}
 {#each groups as g, i (g.folder)}
   {@const ids = g.findings.map((f) => f.id)}
   {@const pick = pickState(selected, ids)}
   {@const open = !folded.has(g.folder)}
-  <div class="group" class:folded={!open}>
-    <div class="head" class:all={pick.state === 'all'}>
+  <div class="card flush group" class:sel={pick.state === 'all'} class:folded={!open}>
+    <div class="card-head tick">
       <label class="check">
         <input type="checkbox" checked={pick.state === 'all'} use:indeterminate={pick.state === 'some'}
           onchange={() => onselect(toggleAll(selected, ids))} aria-label="Select every photo in {leaf(g.folder)}" />
       </label>
-      <button class="title fold" onclick={() => fold(g.folder)} aria-expanded={open} aria-controls={open ? `${uid}-rows-${i}` : undefined}>
+      <button class="t fold" onclick={() => fold(g.folder)} aria-expanded={open} aria-controls={open ? `${uid}-rows-${i}` : undefined}>
         <span class="name">{leaf(g.folder)}</span>
-        <span class="line small muted"><span class="mono">{bare(g.folder)}/</span><span>{plural(g.findings.length, 'photo', 'photos')}</span></span>
+        <span class="line"><span class="mono">{bare(g.folder)}/</span><span>{plural(g.findings.length, 'photo', 'photos')}</span></span>
         <span class="chev" aria-hidden="true">▾</span>
       </button>
-      {#if ondismiss}<button class="btn link headact" onclick={() => ondismiss(ids)}>Dismiss folder</button>{/if}
-      {#if onopen}<button class="btn link headact" onclick={() => onopen(ids)}>Open folder again</button>{/if}
+      {#if ondismiss || onopen}
+        <div class="acts">
+          {#if ondismiss}<button class="btn link headact" onclick={() => ondismiss(ids)}>Dismiss folder</button>{/if}
+          {#if onopen}<button class="btn link headact" onclick={() => onopen(ids)}>Open folder again</button>{/if}
+        </div>
+      {/if}
     </div>
-    {#if open}<div class="rows" id="{uid}-rows-{i}">
+    {#if open}<div class="card-body rows" id="{uid}-rows-{i}">
       {#each g.findings as f (f.id)}
         {@const on = selected.has(f.id)}
         {@const m = f.members[0]}
-        <div class="lrow" class:sel={on}>
+        <div class="card-row dgrid" class:sel={on}>
           <button class="lpick" onclick={() => ontoggle(f.id)} aria-pressed={on} aria-label="{on ? 'Unselect' : 'Select'} {fileName(m.rel_path)}">
             <span class="box" class:on>✓</span>
           </button>
-          <div class="lbody">
-            <span class="lthumb"><Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} /></span>
-            <div class="linfo">
-              <span class="lname">{fileName(m.rel_path)}</span>
-              <span class="lmeta"><span class:mono={!!m.capture_time}>{captureLabel(m)}</span><span class="pill warn">{dateReason(f)}</span></span>
-            </div>
+          <span class="rthumb"><Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} /></span>
+          <span class="lname">{fileName(m.rel_path)}</span>
+          <!-- No date: the pill says so; the column shows a dash rather than repeating it. -->
+          <span class="when" class:mono={!!m.capture_time}>{m.capture_time ? captureLabel(m) : '—'}</span>
+          <span><span class="pill warn">{dateReason(f)}</span></span>
+          <span class="end">
             {#if onopen}<button class="btn link rowact" onclick={() => onopen([f.id])} aria-label="Open {fileName(m.rel_path)} again">Open again</button>{/if}
             {#if onsetdate && setDateEligible(f)}<button class="btn link rowact" onclick={() => onsetdate([f])} aria-label="Set the capture date of {fileName(m.rel_path)}">Set date…</button>{/if}
-          </div>
+          </span>
         </div>
       {/each}
     </div>{/if}

@@ -28,6 +28,9 @@
   const st = $derived(live.checks.version !== 0 ? live.checks : loaded);
   // No check that reads file headers has run yet: the first one reads every file.
   const firstHeaders = $derived(!(st?.checks ?? []).some((c) => CHECKS[c.id]?.headers && c.last));
+  // The first-run note, once under the title: when a check card would have shown it (not run yet,
+  // needs headers, not running now, and no headers check has run).
+  const firstRunHint = $derived(firstHeaders && (st?.checks ?? []).some((c) => !c.last && CHECKS[c.id]?.headers && st.running?.check !== c.id));
   const nightlyAt = $derived(live.indexer.next_scan ? live.indexer.next_scan.slice(11, 16) : '03:00');
 
   async function call(id, path, method = 'POST', body = undefined) {
@@ -61,9 +64,15 @@
   }
 </script>
 
-<div class="back"><a class="btn" href="/archive">← Archive</a></div>
-<h1>Archive checks</h1>
-<p class="sub">Each check looks for one kind of problem. Nothing is deleted until you purge it from Quarantine.</p>
+<header class="pagehead">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="/archive">Archive</a></nav>
+  <h1>Archive checks</h1>
+  <p class="sub">Each check looks for one kind of problem. Nothing is deleted until you purge it from Quarantine.</p>
+  <!-- Once for the page (Tidy), shown when any check would have shown it on its card. -->
+  {#if firstRunHint}
+    <p class="hint">The first check that needs file details reads every archive file's header once. For about 150,000 files that's likely under an hour. Imports and promotes still go first.</p>
+  {/if}
+</header>
 
 {#if error && !st}
   <div class="note bad" role="alert">Couldn't load the checks: {error}</div>
@@ -71,15 +80,18 @@
   <p class="muted">Loading…</p>
 {:else}
   {#if error}<div class="note bad" role="alert">Couldn't refresh the checks: {error}</div>{/if}
-  <div class="card quar">
-    <div><b>Quarantine</b>
-      <span class="muted">
-        {#if st.quarantine.files}{' '}· {plural(st.quarantine.files, 'file', 'files')} · {formatBytes(st.quarantine.bytes)}, waiting for you to purge{:else}{' '}· empty{/if}
-      </span>
+  <div class="card flush quar">
+    <div class="card-head">
+      <div class="t"><b>Quarantine</b>
+        <span class="muted">
+          {#if st.quarantine.files}{' '}· {plural(st.quarantine.files, 'file', 'files')} · {formatBytes(st.quarantine.bytes)}, waiting for you to purge{:else}{' '}· empty{/if}
+        </span>
+      </div>
+      <div class="acts"><a class="btn sm" href="/archive/checks/quarantine">Open quarantine →</a></div>
     </div>
-    <span class="spacer"></span>
-    <a class="btn" href="/archive/checks/quarantine">Open quarantine →</a>
   </div>
+
+  <div class="sec"><h2>Checks</h2><span class="count">{st.checks.length}</span></div>
 
   {#each st.checks as c (c.id)}
     {@const state = checkState(st, c.id)}
@@ -87,32 +99,33 @@
     {@const meta = CHECKS[c.id] ?? {}}
     {@const run = st.running && st.running.check === c.id ? st.running : null}
     {@const problem = runProblem(c)}
-    <section class="card chk">
-      <div class="chk-head">
-        <div class="chk-title">
-          <h2>{checkTitle(c.id)}{#if pill}<span class="pill {pill.cls}">{pill.text}</span>{/if}</h2>
+    <section class="card flush chk">
+      <div class="card-head">
+        <div class="t">
+          <h2 class="name">{checkTitle(c.id)}{#if pill}<span class="pill {pill.cls}">{pill.text}</span>{/if}</h2>
           <p class="muted small">{meta.blurb ?? ''}</p>
         </div>
-        <div class="chk-acts">
+        <div class="acts">
           {#if state === 'running'}
-            <button class="btn" disabled={busy === c.id} onclick={() => pause(c.id)}>Pause</button>
-            <button class="btn" disabled={busy === c.id} onclick={() => cancel(c.id)}>Stop</button>
+            <button class="btn sm" disabled={busy === c.id} onclick={() => pause(c.id)}>Pause</button>
+            <button class="btn sm" disabled={busy === c.id} onclick={() => cancel(c.id)}>Stop</button>
           {:else if state === 'paused'}
             {#if run?.paused_by === 'user'}
-              <button class="btn primary" disabled={busy === c.id} onclick={() => resume(c.id)}>Resume</button>
+              <button class="btn sm primary" disabled={busy === c.id} onclick={() => resume(c.id)}>Resume</button>
             {/if}
-            <button class="btn" disabled={busy === c.id} onclick={() => cancel(c.id)}>Stop</button>
+            <button class="btn sm" disabled={busy === c.id} onclick={() => cancel(c.id)}>Stop</button>
           {:else if state === 'queued'}
-            <button class="btn" disabled={busy === c.id} onclick={() => cancel(c.id)}>Cancel</button>
+            <button class="btn sm" disabled={busy === c.id} onclick={() => cancel(c.id)}>Cancel</button>
           {:else}
-            <button class="btn" class:primary={!c.last} disabled={busy === c.id} onclick={() => runNow(c.id)}>Run now</button>
+            <button class="btn sm" class:primary={!c.last} disabled={busy === c.id} onclick={() => runNow(c.id)}>Run now</button>
             {#if c.open + c.dismissed > 0 || c.last}
-              <a class="btn" class:primary={c.open > 0} href="/archive/checks/{c.id}">{c.open > 0 ? `Review ${c.open.toLocaleString('en-US')} →` : 'Review →'}</a>
+              <a class="btn sm" class:primary={c.open > 0} href="/archive/checks/{c.id}">{c.open > 0 ? `Review ${c.open.toLocaleString('en-US')} →` : 'Review →'}</a>
             {/if}
           {/if}
         </div>
       </div>
 
+      {#if run || problem}<div class="card-body">
       {#if run}
         <div class="run">
           <div class="phases">
@@ -127,17 +140,16 @@
           {#if run.phase === 'headers'}<div class="muted small">The first run reads every file's header once. Later runs only read new files.</div>{/if}
           {#if run.current}<div class="mono muted">{run.current}</div>{/if}
         </div>
-      {:else if !c.last && meta.headers && firstHeaders}
-        <div class="note">The first check that needs file details reads every archive file's header once. For about 150,000 files that's likely under an hour. Imports and promotes still go first.</div>
       {/if}
       {#if problem}<div class="note bad">{problem}</div>{/if}
+      </div>{/if}
 
-      <div class="chk-foot">
+      <div class="card-foot chk-foot">
         <label class="nightly">
-          <input type="checkbox" checked={c.nightly} disabled={busy === c.id} onchange={(e) => setNightly(c, e.currentTarget.checked)} />
+          <input type="checkbox" role="switch" checked={c.nightly} disabled={busy === c.id} onchange={(e) => setNightly(c, e.currentTarget.checked)} />
           Run nightly
         </label>
-        <span class="muted small">{state === 'queued' && run === null ? 'Waiting for the check before it.' : runLine(c, nightlyAt)}</span>
+        <span>{state === 'queued' && run === null ? 'Waiting for the check before it.' : runLine(c, nightlyAt)}</span>
         <span class="spacer"></span>
         {#if meta.options?.length}
           <details class="set">
