@@ -274,7 +274,9 @@ func TestQuarantineLocksNestedPromoteTargets(t *testing.T) {
 // A findings read whose request was given up on (the review page cancels a
 // load when it starts a newer one, as it does twice after a change) isn't
 // logged as an error (MYPR-611: "findings bad_dates: context canceled" at
-// ERROR after every Set date); any other failure still is.
+// ERROR after every Set date). Any other failure still is, and so is a
+// cancel the request didn't make (the handlers that change things run on a
+// context the request can't cancel).
 func TestChecksCanceledReadIsNotAnError(t *testing.T) {
 	db, err := catalog.Open(filepath.Join(t.TempDir(), "sd2nas.db"))
 	if err != nil {
@@ -287,18 +289,23 @@ func TestChecksCanceledReadIsNotAnError(t *testing.T) {
 	if !errors.Is(canceled, context.Canceled) {
 		t.Fatalf("a canceled read: %v; want context.Canceled", canceled)
 	}
+	gone := httptest.NewRequest(http.MethodGet, "/api/checks/bad_dates/findings", nil).WithContext(ctx)
+	live := httptest.NewRequest(http.MethodGet, "/api/checks/bad_dates/findings", nil)
 	for name, c := range map[string]struct {
+		req   *http.Request
 		err   error
 		code  int
 		level string // the log line's level; "" = no line at INFO and above
 	}{
-		"canceled": {canceled, http.StatusServiceUnavailable, ""},
-		"failed":   {errors.New("findings bad_dates: disk I/O error"), http.StatusInternalServerError, "level=ERROR"},
+		"request canceled":         {gone, canceled, http.StatusServiceUnavailable, ""},
+		"canceled, request isn't":  {live, canceled, http.StatusInternalServerError, "level=ERROR"},
+		"failed":                   {live, errors.New("findings bad_dates: disk I/O error"), http.StatusInternalServerError, "level=ERROR"},
+		"failed, request canceled": {gone, errors.New("findings bad_dates: disk I/O error"), http.StatusInternalServerError, "level=ERROR"},
 	} {
 		var logs bytes.Buffer
 		h := &checksHandlers{log: slog.New(slog.NewTextHandler(&logs, nil))}
 		rec := httptest.NewRecorder()
-		h.fail(rec, "list a check's findings", c.err)
+		h.fail(rec, c.req, "list a check's findings", c.err)
 		if rec.Code != c.code {
 			t.Errorf("%s: %d; want %d", name, rec.Code, c.code)
 		}
