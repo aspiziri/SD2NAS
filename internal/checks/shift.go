@@ -301,6 +301,7 @@ type shiftPlanned struct {
 	finding    int64 // 0: the changeset's
 	newCapture time.Time
 	want       string // the new name before any -1, -2; "" = its name has no stamp to rename
+	written    bool   // it had no date: Set date writes newCapture into it (MYPR-611)
 }
 
 // planShifted plans file f shifted by secs, its step fixing finding: a
@@ -368,7 +369,11 @@ func (d shiftDeps) rewriteSteps(ctx context.Context, folder string, ps []*shiftP
 		f := p.f
 		dir, base := path.Dir(f.a.RelPath), path.Base(f.a.RelPath)
 		to := f.a.RelPath
-		note := f.meta.CaptureTime.Format(noteLayout) + " → " + p.newCapture.Format(noteLayout)
+		was := f.meta.CaptureTime.Format(noteLayout)
+		if p.written {
+			was = "No date"
+		}
+		note := was + " → " + p.newCapture.Format(noteLayout)
 		kept := ""
 		if p.want != "" {
 			// A file that shares its stem with another (a RAW and its JPG, a
@@ -632,21 +637,11 @@ func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (ar
 		return refuse("its capture time is %s, not %s.", after.CaptureTime.Format(noteLayout), want.Format(noteLayout))
 	}
 	if isPhoto(a.Kind) {
-		if d.thumbs == nil {
-			return refuse("SD2NAS can't render thumbnails here, so it can't check that the picture is the same.")
+		hash, why, err := d.samePicture(ctx, req, a.Kind)
+		if err != nil || why != "" {
+			return archiveops.Verified{Why: "The shifted copy was not used: " + why}, err
 		}
-		hb, err := d.pictureHash(ctx, req.Step.SHA256, req.Original, a.Kind)
-		if err != nil {
-			return refuse("its picture can't be compared: %v", err)
-		}
-		ha, err := d.pictureHash(ctx, req.NewSHA256, req.Copy, a.Kind)
-		if err != nil {
-			return refuse("its picture can't be compared: %v", err)
-		}
-		if ha != hb {
-			return refuse("its picture changed (dHash %016x, was %016x; %d bits differ).", ha, hb, bits.OnesCount64(ha^hb))
-		}
-		after.DHash = fmt.Sprintf("%016x", ha)
+		after.DHash = hash
 	}
 	after.Problem, after.Detail, after.ExpectedSize = h.Problem, h.Detail, h.Expected
 	out := archiveops.Verified{Meta: after}
@@ -654,6 +649,27 @@ func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (ar
 		out.Capture = media.ShiftWall(a.CaptureTime, shift) // its wall clock is what the catalog stores
 	}
 	return out, nil
+}
+
+// samePicture compares a photo's picture before and after a rewrite by
+// their dHash: hash is the copy's, why a reason to refuse the copy ("" =
+// the same picture).
+func (d shiftDeps) samePicture(ctx context.Context, req archiveops.VerifyRequest, kind media.Kind) (hash, why string, err error) {
+	if d.thumbs == nil {
+		return "", "SD2NAS can't render thumbnails here, so it can't check that the picture is the same.", nil
+	}
+	hb, err := d.pictureHash(ctx, req.Step.SHA256, req.Original, kind)
+	if err != nil {
+		return "", fmt.Sprintf("its picture can't be compared: %v", err), nil
+	}
+	ha, err := d.pictureHash(ctx, req.NewSHA256, req.Copy, kind)
+	if err != nil {
+		return "", fmt.Sprintf("its picture can't be compared: %v", err), nil
+	}
+	if ha != hb {
+		return "", fmt.Sprintf("its picture changed (dHash %016x, was %016x; %d bits differ).", ha, hb, bits.OnesCount64(ha^hb)), nil
+	}
+	return fmt.Sprintf("%016x", ha), "", nil
 }
 
 // keepNames says why no file of session folder session (sessionFolder)

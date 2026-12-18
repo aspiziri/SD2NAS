@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -224,4 +226,137 @@ func TestSetDatePartialRevertOpensWhatCameBack(t *testing.T) {
 	want("after reverting again")
 	e.badDates(catalog.FindingOpen)
 	want("after the next run")
+}
+
+// Set date on photos with no date (MYPR-611): the date is written into
+// each file (DateTimeOriginal and CreateDate, a second apart in name
+// order), whether it had an EXIF block without dates or none at all. Their
+// findings are fixed, the catalog reads the new capture times (the next
+// run lists neither photo), and Revert brings the original bytes back and
+// opens both findings again.
+func TestSetDateWritesADate(t *testing.T) {
+	e := newShiftEnv(t)
+	ctx := t.Context()
+	const folder = "Archive/2007-09-25 - Maggies Birthday"
+	files := map[string][]byte{
+		folder + "/2_IMG_4035.JPG": e.tagged("gopro.JPG", "-AllDates="), // EXIF, but no date in it
+		folder + "/2_IMG_4036.JPG": e.tagged("gopro.JPG", "-all="),      // no EXIF at all
+	}
+	for rel, b := range files {
+		e.put(rel, b)
+	}
+	e.index()
+	open := e.badDates(catalog.FindingOpen)
+	if len(open) != 2 || open["2_IMG_4035.JPG"].Reason != "none" || open["2_IMG_4036.JPG"].Reason != "none" {
+		t.Fatalf("open findings: %+v", open)
+	}
+	first := open["2_IMG_4035.JPG"]
+	ids := []int64{first.ID, open["2_IMG_4036.JPG"].ID}
+	input, _ := json.Marshal(checks.SetDateInput{IDs: ids, Date: "2007-09-25T12:00:00"})
+	got, err := e.ops.Inspect(ctx, checks.ActionSetDate, first.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in := got.(checks.SetDateInspect); len(in.Files) != 2 || !in.Files[0].NoDate || in.Files[0].Left != "" || in.FolderDate != "2007-09-25" {
+		t.Fatalf("inspect: %+v", in)
+	}
+	cs, err := e.ops.Preview(ctx, checks.ActionSetDate, first.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.ops.Apply(ctx, cs.ID)
+	if err != nil || res.Done != 2 || len(res.Skipped) != 0 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	want := map[string]string{"2_IMG_4035.JPG": "2007:09:25 12:00:00", "2_IMG_4036.JPG": "2007:09:25 12:00:01"}
+	for name, at := range want {
+		tt := tags(t, e.abs(folder+"/"+name))
+		if tt["ExifIFD:DateTimeOriginal"] != at || tt["ExifIFD:CreateDate"] != at {
+			t.Errorf("%s reads %v / %v; want %s", name, tt["ExifIFD:DateTimeOriginal"], tt["ExifIFD:CreateDate"], at)
+		}
+		if _, ok := tt["ExifIFD:ExifVersion"]; ok && name == "2_IMG_4036.JPG" {
+			t.Errorf("%s gained exiftool's mandatory tags: %v", name, tt)
+		}
+	}
+	// The catalog reads the new capture times: its new content's header
+	// data is an EXIF date.
+	for _, st := range e.steps(cs.ID) {
+		m, err := e.db.AssetMetaOf(ctx, st.NewSHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at, _ := time.Parse("2006:01:02 15:04:05", want[path.Base(st.From)])
+		if m.CaptureSource != "exif" || m.CaptureTime.Format(time.DateTime) != at.Format(time.DateTime) {
+			t.Errorf("%s: the catalog reads %s from %s", st.From, m.CaptureTime, m.CaptureSource)
+		}
+	}
+	if fixed := e.datesIn(catalog.FindingFixed); len(fixed) != 2 {
+		t.Errorf("fixed: %+v", fixed)
+	}
+	q, err := e.db.QuarantineFiles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := slices.IndexFunc(q, func(f catalog.QuarantineFile) bool { return f.CheckID != checks.SetDateLabel }); len(q) != 2 || n >= 0 {
+		t.Errorf("quarantine: %+v", q)
+	}
+	// A run now finds a date in both: neither is listed.
+	if again := e.badDates(catalog.FindingOpen); len(again) != 0 {
+		t.Errorf("open after the next run: %+v", again)
+	}
+
+	rres, err := e.ops.Revert(ctx, cs.ID)
+	if err != nil || rres.Done != 2 {
+		t.Fatalf("revert: %+v, %v", rres, err)
+	}
+	for rel, b := range files {
+		if got, err := os.ReadFile(e.abs(rel)); err != nil || shaOf(got) != shaOf(b) {
+			t.Errorf("%s: the original bytes aren't back: %v", rel, err)
+		}
+	}
+	reopened := e.datesIn(catalog.FindingOpen)
+	for name, f := range open {
+		if reopened[name].ID != f.ID {
+			t.Errorf("%s after the revert: %+v; want finding %d open", name, reopened[name], f.ID)
+		}
+	}
+}
+
+// A photo whose date SD2NAS couldn't read but exiftool can is left as it
+// is: Set date writes a date only where there is none.
+func TestSetDateKeepsADateItCantRead(t *testing.T) {
+	e := newShiftEnv(t)
+	ctx := t.Context()
+	rel := "Archive/2007-09-25 - Maggies Birthday/IMG_4040.JPG"
+	// exiftool reads a CreateDate; SD2NAS reads DateTimeOriginal or ModifyDate only.
+	src := filepath.Join(t.TempDir(), "gopro.JPG")
+	if err := os.WriteFile(src, fixture(t, "gopro.JPG"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("exiftool", "-q", "-overwrite_original", "-DateTimeOriginal=", "-ModifyDate=", "-CreateDate=2007:09:25 14:03:00", src).CombinedOutput(); err != nil {
+		t.Fatalf("exiftool: %v: %s", err, out)
+	}
+	b, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.put(rel, b)
+	e.index()
+	open := e.badDates(catalog.FindingOpen)
+	f, ok := open["IMG_4040.JPG"]
+	if !ok {
+		t.Fatalf("open findings: %+v", open)
+	}
+	input, _ := json.Marshal(checks.SetDateInput{IDs: []int64{f.ID}, Date: "2007-09-25T12:00:00"})
+	cs, err := e.ops.Preview(ctx, checks.ActionSetDate, f.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.ops.Apply(ctx, cs.ID)
+	if err != nil || res.Done != 0 || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Reason, "doesn't overwrite") {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	if tt := tags(t, e.abs(rel)); tt["ExifIFD:CreateDate"] != "2007:09:25 14:03:00" {
+		t.Errorf("CreateDate is %v", tt["ExifIFD:CreateDate"])
+	}
 }

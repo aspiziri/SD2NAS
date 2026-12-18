@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -24,6 +26,15 @@ import (
 // rewrites with Shift times' exiftool arguments and checks, and fixes one
 // finding a photo: each step names its finding, so the change fixes (and a
 // revert opens again) every photo whose rewrite was done.
+//
+// A photo with no date inside it (MYPR-611) has nothing to shift from, so
+// Set date writes one instead: the date and time the owner gives goes into
+// its EXIF DateTimeOriginal and CreateDate. Several such photos get the
+// same date a second apart, in name order (a camera numbers its photos in
+// the order it took them), so they keep their order everywhere that sorts
+// by capture time. A selection is either all dated or all undated: one
+// date can't mean "move by this much" for some photos and "this is when"
+// for others.
 const (
 	ActionSetDate = "set_date"
 	// SetDateLabel is the quarantine batch the originals go to.
@@ -33,12 +44,16 @@ const (
 // SetDateInput is the owner's input to Set date: the photos' findings (one
 // folder's; the finding the request names among them), the shift in
 // seconds, and the photo it was worked out from with its real time
-// (Reference and Actual, which the plan checks against Seconds).
+// (Reference and Actual, which the plan checks against Seconds). Photos
+// with no date take Date instead of a shift.
 type SetDateInput struct {
 	IDs       []int64 `json:"ids"`
 	Seconds   *int64  `json:"seconds"`
 	Reference string  `json:"reference,omitempty"` // rel_path of one of the photos
 	Actual    string  `json:"actual,omitempty"`    // when it was really taken, 2006-01-02T15:04:05
+	// Date is when photos with no date were taken, 2006-01-02T15:04:05:
+	// written into the first in name order, each next one a second later.
+	Date string `json:"date,omitempty"`
 }
 
 // SetDateFile is one photo the Set date dialog lists: Shift times' file,
@@ -46,8 +61,9 @@ type SetDateInput struct {
 type SetDateFile struct {
 	ShiftFile
 	Finding int64  `json:"finding_id"`
-	Camera  string `json:"camera"` // "" = it names none
-	Reason  string `json:"reason"` // the finding's reason: reset, future or none
+	Camera  string `json:"camera"`            // "" = it names none
+	Reason  string `json:"reason"`            // the finding's reason: reset, future or none
+	NoDate  bool   `json:"no_date,omitempty"` // it has no date inside it: Set date writes one (Capture is "")
 }
 
 // SetDateInspect is what the Set date dialog shows: the photos, earliest
@@ -61,22 +77,23 @@ type SetDateInspect struct {
 // maxSetDate bounds the photos of one Set date: a change's steps at most.
 const maxSetDate = 20_000
 
-const (
-	whyNoDate = "It has no date inside it to correct."
-	whyMoved  = "It moved or changed since the check ran. Run the check again."
-)
+const whyMoved = "It moved or changed since the check ran. Run the check again."
+
+// whyMixed refuses a selection of dated and undated photos.
+const whyMixed = "Set photos with no date apart from photos that have one: a date is written into those with none, while the others move by how far off theirs is."
 
 // setDateFile is a selected photo: Shift times' file and its finding.
 type setDateFile struct {
 	shiftFile
 	finding int64
 	reason  string
+	noDate  bool // no EXIF capture time (its catalog time is the file's modified time): Set date writes one
 }
 
 // selected reads the photos of the owner's selection (the input's ids, or
 // the request's finding alone): open Bad capture dates findings of one
-// folder, earliest first, each with why Set date leaves it alone ("" = it
-// can be set).
+// folder, the dated ones earliest first, then those with no date by name,
+// each with why Set date leaves it alone ("" = it can be set).
 func (d shiftDeps) selected(ctx context.Context, req archiveops.PlanRequest, in SetDateInput) ([]setDateFile, string, error) {
 	ids := in.IDs
 	if len(ids) == 0 {
@@ -133,13 +150,12 @@ func (d shiftDeps) selected(ctx context.Context, req archiveops.PlanRequest, in 
 		if err != nil && !errors.Is(err, catalog.ErrNotFound) {
 			return nil, "", err
 		}
-		sf := setDateFile{shiftFile: shiftFile{a: a, meta: meta}, finding: f.ID, reason: f.Reason}
+		sf := setDateFile{shiftFile: shiftFile{a: a, meta: meta}, finding: f.ID, reason: f.Reason,
+			noDate: meta.CaptureTime.IsZero() || meta.CaptureSource != string(media.SourceExif)}
 		ext := strings.ToLower(strings.TrimPrefix(path.Ext(a.RelPath), "."))
 		switch {
 		case a.Kind == media.KindRaw:
 			sf.left = "RAW files are never rewritten."
-		case f.Reason == dateNone || meta.CaptureTime.IsZero() || meta.CaptureSource != string(media.SourceExif):
-			sf.left = whyNoDate
 		case !shiftExts[ext]:
 			sf.left = fmt.Sprintf("SD2NAS doesn't rewrite .%s files.", ext)
 		case meta.Problem != catalog.ProblemNone:
@@ -148,6 +164,15 @@ func (d shiftDeps) selected(ctx context.Context, req archiveops.PlanRequest, in 
 		out = append(out, sf)
 	}
 	slices.SortFunc(out, func(x, y setDateFile) int {
+		switch {
+		case x.noDate != y.noDate:
+			if x.noDate {
+				return 1
+			}
+			return -1
+		case x.noDate:
+			return strings.Compare(x.a.RelPath, y.a.RelPath) // their catalog time is only the modified time
+		}
 		return cmp.Or(x.meta.CaptureTime.Compare(y.meta.CaptureTime), strings.Compare(x.a.RelPath, y.a.RelPath))
 	})
 	return out, folder, nil
@@ -181,18 +206,19 @@ func (d shiftDeps) inspectSetDate(ctx context.Context, req archiveops.PlanReques
 	}
 	for _, f := range ff {
 		capture := ""
-		if !f.meta.CaptureTime.IsZero() {
+		if !f.noDate {
 			capture = f.meta.CaptureTime.Format(catalog.CaptureLayout)
 		}
 		out.Files = append(out.Files, SetDateFile{ShiftFile: ShiftFile{RelPath: f.a.RelPath, SHA256: f.a.SHA256, Kind: f.a.Kind,
-			Capture: capture, Left: f.left}, Finding: f.finding, Camera: f.meta.Camera, Reason: f.reason})
+			Capture: capture, Left: f.left}, Finding: f.finding, Camera: f.meta.Camera, Reason: f.reason, NoDate: f.noDate})
 	}
 	return out, nil
 }
 
 // planSetDate moves every selected photo that can be set by the shift,
 // each step fixing that photo's finding; the rest are left alone, with why.
-// The steps are Shift times' (rewriteSteps).
+// The steps are Shift times' (rewriteSteps). Photos with no date are
+// planned by planWrite.
 func (d shiftDeps) planSetDate(ctx context.Context, req archiveops.PlanRequest) (archiveops.Plan, error) {
 	in, err := parseSetDate(req.Input)
 	if err != nil {
@@ -201,6 +227,30 @@ func (d shiftDeps) planSetDate(ctx context.Context, req archiveops.PlanRequest) 
 	ff, folder, err := d.selected(ctx, req, in)
 	if err != nil {
 		return archiveops.Plan{}, err
+	}
+	dated, undated := 0, 0
+	for _, f := range ff {
+		switch {
+		case f.left != "":
+		case f.noDate:
+			undated++
+		default:
+			dated++
+		}
+	}
+	switch {
+	case dated == 0 && undated == 0:
+		if len(ff) == 1 {
+			return archiveops.Plan{}, archiveops.Refuse("This photo's date can't be set here. %s", ff[0].left)
+		}
+		return archiveops.Plan{}, archiveops.Refuse("None of these photos' dates can be set here.")
+	case dated > 0 && undated > 0:
+		return archiveops.Plan{}, archiveops.BadInput("%s", whyMixed)
+	case undated > 0:
+		return d.planWrite(ctx, folder, ff, in)
+	}
+	if in.Date != "" {
+		return archiveops.Plan{}, archiveops.BadInput("These photos have a date: give how far off it is. Open the dialog again.")
 	}
 	if in.Seconds == nil {
 		return archiveops.Plan{}, archiveops.BadInput("Give the date and time it was really taken.")
@@ -238,12 +288,6 @@ func (d shiftDeps) planSetDate(ctx context.Context, req archiveops.PlanRequest) 
 		}
 		ps = append(ps, p)
 	}
-	if len(ps) == 0 {
-		if len(ff) == 1 {
-			return archiveops.Plan{}, archiveops.Refuse("This photo's date can't be set here. %s", ff[0].left)
-		}
-		return archiveops.Plan{}, archiveops.Refuse("None of these photos' dates can be set here.")
-	}
 	if plan.Steps, err = d.rewriteSteps(ctx, folder, ps); err != nil {
 		return archiveops.Plan{}, err
 	}
@@ -256,10 +300,239 @@ func (d shiftDeps) planSetDate(ctx context.Context, req archiveops.PlanRequest) 
 }
 
 // setDateAction is the Set date action on Bad capture dates findings. It
-// rewrites as Shift times does (args, verify), its originals in their own
+// rewrites as Shift times does (args, verify), or writes a date into
+// photos with none (writeArgs, verifyWrite), its originals in their own
 // quarantine batch.
 func setDateAction(db *catalog.DB, photos string, thumbs Thumbnailer) archiveops.Action {
 	d := shiftDeps{db: db, photos: photos, thumbs: thumbs, now: time.Now}
 	return archiveops.Action{ID: ActionSetDate, CheckID: CheckBadDates, Title: "Set date", Plan: d.planSetDate, Inspect: d.inspectSetDate,
-		Rewrite: &archiveops.Rewrite{Label: SetDateLabel, Args: d.args, Verify: d.verify}}
+		Rewrite: &archiveops.Rewrite{Label: SetDateLabel, Args: d.setDateArgs, Verify: d.setDateVerify}}
+}
+
+// exifLayout is a date and time as EXIF stores it.
+const exifLayout = "2006:01:02 15:04:05"
+
+// writtenTags are the tags Set date writes into a photo with no date (as
+// archiveops keys them): the capture time SD2NAS reads (DateTimeOriginal),
+// and CreateDate, which Immich and Capture One fall back on. No zone
+// (OffsetTime*) is written: the owner gives a wall clock, as the camera's
+// own would be, and SD2NAS reads capture times as wall clocks.
+var writtenTags = []string{"EXIF:ExifIFD:DateTimeOriginal", "EXIF:ExifIFD:CreateDate"}
+
+// planWrite plans a date written into each selected photo with no date:
+// in.Date into the first in name order, each next one a second later, so
+// they keep their order. Every one of them must fall on the same day and
+// between 1970 and 2099. Rewritten files keep their names: they have no
+// capture stamp to rename by.
+func (d shiftDeps) planWrite(ctx context.Context, folder string, ff []setDateFile, in SetDateInput) (archiveops.Plan, error) {
+	if in.Seconds != nil || in.Reference != "" || in.Actual != "" {
+		return archiveops.Plan{}, archiveops.BadInput("Photos with no date get a date, not a shift. Open the dialog again.")
+	}
+	if in.Date == "" {
+		return archiveops.Plan{}, archiveops.BadInput("Give the date and time it was taken.")
+	}
+	at, err := time.Parse(catalog.CaptureLayout, in.Date)
+	if err != nil {
+		return archiveops.Plan{}, archiveops.BadInput("Give the date and time it was taken as a date and a time.")
+	}
+	if y := at.Year(); y < 1970 || y > 2099 {
+		return archiveops.Plan{}, archiveops.BadInput("Capture times stay between 1970 and 2099.")
+	}
+	plan := archiveops.Plan{Left: []catalog.LeftOut{}}
+	var ps []*shiftPlanned
+	for _, f := range ff {
+		if f.left != "" {
+			plan.Left = append(plan.Left, catalog.LeftOut{Path: f.a.RelPath, Reason: f.left})
+			continue
+		}
+		ps = append(ps, &shiftPlanned{f: f.shiftFile, finding: f.finding, newCapture: at.Add(time.Duration(len(ps)) * time.Second), written: true})
+	}
+	if last := ps[len(ps)-1].newCapture; last.YearDay() != at.YearDay() || last.Year() != at.Year() {
+		return archiveops.Plan{}, archiveops.BadInput("A second apart, the last of these %d photos would be dated the next day. Give an earlier time.", len(ps))
+	}
+	if plan.Steps, err = d.rewriteSteps(ctx, folder, ps); err != nil {
+		return archiveops.Plan{}, err
+	}
+	if len(ps) == 1 {
+		plan.Title = fmt.Sprintf("Set the capture date of %s to %s", path.Base(ps[0].f.a.RelPath), at.Format(noteLayout))
+	} else {
+		plan.Title = fmt.Sprintf("Set the capture dates of %d photos in %s to %s, a second apart", len(ps), path.Base(folder), at.Format(noteLayout))
+	}
+	return plan, nil
+}
+
+// writeAt is the capture time a Set date that writes dates gives step st
+// of changeset cs (ok false: cs shifts instead): its input's Date, plus a
+// second for each step before st (planWrite's order).
+func writeAt(cs catalog.Changeset, st catalog.ChangeStep) (at time.Time, ok bool, err error) {
+	var in SetDateInput
+	if err := json.Unmarshal([]byte(cs.Input), &in); err != nil {
+		return time.Time{}, false, fmt.Errorf("changeset %d: %w", cs.ID, err)
+	}
+	if in.Date == "" {
+		return time.Time{}, false, nil
+	}
+	if at, err = time.Parse(catalog.CaptureLayout, in.Date); err != nil {
+		return time.Time{}, false, fmt.Errorf("changeset %d: %w", cs.ID, err)
+	}
+	i := slices.IndexFunc(cs.Steps, func(s catalog.ChangeStep) bool { return s.Seq == st.Seq })
+	if i < 0 {
+		return time.Time{}, false, fmt.Errorf("changeset %d has no step %d", cs.ID, st.Seq)
+	}
+	return at.Add(time.Duration(i) * time.Second), true, nil
+}
+
+// setDateArgs are exiftool's arguments for a Set date step: Shift times'
+// (args), or for a photo with no date writeArgs.
+func (d shiftDeps) setDateArgs(cs catalog.Changeset, st catalog.ChangeStep, before archiveops.Tags) ([]string, error) {
+	at, ok, err := writeAt(cs, st)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return d.args(cs, st, before)
+	}
+	return writeArgs(at, before)
+}
+
+// writeArgs are exiftool's arguments that write capture time at into a
+// photo with no date (writtenTags). A photo that holds a date in one of
+// them already (one SD2NAS's reader couldn't read) is left alone: nothing
+// is overwritten. NoMandatory keeps exiftool from adding the tags it
+// otherwise puts in a new EXIF block (resolution, ExifVersion, …), so the
+// copy differs from its original by the date alone.
+func writeArgs(at time.Time, before archiveops.Tags) ([]string, error) {
+	for _, k := range writtenTags {
+		if t, ok := before[k]; ok {
+			if v, ok := parseDate(t.Value); ok && v.date && v.time {
+				return nil, fmt.Errorf("it has a date inside it already (%s %s), which SD2NAS doesn't overwrite", shown(k), value(t.Value))
+			}
+		}
+	}
+	v := at.Format(exifLayout)
+	out := []string{"-q", "-P", "-api", "LargeFileSupport=1", "-api", "NoMandatory=1"}
+	for _, k := range writtenTags {
+		out = append(out, "-"+shown(k)+"="+v)
+	}
+	return out, nil
+}
+
+// setDateVerify checks a Set date step's copy: Shift times' verify, or
+// for a photo with no date verifyWrite.
+func (d shiftDeps) setDateVerify(ctx context.Context, req archiveops.VerifyRequest) (archiveops.Verified, error) {
+	at, ok, err := writeAt(req.Changeset, req.Step)
+	if err != nil {
+		return archiveops.Verified{}, err
+	}
+	if !ok {
+		return d.verify(ctx, req)
+	}
+	return d.verifyWrite(ctx, req, at)
+}
+
+// verifyWrite checks a copy with a date written into it before it takes
+// its original's place:
+//   - every tag exiftool reads is the same, except writtenTags, which now
+//     read at (writeDiffs);
+//   - the header pass finds nothing wrong with the copy, and reads the
+//     same camera, size and Software, and at as its EXIF capture time;
+//   - its picture hash (dHash) is the same.
+func (d shiftDeps) verifyWrite(ctx context.Context, req archiveops.VerifyRequest, at time.Time) (archiveops.Verified, error) {
+	const not = "The copy with its new date was not used: "
+	refuse := func(format string, args ...any) (archiveops.Verified, error) {
+		return archiveops.Verified{Why: not + fmt.Sprintf(format, args...)}, nil
+	}
+	if diffs := writeDiffs(req.Before, req.After, at.Format(exifLayout), media.IsHEIF(req.Step.From)); len(diffs) > 0 {
+		return archiveops.Verified{Why: not + listCapped(diffs, maxShown), Detail: not + listAll(diffs)}, nil
+	}
+	found, err := d.db.AssetsByHash(ctx, []string{req.Step.SHA256})
+	if err != nil {
+		return archiveops.Verified{}, err
+	}
+	a, ok := found[req.Step.SHA256]
+	if !ok {
+		return refuse("the archive index no longer lists it.")
+	}
+	if !isPhoto(a.Kind) {
+		return refuse("SD2NAS writes dates only into photos.")
+	}
+	h, err := readHeader(req.Copy)
+	if err != nil {
+		return archiveops.Verified{}, err
+	}
+	if h.Problem != catalog.ProblemNone {
+		return refuse("it looks broken (%s).", h.Detail)
+	}
+	before, after := catalog.AssetMeta{}, catalog.AssetMeta{SHA256: req.NewSHA256, Reader: headerReader, ReadAt: d.now()}
+	readMeta(req.Original, a.Kind, &before)
+	readMeta(req.Copy, a.Kind, &after)
+	switch {
+	case after.CaptureSource != string(media.SourceExif):
+		return refuse("SD2NAS can't read the date it was given.")
+	case wallSeconds(after.CaptureTime) != wallSeconds(at):
+		return refuse("its capture time is %s, not %s.", after.CaptureTime.Format(noteLayout), at.Format(noteLayout))
+	case after.Camera != before.Camera || after.Software != before.Software:
+		return refuse("its camera or software tag changed.")
+	case after.Width != before.Width || after.Height != before.Height:
+		return refuse("its size changed from %d×%d to %d×%d.", before.Width, before.Height, after.Width, after.Height)
+	}
+	hash, why, err := d.samePicture(ctx, req, a.Kind)
+	if err != nil || why != "" {
+		return archiveops.Verified{Why: not + why}, err
+	}
+	after.DHash = hash
+	after.Problem, after.Detail, after.ExpectedSize = h.Problem, h.Detail, h.Expected
+	out := archiveops.Verified{Meta: after}
+	if !a.CaptureTime.IsZero() {
+		out.Capture = at // the time import named it by was its modified time: the new date replaces it
+	}
+	return out, nil
+}
+
+// writeDiffs is what is wrong with after when it isn't before with
+// writtenTags reading want, one finding per tag. Not compared: exiftool's
+// own group, Composite tags (worked out from the others, which are),
+// layout pointers (derived), the byte order of an EXIF block the copy
+// gained, and, in a HEIF file, the size of its media data, where its
+// EXIF item lives (its picture is compared on its own).
+func writeDiffs(before, after map[string]any, want string, heif bool) []string {
+	keys := map[string]bool{}
+	for _, k := range writtenTags {
+		keys[k] = true // in neither file, it wasn't written
+	}
+	for k := range before {
+		keys[k] = true
+	}
+	for k := range after {
+		keys[k] = true
+	}
+	var problems []string
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		if strings.HasPrefix(k, "ExifTool:") || strings.HasPrefix(k, "Composite:") || derived(k) {
+			continue
+		}
+		_, name := splitKey(k)
+		b, inB := before[k]
+		a, inA := after[k]
+		switch {
+		case slices.Contains(writtenTags, k) && !inA:
+			problems = append(problems, shown(k)+" wasn't written")
+		case slices.Contains(writtenTags, k):
+			if a != want {
+				problems = append(problems, fmt.Sprintf("%s reads %s, not %s", shown(k), value(a), want))
+			}
+		case !inA:
+			problems = append(problems, shown(k)+" is gone")
+		case !inB && strings.HasPrefix(k, "File:") && name == "ExifByteOrder":
+		case !inB:
+			problems = append(problems, shown(k)+" was added")
+		case reflect.DeepEqual(a, b):
+		case heif && strings.HasPrefix(k, "QuickTime:") && name == "MediaDataSize":
+		case isBinary(a) || isBinary(b):
+			problems = append(problems, fmt.Sprintf("%s differs (was %s, now %s)", shown(k), value(b), value(a)))
+		default:
+			problems = append(problems, fmt.Sprintf("%s changed from %s to %s", shown(k), value(b), value(a)))
+		}
+	}
+	return problems
 }
