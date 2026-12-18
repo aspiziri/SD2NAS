@@ -62,6 +62,13 @@ func (h *checksHandlers) fail(w http.ResponseWriter, what string, err error) {
 		writeJSON(w, http.StatusConflict, opError{Error: "That check isn't queued or running.", Code: "not_queued"})
 	case errors.Is(err, checks.ErrClosed):
 		writeError(w, http.StatusServiceUnavailable, "SD2NAS is shutting down")
+	case errors.Is(err, context.Canceled):
+		// The request was given up on before its answer came: the review
+		// page cancels a load when it starts a newer one (after a change it
+		// loads twice, MYPR-611), or SD2NAS is stopping. No one reads this
+		// answer, and nothing failed, so it isn't an error.
+		h.log.Debug(what+": canceled", "err", err)
+		writeError(w, http.StatusServiceUnavailable, "The request was canceled.")
 	default:
 		h.log.Error(what, "err", err)
 		writeError(w, http.StatusInternalServerError, err.Error())
