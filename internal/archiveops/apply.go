@@ -115,6 +115,16 @@ func (e *Engine) Apply(ctx context.Context, id int64) (Result, error) {
 	return out, nil
 }
 
+// fixesOf is the finding step st fixes, whose stored paths its moves leave
+// as they are: its own when a change fixes several (MYPR-608), else the
+// changeset's, fixes.
+func fixesOf(fixes int64, st catalog.ChangeStep) int64 {
+	if st.FindingID != 0 {
+		return st.FindingID
+	}
+	return fixes
+}
+
 // lockFor takes the engine's lock for an apply or revert of changeset id,
 // saying in the log when it has to wait for another change first: an
 // apply that waits there is otherwise silent.
@@ -336,6 +346,7 @@ func (e *Engine) applyGroup(ctx context.Context, id, fixes int64, g []catalog.Ch
 // (or a catalog failure after a move that can't be moved back) returns an
 // error; anything else skips the step with a reason.
 func (e *Engine) applyStep(ctx context.Context, id, fixes int64, st catalog.ChangeStep, res *Result) error {
+	fixes = fixesOf(fixes, st)
 	if st.Op == catalog.OpRewrite {
 		return e.applyRewrite(ctx, id, fixes, st, res)
 	}
@@ -597,6 +608,7 @@ func (e *Engine) keepGroup(ctx context.Context, cs catalog.Changeset, done []cat
 // A stop part way is settled at the next start: redoing becomes done if it
 // moved, undone if not, and revertSteps then rejoins the group.
 func (e *Engine) redoStep(ctx context.Context, id, fixes int64, st catalog.ChangeStep, reason string) (bool, error) {
+	fixes = fixesOf(fixes, st)
 	why, err := e.check(ctx, &st, true, false)
 	if err != nil || why != "" {
 		e.log.Warn("archive change: a step can't move forward again", "changeset", id, "from", st.From, "why", why, "err", err)
@@ -644,6 +656,7 @@ func (e *Engine) groupHeld(ctx context.Context, done []catalog.ChangeStep) (stri
 // then record the paths and the step as undone in one transaction. A step
 // that can't go back stays done, with the reason.
 func (e *Engine) revertStep(ctx context.Context, id, fixes int64, st catalog.ChangeStep, res *Result) error {
+	fixes = fixesOf(fixes, st)
 	if st.Op == catalog.OpRewrite {
 		return e.revertRewrite(ctx, id, fixes, st, res)
 	}
@@ -865,6 +878,7 @@ func (e *Engine) unsplit(ctx context.Context, cs catalog.Changeset) error {
 // recorded (done, or undone for a revert); not moved, it goes back to
 // planned (or done). false when the disk shows neither.
 func (e *Engine) settle(ctx context.Context, id, fixes int64, st catalog.ChangeStep, forward bool) bool {
+	fixes = fixesOf(fixes, st)
 	src, dst := st.From, st.To
 	journal, moved, notMoved := catalog.StepPending, catalog.StepDone, catalog.StepPlanned
 	if st.State == catalog.StepRedoing { // a step that went back, following its group forward again

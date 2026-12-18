@@ -180,7 +180,8 @@ func (e *Engine) freeze(ctx context.Context, s Step) (catalog.ChangeStep, error)
 		}
 		return catalog.ChangeStep{}, BadInput("%s", msg)
 	}
-	st := catalog.ChangeStep{Op: s.Op, Dir: s.Dir, From: s.From, To: s.To, Group: s.Group, Note: s.Note, State: catalog.StepPlanned}
+	st := catalog.ChangeStep{Op: s.Op, Dir: s.Dir, From: s.From, To: s.To, Group: s.Group, Note: s.Note, State: catalog.StepPlanned,
+		FindingID: s.Finding}
 	why, err := e.check(ctx, &st, true, true)
 	if err != nil {
 		return catalog.ChangeStep{}, err

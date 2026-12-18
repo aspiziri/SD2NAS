@@ -2,7 +2,7 @@ package catalog
 
 // migrations[i] upgrades a database from user_version i to i+1. Append only;
 // never edit a migration that has shipped.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12}
 
 const schemaV1 = `
 CREATE TABLE ingests (
@@ -419,4 +419,14 @@ ALTER TABLE changeset_steps ADD COLUMN capture_before TEXT NOT NULL DEFAULT '';
 ALTER TABLE changesets ADD COLUMN notes TEXT NOT NULL DEFAULT '';
 ALTER TABLE quarantine ADD COLUMN changeset_id INTEGER;
 CREATE INDEX quarantine_changeset ON quarantine(changeset_id) WHERE changeset_id IS NOT NULL;
+`
+
+// schemaV12 (MYPR-608): a change that fixes several findings at once (Set
+// date on Bad capture dates: one photo, one finding, many in a change).
+// A step's finding_id is the finding it fixes (NULL: the changeset's own,
+// changesets.finding_id): once the change is applied, each finding whose
+// step is done is fixed, and a revert opens them all again.
+const schemaV12 = `
+ALTER TABLE changeset_steps ADD COLUMN finding_id INTEGER;
+CREATE INDEX changeset_steps_finding ON changeset_steps(finding_id) WHERE finding_id IS NOT NULL;
 `

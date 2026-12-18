@@ -70,6 +70,11 @@ type Step struct {
 	To    string
 	Group int
 	Note  string // a line for the preview (a file's old and new capture time)
+	// Finding is the finding this step fixes, when a change fixes several
+	// (MYPR-608: Set date, one photo's finding a step): applied, each
+	// finding whose step is done is fixed; reverted, they open again.
+	// 0: the changeset's finding.
+	Finding int64
 }
 
 // Plan is a planner's answer: what the change does, in one line, its

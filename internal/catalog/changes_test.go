@@ -377,3 +377,98 @@ func TestFinishChangesetFixesAndReopens(t *testing.T) {
 		t.Fatalf("finding after reverted: %s %q; want open under its key again", got[ff[0].ID].State, got[ff[0].ID].Key)
 	}
 }
+
+// A change that fixes several findings (MYPR-608: Set date on many
+// photos, one finding each) fixes every finding whose step is done, each
+// under its own key, and leaves the one whose step was skipped open; a
+// revert opens every one it fixed again, but not one a later change fixed.
+func TestFinishChangesetFixesEachStepsFinding(t *testing.T) {
+	d := openTest(t)
+	ctx := t.Context()
+	in := []FindingInput{{Key: "a", Data: "{}"}, {Key: "b", Data: "{}"}, {Key: "c", Data: "{}"}}
+	if err := d.ReplaceFindings(ctx, "c", in, t0, t0); err != nil {
+		t.Fatal(err)
+	}
+	ff, _, _ := d.Findings(ctx, "c", FindingOpen, 10)
+	ids := map[string]int64{}
+	for _, f := range ff {
+		ids[f.Key] = f.ID
+	}
+	id, err := d.AddChangeset(ctx, Changeset{Action: "x", CheckID: "c", FindingID: ids["a"], FindingKey: "a", Title: "t", CreatedAt: t0,
+		Steps: []ChangeStep{
+			{Op: OpRewrite, From: "Archive/f/a.jpg", To: "Archive/f/a.jpg", FindingID: ids["a"]},
+			{Op: OpRewrite, From: "Archive/f/b.jpg", To: "Archive/f/b.jpg", FindingID: ids["b"]},
+			{Op: OpRewrite, From: "Archive/f/c.jpg", To: "Archive/f/c.jpg", FindingID: ids["c"]},
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := d.Changeset(ctx, id)
+	if err != nil || cs.Steps[1].FindingID != ids["b"] {
+		t.Fatalf("steps keep their findings: %+v, %v", cs.Steps, err)
+	}
+	if err := d.SetChangesetState(ctx, id, ChangePlanned, ChangeApplying); err != nil {
+		t.Fatal(err)
+	}
+	for seq, to := range map[int]string{1: StepDone, 2: StepDone, 3: StepSkipped} {
+		if err := d.SetStepState(ctx, id, seq, StepPlanned, to, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.FinishChangeset(ctx, id, ChangeApplying, ChangeApplied, t0); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := d.FindingsByID(ctx, "c", []int64{ids["a"], ids["b"], ids["c"]})
+	for _, k := range []string{"a", "b"} {
+		if f := got[ids[k]]; f.State != FindingFixed || f.Key != FixedKey(k, id) {
+			t.Errorf("finding %s after applied: %s %q; want fixed under its own key", k, f.State, f.Key)
+		}
+	}
+	if f := got[ids["c"]]; f.State != FindingOpen || f.Key != "c" {
+		t.Errorf("finding c, its step skipped: %s %q; want open", f.State, f.Key)
+	}
+	byFinding, err := d.ChangesetsOfFindings(ctx, []int64{ids["a"], ids["b"], ids["c"]})
+	if err != nil || byFinding[ids["a"]].ID != id || byFinding[ids["b"]].ID != id {
+		t.Fatalf("changesets of the findings: %+v, %v", byFinding, err)
+	}
+	if _, ok := byFinding[ids["c"]]; !ok {
+		t.Errorf("finding c names the change too (its step was in it): %+v", byFinding)
+	}
+
+	// A later change fixes c on its own; reverting the first leaves c fixed.
+	later, err := d.AddChangeset(ctx, Changeset{Action: "x", CheckID: "c", FindingID: ids["c"], FindingKey: "c", Title: "t2", CreatedAt: t0,
+		Steps: []ChangeStep{{Op: OpRewrite, From: "Archive/f/c.jpg", To: "Archive/f/c.jpg"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FinishChangeset(ctx, later, ChangePlanned, ChangeApplied, t0); err != nil {
+		t.Fatal(err)
+	}
+	if byFinding, _ = d.ChangesetsOfFindings(ctx, []int64{ids["c"]}); byFinding[ids["c"]].ID != later {
+		t.Errorf("finding c's change is the newest: %+v", byFinding[ids["c"]])
+	}
+	if err := d.FinishChangeset(ctx, id, ChangeApplied, ChangeReverted, t0); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = d.FindingsByID(ctx, "c", []int64{ids["a"], ids["b"], ids["c"]})
+	for _, k := range []string{"a", "b"} {
+		if f := got[ids[k]]; f.State != FindingOpen || f.Key != k {
+			t.Errorf("finding %s after reverted: %s %q; want open under its key again", k, f.State, f.Key)
+		}
+	}
+	if f := got[ids["c"]]; f.State != FindingFixed || f.Key != FixedKey("c", later) {
+		t.Errorf("finding c, fixed by the later change: %s %q; want it left alone", f.State, f.Key)
+	}
+}
+
+func TestLiveKey(t *testing.T) {
+	if got := LiveKey(FixedKey("Archive/x", 7), 7); got != "Archive/x" {
+		t.Errorf("LiveKey = %q", got)
+	}
+	if got := LiveKey(FixedKey("Archive/x", 7), 8); got != "" {
+		t.Errorf("another change's key: %q", got)
+	}
+	if got := LiveKey("Archive/x", 7); got != "" {
+		t.Errorf("a live key: %q", got)
+	}
+}
