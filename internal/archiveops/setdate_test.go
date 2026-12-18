@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aspiziri/SD2NAS/internal/archiveops"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/checks"
 )
@@ -398,10 +399,11 @@ func TestSetDateKeepsADateItCantRead(t *testing.T) {
 	}
 }
 
-// A Nikon photo with no date whose maker note "preview" is XMP padding (as
-// Windows Photo Viewer leaves a rotated Coolpix photo, MYPR-611) gets its
-// date: exiftool drops that preview, and the copy is used all the same.
-// Revert brings the original's bytes back.
+// A Nikon photo with no date whose maker note "preview" is the end of its
+// XMP packet (as Windows Photo Viewer leaves a rotated Coolpix photo,
+// MYPR-611) gets its date written over its placeholders: exiftool drops
+// that preview, and the copy is used all the same. Revert brings the
+// original's bytes back.
 func TestSetDateWritesPastABrokenPreview(t *testing.T) {
 	e := newShiftEnv(t)
 	ctx := t.Context()
@@ -425,9 +427,25 @@ func TestSetDateWritesPastABrokenPreview(t *testing.T) {
 	if err != nil || res.Done != 1 || len(res.Skipped) != 0 {
 		t.Fatalf("apply: %+v, %v", res, err)
 	}
+	before := tags(t, e.abs(e.steps(cs.ID)[0].QPath))
+	if before["ExifIFD:DateTimeOriginal"] != "0000:00:00 00:00:00" || before["ExifIFD:CreateDate"] != "0000:00:00 00:00:00" {
+		t.Errorf("the original's dates: %v, %v; want placeholders", before["ExifIFD:DateTimeOriginal"], before["ExifIFD:CreateDate"])
+	}
 	tt := tags(t, e.abs(rel))
-	if tt["ExifIFD:DateTimeOriginal"] != "2004:05:15 12:00:00" {
-		t.Errorf("DateTimeOriginal is %v", tt["ExifIFD:DateTimeOriginal"])
+	if tt["ExifIFD:DateTimeOriginal"] != "2004:05:15 12:00:00" || tt["ExifIFD:CreateDate"] != "2004:05:15 12:00:00" {
+		t.Errorf("dates: %v, %v", tt["ExifIFD:DateTimeOriginal"], tt["ExifIFD:CreateDate"])
+	}
+	// Read as the engine reads it (-b): without -b exiftool lists a pointer it can't read too.
+	out, err := exec.Command("exiftool", append(append([]string{}, archiveops.TagArgs...), e.abs(rel))...).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := archiveops.ParseTags(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := read[0]["MakerNotes:PreviewIFD:PreviewImage"]; ok {
+		t.Errorf("the copy still has its PreviewImage: exiftool kept it, so this no longer tests the exception")
 	}
 	if fixed := e.datesIn(catalog.FindingFixed); len(fixed) != 1 {
 		t.Errorf("fixed: %+v", fixed)

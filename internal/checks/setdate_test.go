@@ -393,6 +393,12 @@ func TestSetDateWriteDiffs(t *testing.T) {
 			t.Errorf("%s: %q; want %q", name, got, c.says)
 		}
 	}
+	// Only a maker note's: another group's PreviewImage that wasn't a JPEG and is gone is refused.
+	for _, k := range []string{"EXIF:IFD0:PreviewImage", "QuickTime:QuickTime:PreviewImage", "XMP:XMP-xmp:PreviewImage"} {
+		if got := writeDiffs(map[string]any{k: "base64:ICAgICAg"}, dated, want, false); len(got) != 1 || !strings.HasSuffix(got[0], ":PreviewImage is gone") {
+			t.Errorf("%s gone: %v", k, got)
+		}
+	}
 	// Only a PreviewImage: a thumbnail that wasn't a JPEG and is gone is refused.
 	if got := writeDiffs(map[string]any{"EXIF:IFD1:ThumbnailImage": "    "}, dated, want, false); len(got) != 1 || got[0] != "IFD1:ThumbnailImage is gone" {
 		t.Errorf("a thumbnail gone: %v", got)
@@ -638,8 +644,13 @@ func TestSetDateVerifyPreviews(t *testing.T) {
 			oldSHA := e.archive(rel, c.file, 0)
 			abs := filepath.Join(e.photos, rel)
 			before := readTags(t, abs)
-			if _, ok := before["MakerNotes:PreviewIFD:PreviewImage"]; !ok {
+			pv, ok := before["MakerNotes:PreviewIFD:PreviewImage"]
+			if !ok {
 				t.Fatalf("the original has no PreviewImage: %v", before)
+			}
+			// As DSCN1874's: the broken one arrives as base64 (it isn't text), and isn't a JPEG.
+			if v, _ := pv.Value.(string); name == "broken preview" && !strings.HasPrefix(v, "base64:ICAg") || name != "broken preview" && !strings.HasPrefix(v, "base64:/9j/") {
+				t.Fatalf("the original's PreviewImage reads %.40q", v)
 			}
 			args, err := writeArgs(at, before)
 			if err != nil {
