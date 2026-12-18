@@ -273,7 +273,11 @@
         {#each left as l (l.reason)}<p class="muted small">{plural(l.n, 'file is', 'files are')} left alone: {l.reason}</p>{/each}
         <div class="note warn">
           {plan.steps.length === 1 ? 'The file’s contents are' : 'The files’ contents are'} rewritten: every date and time inside {plan.steps.length === 1 ? 'it' : 'them'} moves by {formatShift(amount.seconds)} (GPS times stay: they come from the satellites).
-          The {plan.steps.length === 1 ? 'original' : 'originals'} ({formatBytes(planBytes(plan))}) go to quarantine as a “Set date” batch and wait there until you purge them; until then, Revert on the Fixed tab brings them back.
+          {#if plan.steps.length === 1}
+            The original ({formatBytes(planBytes(plan))}) goes to quarantine as a “Set date” batch and waits there until you purge it; until then, Revert on the Fixed tab brings it back.
+          {:else}
+            The originals ({formatBytes(planBytes(plan))}) go to quarantine as a “Set date” batch and wait there until you purge them; until then, Revert on the Fixed tab brings them back.
+          {/if}
         </div>
         <p class="muted small">If the new dates fall outside {folderName}'s date, Folder/date mismatch lists the folder at its next run.</p>
       {/if}
