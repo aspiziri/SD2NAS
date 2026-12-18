@@ -13,7 +13,7 @@
   import { prune } from '../lib/selection.js';
   import {
     CHECKS, checkTitle, checkState, progressPercent, runProblem, groupByFolder, defaultKeep, removals, removalBytes,
-    removalCount, actionToast, localDay, leadOf, handledCount, changeToast, bare, shownSteps,
+    removalCount, actionToast, localDay, leadOf, handledCount, changeToast, bare, setDatePick, setDateNote, changeFindings, revertSteps,
   } from '../lib/checks.js';
   import SelectionBar from '../components/SelectionBar.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -27,9 +27,11 @@
   import NamesList from '../components/review/NamesList.svelte';
   import RenameFilesDialog from '../components/review/RenameFilesDialog.svelte';
   import ShiftTimesDialog from '../components/review/ShiftTimesDialog.svelte';
+  import SetDateDialog from '../components/review/SetDateDialog.svelte';
 
   // Each action's dialog, by action id: a new action adds its dialog here.
-  const ACTION_DIALOGS = { rename_folder: RenameFolderDialog, rename_files: RenameFilesDialog, rename_files_anyway: RenameFilesDialog, shift_times: ShiftTimesDialog };
+  const ACTION_DIALOGS = { rename_folder: RenameFolderDialog, rename_files: RenameFilesDialog, rename_files_anyway: RenameFilesDialog, shift_times: ShiftTimesDialog,
+    set_date: SetDateDialog };
 
   let { id } = $props();
   const meta = $derived(CHECKS[id]);
@@ -47,7 +49,7 @@
   let confirm = $state(false); // the quarantine dialog
   let working = $state(false);
   let dialogError = $state('');
-  let action = $state(null); // { id, finding }: the open action dialog
+  let action = $state(null); // { id, finding, findings? }: the open action dialog (findings: Set date's selection)
   let reverting = $state(null); // the fixed finding whose Revert is being confirmed
   let report = $state(''); // Old file names: the dry-run report, once opened
   let reportError = $state('');
@@ -111,6 +113,9 @@
   const showFixed = $derived((sum?.fixed ?? 0) > 0 || checkActions.length > 0 || chip === 'fixed');
   const ActionDialog = $derived(action ? ACTION_DIALOGS[action.id] : null);
   const problem = $derived(sum ? runProblem(sum) : '');
+  // Set date (MYPR-608): on the Open tab while changes are on, one photo's row or one folder's selection.
+  const setDate = $derived(id === 'bad_dates' && shownChip === 'open' ? (checkActions.find((a) => a.id === 'set_date') ?? null) : null);
+  const datePick = $derived(setDate ? setDatePick(shown, selected) : null);
 
   function toggle(fid) {
     const s = new Set(selected);
@@ -187,6 +192,7 @@
   function openAction(actionId, finding) {
     if (ACTION_DIALOGS[actionId]) action = { id: actionId, finding };
   }
+  const openSetDate = (findings) => (action = { id: 'set_date', finding: findings[0], findings });
 
   // setNever records (or forgets) "never rename files in this folder" for an Old file names finding.
   async function setNever(f, never) {
@@ -310,11 +316,14 @@
     </div>
   {:else}
     {#if count > 0}
-      <SelectionBar {count} total={order.length} note={canQuarantine && bytes ? formatBytes(bytes) : ''}
+      <SelectionBar {count} total={order.length} note={canQuarantine && bytes ? formatBytes(bytes) : datePick ? setDateNote(datePick) : ''}
         onclear={() => (selected = new Set())} onall={() => (selected = new Set(order))}>
         {#if shownChip === 'dismissed'}
           <button class="btn" disabled={working} onclick={() => setState('undismiss', 'Opened again')}>Open again</button>
         {:else}
+          {#if setDate}
+            <button class="btn" disabled={working || !datePick.ok} onclick={() => openSetDate(datePick.picked)}>{setDate.title}…</button>
+          {/if}
           <button class="btn" disabled={working} onclick={() => setState('dismiss', 'Dismissed')}>Dismiss</button>
           {#if canQuarantine}
             <button class="btn primary" disabled={working || moving === 0} onclick={() => { dialogError = ''; confirm = true; }}>Quarantine {nounN(moving)}</button>
@@ -338,7 +347,7 @@
         <BrokenList findings={shown} {selected} ontoggle={toggle} />
       {:else if id === 'bad_dates'}
         <DatesList {groups} {selected} ontoggle={toggle} onselect={setSelected} ondismiss={shownChip === 'dismissed' ? null : dismissIds}
-          onopen={shownChip === 'dismissed' ? openIds : null} />
+          onopen={shownChip === 'dismissed' ? openIds : null} onsetdate={setDate ? openSetDate : null} />
       {:else if id === 'folder_dates'}
         <MismatchList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' || shownChip === 'possible' ? openAction : null}
           onopen={shownChip === 'dismissed' ? openIds : null} />
@@ -350,13 +359,13 @@
   {/if}
 
   {#if ActionDialog}
-    <ActionDialog finding={action.finding} action={action.id} onclose={() => (action = null)} ondone={() => load(shownChip)} />
+    <ActionDialog finding={action.finding} findings={action.findings} action={action.id} onclose={() => (action = null)} ondone={() => load(shownChip)} />
   {/if}
 
   <Dialog open={!!reverting} title="Revert this change?" onclose={() => !working && (reverting = null)} busy={working}>
     {#if reverting?.change}
       <p class="muted">{reverting.change.title}.</p>
-      {@const done = shownSteps(reverting.change.steps.filter((s) => s.state === 'done'), 8)}
+      {@const done = revertSteps(reverting.change, 8)}
       {#each done.shown as s (s.seq)}
         {#if s.op === 'rewrite' && s.to === s.from}
           <p class="mono small revert-step">{bare(s.from)} <span class="muted">(the original comes back)</span></p>
@@ -365,10 +374,11 @@
         {/if}
       {/each}
       {#if done.more}<p class="muted small">and {plural(done.more, 'more', 'more')}.</p>{/if}
+      {@const opens = changeFindings(reverting.change) > 1 ? `Its ${changeFindings(reverting.change)} findings open again.` : 'The finding opens again.'}
       {#if reverting.change.steps.some((s) => s.op === 'rewrite')}
-        <div class="note">Each file's original comes back from quarantine and the shifted file goes to quarantine in its place, only if it is still as the change left it and its original wasn't purged; anything else stays as it is, and you can try again later. The finding opens again.</div>
+        <div class="note">Each file's original comes back from quarantine and the shifted file goes to quarantine in its place, only if it is still as the change left it and its original wasn't purged; anything else stays as it is, and you can try again later. {opens}</div>
       {:else}
-        <div class="note">Each part goes back only if it is still as the change left it; anything that changed since stays as it is, and you can try again later. The finding opens again.</div>
+        <div class="note">Each part goes back only if it is still as the change left it; anything that changed since stays as it is, and you can try again later. {opens}</div>
       {/if}
     {/if}
     {#if dialogError}<div class="note bad" role="alert">{dialogError}</div>{/if}

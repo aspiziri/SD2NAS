@@ -19,7 +19,8 @@ const ActionRenameFolder = "rename_folder"
 
 // Actions returns every check's actions, for the changeset engine. Those
 // that plan from the files read the catalog db and the photos root; Shift
-// times compares photos' pictures through thumbs (nil: it refuses photos).
+// times and Set date compare photos' pictures through thumbs (nil: they
+// refuse photos).
 func Actions(db *catalog.DB, photosRoot string, thumbs Thumbnailer) []archiveops.Action {
 	names := planDeps{db: db, photos: photosRoot, now: time.Now}
 	return []archiveops.Action{
@@ -29,6 +30,7 @@ func Actions(db *catalog.DB, photosRoot string, thumbs Thumbnailer) []archiveops
 		{ID: ActionRenameAnyway, CheckID: CheckOldNames, Title: "Rename anyway", Plan: names.plan(true),
 			Enabled: names.enabled, Recheck: names.recheck(true)},
 		shiftAction(db, photosRoot, thumbs),
+		setDateAction(db, photosRoot, thumbs),
 	}
 }
 

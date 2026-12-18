@@ -259,3 +259,50 @@ test('a change that left many files as they were is summarised, with one example
   assert.equal(skippedLine(skipped.slice(0, 2)), 'The shifted copy was not used: Casio:PreviewImageStart changed from 2286 to 11000. The shifted copy was not used: Casio:PreviewImageStart changed from 2286 to 11001.');
   assert.equal(skippedLine([]), '');
 });
+
+test('Set date: eligible photos, the selection, the prefill, cameras, a change of several findings', async () => {
+  const { setDateEligible, setDatePick, setDateNote, setDatePrefill, setDateCameras, stepsOf, changeFindings, batchTitle, leadOf: lead } = await import('./checks.js');
+  const photo = (id, folder, rel, reason = 'reset', kind = 'image') => ({ id, folder, reason, members: [{ rel_path: `${folder}/${rel}`, kind }] });
+  const bbq = 'Archive/2014-07-04 - BBQ';
+  const a = photo(1, bbq, '2000-01-01 00.03.12.jpg');
+  const raw = photo(2, bbq, 'DSC0001.ARW', 'reset', 'raw');
+  const none = photo(3, bbq, 'IMG_1.jpg', 'none');
+  const heic = photo(4, bbq, 'IMG_2.HEIC', 'future');
+  const tif = photo(5, bbq, 'scan.tif');
+  const other = photo(6, 'Archive/2013-05-01 - Other', '2000-01-01 00.09.00.jpg');
+  assert.deepEqual([a, raw, none, heic, tif, other].map(setDateEligible), [true, false, false, true, false, true]);
+
+  const all = [a, raw, none, heic, tif, other];
+  let pick = setDatePick(all, new Set([1, 2]));
+  assert.deepEqual([pick.folders, pick.eligible, pick.ok, pick.picked.map((f) => f.id)], [1, 1, true, [1, 2]]);
+  assert.equal(setDateNote(pick), '');
+  pick = setDatePick(all, new Set([1, 6, 4]));
+  assert.deepEqual([pick.folders, pick.ok], [2, false]);
+  assert.equal(setDateNote(pick), '2 folders · set dates one folder at a time');
+  assert.equal(setDatePick(all, new Set([2, 3])).ok, false); // nothing in it can be set
+
+  assert.equal(setDatePrefill('2014-07-04', '2000-01-01T00:03:12'), '2014-07-04T00:03:12');
+  assert.equal(setDatePrefill('', '2000-01-01T00:03:12'), '2000-01-01T00:03:12');
+  assert.equal(setDatePrefill(undefined, '2031-02-03T04:05:06+01:00'), '2031-02-03T04:05:06');
+
+  assert.deepEqual(setDateCameras([{ camera: 'Canon EOS 80D' }, { camera: 'iPhone 12' }, { camera: 'Canon EOS 80D' }, { camera: 'X', left: 'RAW' }, { camera: '' }]),
+    ['Canon EOS 80D', 'iPhone 12', 'Unknown camera']);
+
+  const several = { steps: [{ seq: 1, finding_id: 1, state: 'done' }, { seq: 2, finding_id: 4, state: 'done' }, { seq: 3, finding_id: 5, state: 'skipped' }] };
+  assert.deepEqual(stepsOf(several, 4).map((s) => s.seq), [2]);
+  assert.equal(stepsOf({ steps: [{ seq: 1 }, { seq: 2 }] }, 9).length, 2); // a change of one finding: every step
+  assert.equal(changeFindings(several), 2); // the skipped step's finding stayed open
+  assert.equal(changeFindings({ steps: [{ seq: 1 }] }), 1);
+  // As the Fixed tab lists a change of several: one finding's own step, and the count.
+  const listed = { findings: 12, steps: [{ seq: 3, finding_id: 4, state: 'done' }] };
+  assert.equal(changeFindings(listed), 12);
+  assert.deepEqual(stepsOf(listed, 4).map((s) => s.seq), [3]);
+  const { revertSteps } = await import('./checks.js');
+  assert.deepEqual([revertSteps(listed).shown.length, revertSteps(listed).more], [1, 11]);
+  const shift = { steps: Array.from({ length: 10 }, (_, i) => ({ seq: i + 1, state: 'done' })) };
+  assert.deepEqual([revertSteps(shift).shown.length, revertSteps(shift).more], [8, 2]);
+
+  assert.equal(batchTitle({ check_id: 'set_date', files: [{ rel_path: `${bbq}/a.jpg` }] }), 'Set date · 2014-07-04 - BBQ');
+  assert.match(lead(CHECKS.bad_dates, true), /^Set date… corrects/);
+  assert.match(lead(CHECKS.bad_dates, false), /^Setting dates from here is off/);
+});

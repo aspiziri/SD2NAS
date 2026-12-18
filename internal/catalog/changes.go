@@ -51,6 +51,9 @@ const (
 // quarantine (QPath), the content that replaced it (NewSHA256, NewSize:
 // once done, what the catalog lists at To), and on revert where the
 // edited copy went (BackQPath). To may equal From.
+//
+// FindingID is the finding the step fixes when a change fixes several
+// (MYPR-608: Set date, one photo's finding a step); 0 is the changeset's.
 type ChangeStep struct {
 	Seq    int    `json:"seq"`
 	Op     string `json:"op"`
@@ -64,6 +67,8 @@ type ChangeStep struct {
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`
 	Note   string `json:"note,omitempty"` // the planner's line for the preview
+
+	FindingID int64 `json:"finding_id,omitempty"` // the finding it fixes; 0: the changeset's
 
 	QPath         string `json:"qpath,omitempty"`
 	NewSHA256     string `json:"new_sha256,omitempty"`
@@ -94,6 +99,11 @@ type Changeset struct {
 	Log        string       `json:"log,omitempty"` // the undo log, below the photos root
 	Steps      []ChangeStep `json:"steps"`
 	Left       []LeftOut    `json:"left,omitempty"` // files the plan leaves alone
+
+	// Findings is set where a change that fixed several findings (its steps
+	// name them, MYPR-608) is listed with one of them: how many its done
+	// steps fixed. Steps are then that finding's own, never stored.
+	Findings int `json:"findings,omitempty"`
 }
 
 // ArchivePath is one path the catalog lists under an archive folder: an
@@ -141,8 +151,8 @@ func (d *DB) AddChangeset(ctx context.Context, c Changeset) (int64, error) {
 			return err
 		}
 		for i, s := range c.Steps {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO changeset_steps (changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, grp, state, note)
-				VALUES (?,?,?,?,?,?,?,?,?,?,'planned',?)`, id, i+1, s.Op, s.Dir, s.From, s.To, s.SHA256, s.Size, s.Files, s.Group, s.Note); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO changeset_steps (changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, grp, state, note, finding_id)
+				VALUES (?,?,?,?,?,?,?,?,?,?,'planned',?,?)`, id, i+1, s.Op, s.Dir, s.From, s.To, s.SHA256, s.Size, s.Files, s.Group, s.Note, nullID(s.FindingID)); err != nil {
 				return err
 			}
 		}
@@ -224,19 +234,21 @@ func (d *DB) changesets(ctx context.Context, q string, args ...any) ([]Changeset
 			args[i] = c.ID
 		}
 		srows, err := d.db.QueryContext(ctx, `SELECT changeset_id, seq, op, dir, from_path, to_path, sha256, size, files, grp, state, reason,
-			note, qpath, new_sha256, new_size, back_qpath, capture_before FROM changeset_steps WHERE changeset_id IN (?`+strings.Repeat(",?", len(chunk)-1)+") ORDER BY changeset_id, seq", args...)
+			note, qpath, new_sha256, new_size, back_qpath, capture_before, finding_id FROM changeset_steps WHERE changeset_id IN (?`+strings.Repeat(",?", len(chunk)-1)+") ORDER BY changeset_id, seq", args...)
 		if err != nil {
 			return nil, fmt.Errorf("changeset steps: %w", err)
 		}
 		for srows.Next() {
 			var (
-				id int64
-				s  ChangeStep
+				id      int64
+				s       ChangeStep
+				finding sql.NullInt64
 			)
 			if err := srows.Scan(&id, &s.Seq, &s.Op, &s.Dir, &s.From, &s.To, &s.SHA256, &s.Size, &s.Files, &s.Group, &s.State, &s.Reason,
-				&s.Note, &s.QPath, &s.NewSHA256, &s.NewSize, &s.BackQPath, &s.CaptureBefore); err != nil {
+				&s.Note, &s.QPath, &s.NewSHA256, &s.NewSize, &s.BackQPath, &s.CaptureBefore, &finding); err != nil {
 				return nil, errors.Join(fmt.Errorf("changeset steps: %w", err), srows.Close())
 			}
+			s.FindingID = finding.Int64
 			c := &out[at[id]]
 			c.Steps = append(c.Steps, s)
 		}
@@ -282,22 +294,62 @@ func (d *DB) AppliedWithoutLog(ctx context.Context) ([]Changeset, error) {
 
 // ChangesetsOfFindings returns, for each of the finding ids that has one,
 // the newest changeset that left its planned state (the one the Fixed tab
-// shows).
+// shows): its own finding, or one a step of it fixes (MYPR-608).
 func (d *DB) ChangesetsOfFindings(ctx context.Context, ids []int64) (map[int64]Changeset, error) {
 	out := map[int64]Changeset{}
 	for start := 0; start < len(ids); start += hashChunk {
 		chunk := ids[start:min(start+hashChunk, len(ids))]
-		args := make([]any, len(chunk))
-		for i, id := range chunk {
-			args[i] = id
+		args := make([]any, 0, 2*len(chunk))
+		for _, id := range chunk {
+			args = append(args, id)
 		}
-		cs, err := d.changesets(ctx, `WHERE id IN (SELECT MAX(id) FROM changesets WHERE state != 'planned' AND finding_id IN (?`+
-			strings.Repeat(",?", len(chunk)-1)+") GROUP BY finding_id)", args...)
+		args = append(args, args...)
+		in := "(?" + strings.Repeat(",?", len(chunk)-1) + ")"
+		rows, err := d.db.QueryContext(ctx, `SELECT f, MAX(c) FROM (
+			SELECT finding_id AS f, id AS c FROM changesets WHERE state != 'planned' AND finding_id IN `+in+`
+			UNION ALL
+			SELECT s.finding_id, s.changeset_id FROM changeset_steps s JOIN changesets cs ON cs.id = s.changeset_id
+				WHERE cs.state != 'planned' AND s.finding_id IN `+in+`) GROUP BY f`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("changesets of findings: %w", err)
+		}
+		newest := map[int64]int64{} // finding -> changeset
+		for rows.Next() {
+			var f, c int64
+			if err := rows.Scan(&f, &c); err != nil {
+				return nil, errors.Join(fmt.Errorf("changesets of findings: %w", err), rows.Close())
+			}
+			newest[f] = c
+		}
+		if err := rows.Err(); err != nil {
+			return nil, errors.Join(fmt.Errorf("changesets of findings: %w", err), rows.Close())
+		}
+		if err := rows.Close(); err != nil {
+			return nil, fmt.Errorf("changesets of findings: %w", err)
+		}
+		if len(newest) == 0 {
+			continue
+		}
+		var cids []any
+		seen := map[int64]bool{}
+		for _, c := range newest {
+			if !seen[c] {
+				seen[c] = true
+				cids = append(cids, c)
+			}
+		}
+		cs, err := d.changesets(ctx, "WHERE id IN (?"+strings.Repeat(",?", len(cids)-1)+")", cids...)
 		if err != nil {
 			return nil, err
 		}
+		byID := map[int64]Changeset{}
 		for _, c := range cs {
-			out[c.FindingID] = c
+			byID[c.ID] = c
+		}
+		for f, c := range newest {
+			if cs, ok := byID[c]; ok {
+				out[f] = cs
+			}
 		}
 	}
 	return out, nil
@@ -359,6 +411,16 @@ func FixedKey(key string, changeset int64) string {
 	return fmt.Sprintf("%s\x00fixed:%d", key, changeset)
 }
 
+// LiveKey is the live key a finding fixed by changeset is kept under
+// FixedKey from ("" when key isn't that changeset's FixedKey).
+func LiveKey(key string, changeset int64) string {
+	live, ok := strings.CutSuffix(key, fmt.Sprintf("\x00fixed:%d", changeset))
+	if !ok {
+		return ""
+	}
+	return live
+}
+
 // FinishChangeset moves changeset id from state from to state to at at,
 // in one transaction with its finding: applied marks the finding fixed
 // (from open) and moves it to FixedKey; reverted opens it again (from
@@ -377,6 +439,10 @@ func FixedKey(key string, changeset int64) string {
 //     dismissal). It stays, with its id and state, and takes the reverted
 //     finding's data, which describes the files the revert put back; the
 //     reverted finding goes.
+//
+// A change that fixes several findings (its steps name them, MYPR-608)
+// does this for each: applied fixes every finding whose step is done
+// (the rest stay open), reverted opens again every one it fixed.
 //
 // The next run settles the data either way. applied sets applied_at,
 // reverted reverted_at. A finding that is gone, or in another state, is
@@ -406,56 +472,149 @@ func (d *DB) FinishChangeset(ctx context.Context, id int64, from, to string, at 
 		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 			return err
 		}
+		if to != ChangeApplied && to != ChangeReverted {
+			return nil
+		}
+		var perStep int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM changeset_steps WHERE changeset_id = ? AND finding_id IS NOT NULL", id).
+			Scan(&perStep); err != nil {
+			return err
+		}
+		if perStep > 0 {
+			return finishStepFindings(ctx, tx, id, check, to, now)
+		}
 		if !finding.Valid {
 			return nil
 		}
-		switch to {
-		case ChangeApplied:
+		if to == ChangeApplied {
 			_, err = tx.ExecContext(ctx, "UPDATE check_findings SET state = 'fixed', key = ?, updated_at = ? WHERE id = ? AND check_id = ? AND state = 'open'",
 				FixedKey(key, id), now, finding.Int64, check)
 			return err
-		case ChangeReverted:
-			var fixed int
-			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM check_findings WHERE id = ? AND check_id = ? AND state = 'fixed'",
-				finding.Int64, check).Scan(&fixed); err != nil || fixed == 0 {
-				return err // gone, or not fixed: left alone
-			}
-			var dirs int
-			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM changeset_steps WHERE changeset_id = ? AND dir != 0", id).Scan(&dirs); err != nil {
-				return err
-			}
-			if dirs == 0 {
-				var newer int64
-				err := tx.QueryRowContext(ctx, "SELECT id FROM check_findings WHERE check_id = ? AND key = ? AND id != ?",
-					check, key, finding.Int64).Scan(&newer)
-				switch {
-				case errors.Is(err, sql.ErrNoRows): // nobody holds the key: the reverted finding opens again, below
-				case err != nil:
-					return err
-				default:
-					if _, err := tx.ExecContext(ctx, `UPDATE check_findings SET (possible, folder, data) =
-						(SELECT possible, folder, data FROM check_findings WHERE id = ?), updated_at = ? WHERE id = ?`,
-						finding.Int64, now, newer); err != nil {
-						return err
-					}
-					_, err = tx.ExecContext(ctx, "DELETE FROM check_findings WHERE id = ?", finding.Int64)
-					return err
-				}
-			}
-			if _, err := tx.ExecContext(ctx, "DELETE FROM check_findings WHERE check_id = ? AND key = ? AND id != ?",
-				check, key, finding.Int64); err != nil {
-				return err
-			}
-			_, err = tx.ExecContext(ctx, "UPDATE check_findings SET state = 'open', key = ?, updated_at = ? WHERE id = ? AND check_id = ? AND state = 'fixed'",
-				key, now, finding.Int64, check)
-			return err
 		}
-		return nil
+		return reopenFinding(ctx, tx, id, finding.Int64, check, key, now)
 	})
 	if err != nil {
 		return fmt.Errorf("finish changeset %d as %s: %w", id, to, err)
 	}
 	return nil
+}
+
+// RevertedPart moves changeset id from reverting back to applied (a revert
+// that left some steps done), in one transaction with its findings: each
+// finding a step of it fixed (MYPR-608) whose step is undone opens again,
+// since its file is back; the rest stay fixed until Revert brings theirs
+// back too. A change whose finding is its own keeps it fixed: that finding
+// stands for the whole change.
+func (d *DB) RevertedPart(ctx context.Context, id int64, at time.Time) error {
+	now := formatTime(at)
+	err := d.tx(ctx, func(tx *sql.Tx) error {
+		var check string
+		err := tx.QueryRowContext(ctx, "SELECT check_id FROM changesets WHERE id = ? AND state = ?", id, ChangeReverting).Scan(&check)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("changeset %d is not %s: %w", id, ChangeReverting, ErrWrongState)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE changesets SET state = ? WHERE id = ?", ChangeApplied, id); err != nil {
+			return err
+		}
+		return reopenStepFindings(ctx, tx, id, check, now, true)
+	})
+	if err != nil {
+		return fmt.Errorf("finish changeset %d's partial revert: %w", id, err)
+	}
+	return nil
+}
+
+// finishStepFindings is FinishChangeset for a change whose steps name the
+// findings they fix: applied fixes each open one whose step is done, under
+// FixedKey of its own key; reverted opens again each one this change fixed
+// (its key is this change's FixedKey: a finding a later change fixed, its
+// step here skipped, is left alone).
+func finishStepFindings(ctx context.Context, tx *sql.Tx, id int64, check, to, now string) error {
+	if to == ChangeApplied {
+		_, err := tx.ExecContext(ctx, `UPDATE check_findings SET state = 'fixed', key = key || ?, updated_at = ?
+			WHERE check_id = ? AND state = 'open' AND id IN (SELECT finding_id FROM changeset_steps WHERE changeset_id = ? AND state = 'done')`,
+			FixedKey("", id), now, check, id)
+		return err
+	}
+	return reopenStepFindings(ctx, tx, id, check, now, false)
+}
+
+// reopenStepFindings opens again each finding a step of changeset id fixed
+// (its key is this change's FixedKey): of every step, or with undone only
+// of the steps a revert moved back.
+func reopenStepFindings(ctx context.Context, tx *sql.Tx, id int64, check, now string, undone bool) error {
+	rows, err := tx.QueryContext(ctx, `SELECT f.id, f.key FROM check_findings f
+		WHERE f.check_id = ? AND f.state = 'fixed' AND f.id IN
+			(SELECT finding_id FROM changeset_steps WHERE changeset_id = ? AND (? = 0 OR state = ?)) ORDER BY f.id`, check, id, undone, StepUndone)
+	if err != nil {
+		return err
+	}
+	type fixed struct {
+		id  int64
+		key string
+	}
+	var ff []fixed
+	for rows.Next() {
+		var f fixed
+		if err := rows.Scan(&f.id, &f.key); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		if live := LiveKey(f.key, id); live != "" {
+			ff = append(ff, fixed{f.id, live})
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, f := range ff {
+		if err := reopenFinding(ctx, tx, id, f.id, check, f.key, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reopenFinding opens fixed finding finding of check again under its live
+// key, as FinishChangeset's revert says: another finding holding the key
+// keeps it, or is dropped, by whether changeset id moved a folder.
+func reopenFinding(ctx context.Context, tx *sql.Tx, id, finding int64, check, key, now string) error {
+	var fixed int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM check_findings WHERE id = ? AND check_id = ? AND state = 'fixed'",
+		finding, check).Scan(&fixed); err != nil || fixed == 0 {
+		return err // gone, or not fixed: left alone
+	}
+	var dirs int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM changeset_steps WHERE changeset_id = ? AND dir != 0", id).Scan(&dirs); err != nil {
+		return err
+	}
+	if dirs == 0 {
+		var newer int64
+		err := tx.QueryRowContext(ctx, "SELECT id FROM check_findings WHERE check_id = ? AND key = ? AND id != ?",
+			check, key, finding).Scan(&newer)
+		switch {
+		case errors.Is(err, sql.ErrNoRows): // nobody holds the key: the reverted finding opens again, below
+		case err != nil:
+			return err
+		default:
+			if _, err := tx.ExecContext(ctx, `UPDATE check_findings SET (possible, folder, data) =
+				(SELECT possible, folder, data FROM check_findings WHERE id = ?), updated_at = ? WHERE id = ?`,
+				finding, now, newer); err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, "DELETE FROM check_findings WHERE id = ?", finding)
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM check_findings WHERE check_id = ? AND key = ? AND id != ?",
+		check, key, finding); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE check_findings SET state = 'open', key = ?, updated_at = ? WHERE id = ? AND check_id = ? AND state = 'fixed'",
+		key, now, finding, check)
+	return err
 }
 
 // SetChangesetLog records where changeset id's undo log was written.

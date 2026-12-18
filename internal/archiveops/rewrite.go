@@ -861,5 +861,5 @@ func (e *Engine) settleRewriteRevert(ctx context.Context, cs catalog.Changeset, 
 	if label == "" {
 		return fmt.Errorf("action %q no longer rewrites", cs.Action)
 	}
-	return e.recordUnrewrite(ctx, cs.ID, cs.FindingID, label, st, bi.ModTime().UnixNano())
+	return e.recordUnrewrite(ctx, cs.ID, fixesOf(cs.FindingID, st), label, st, bi.ModTime().UnixNano())
 }

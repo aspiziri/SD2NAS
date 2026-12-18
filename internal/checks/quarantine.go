@@ -591,8 +591,11 @@ func (s *Service) restoreFile(ctx context.Context, f catalog.QuarantineFile) (st
 
 // changeName words the archive change a quarantined file belongs to.
 func changeName(f catalog.QuarantineFile) string {
-	if f.CheckID == ShiftTimesLabel {
+	switch f.CheckID {
+	case ShiftTimesLabel:
 		return "Shift times"
+	case SetDateLabel:
+		return "Set date"
 	}
 	return "change " + strconv.FormatInt(f.ChangesetID, 10)
 }
