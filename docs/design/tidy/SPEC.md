@@ -275,7 +275,11 @@ Read each section alongside its mockup image of the same name. Text and conditio
   - **Footer:** "Suggested name" + mono suggestion + Rename folder… (accent border), or **Copy** when changes are off; then a spacer and "One camera's clock wrong?" + Shift times….
   - On the Dismissed tab, "Open again" goes on the right of the footer.
 - **Camera Status column** ("● Matches folder" in `--ok`, "● Off" in `--warn`): this is display-only and derived from data the finding already has (`f.cameras[].from/to`, `f.folder_date`).
-  - Add a pure helper in `lib/checks.js`, e.g. `cameraMatches(f, c, days)`. It is true when the camera's range overlaps the folder's window: a day folder covers `folder_date` plus the check's "covers N days" option; a month folder covers its month. Add unit tests.
+  - Add a pure helper in `lib/checks.js`, e.g. `cameraMatches(f, c, days)`. It is true when the camera's range overlaps the folder's window, which is the window the check itself uses (`covers()` in `internal/checks/dates.go`), one day on each side:
+    - a day folder covers the day before `folder_date` through `folder_date` plus the check's "covers N days" option;
+    - a month folder covers its month plus a day either side (the last day of the month before to the first day of the month after).
+  - The exception is an Off by one day (UTC) finding: its day-early files are the finding, so its window has no grace day (a day folder from `folder_date` to N days after, a month folder its month only).
+  - Add unit tests for the day-folder and month-folder edges of both.
   - If that option value isn't available on the review page, **drop the column** rather than adding an API.
 - **Phone:**
   - The two body columns stack.

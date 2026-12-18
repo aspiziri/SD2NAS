@@ -427,26 +427,33 @@ export function mismatchOff(f) {
 }
 
 // folderWindow is the span of dates (YYYY-MM-DD, inclusive) a folder's name
-// covers for the camera Status column: a day folder from its date to `days`
-// days after it (the check's "A dated folder covers" option), a month folder
-// (YYYY-MM or YYYY-MM-00) its month. Null for a date it can't read.
-export function folderWindow(folderDate, days) {
+// covers for the camera Status column. By default it is the check's own
+// window (checks.datedFolder.covers): a day folder from the day before its
+// date to `days` days after it (the check's "A dated folder covers" option),
+// a month folder (YYYY-MM or YYYY-MM-00) its month and a day either side.
+// exact drops the grace day(s): a day folder from its date, a month folder
+// its month only, for an Off by one day (UTC) finding, whose day-early files
+// are the finding itself. Null for a date it can't read.
+export function folderWindow(folderDate, days, exact = false) {
   const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(folderDate ?? '');
   if (!m) return null;
   const y = Number(m[1]);
   const mo = Number(m[2]) - 1;
+  const grace = exact ? 0 : 1;
   const iso = (t) => new Date(t).toISOString().slice(0, 10);
-  if (m[3] === undefined || m[3] === '00') return { from: iso(Date.UTC(y, mo, 1)), to: iso(Date.UTC(y, mo + 1, 0)) };
+  if (m[3] === undefined || m[3] === '00') return { from: iso(Date.UTC(y, mo, 1 - grace)), to: iso(Date.UTC(y, mo + 1, 0 + grace)) };
   if (!Number.isInteger(days) || days < 0) return null;
   const start = Date.UTC(y, mo, Number(m[3])); // 2007-09-31 reads as 2007-10-01, as the check does
-  return { from: iso(start), to: iso(start + days * 86_400_000) };
+  return { from: iso(start - grace * 86_400_000), to: iso(start + days * 86_400_000) };
 }
 
 // cameraMatches says whether camera c of mismatch finding f (its files' date
 // range, c.from–c.to) overlaps the dates the folder's name covers: display
-// only, for the "Matches folder / Off" column. Null when it can't tell.
+// only, for the "Matches folder / Off" column. It uses the check's window,
+// except for an Off by one day (UTC) finding (see folderWindow). Null when
+// it can't tell.
 export function cameraMatches(f, c, days) {
-  const w = folderWindow(f?.folder_date, days);
+  const w = folderWindow(f?.folder_date, days, f?.reason === 'utc');
   if (!w || !c?.from || !c?.to) return null;
   return c.from <= w.to && c.to >= w.from;
 }
