@@ -914,11 +914,11 @@ func TestCompareLayouts(t *testing.T) {
 			mediaLayout{mdats: []payload{{start: 40, size: 500}, {start: 548, size: 500}}, tracks: [][]uint64{{40, 548}, {300, 900}}},
 			mediaLayout{mdats: []payload{{start: 2510, size: 500}, {start: 3030, size: 500}}, tracks: [][]uint64{{2510, 3030}, {2770, 3382}}}, ""},
 		"a track fewer": {orig(), moved(func(l *mediaLayout) { l.tracks = l.tracks[:1] }),
-			"its video data moved, and it now has 1 tracks, not 2"},
+			"its video data moved, and it now has 1 track, not 2"},
 		"a track more": {orig(), moved(func(l *mediaLayout) { l.tracks = append(l.tracks, []uint64{2600}) }),
 			"its video data moved, and it now has 3 tracks, not 2"},
 		"fewer chunks": {orig(), moved(func(l *mediaLayout) { l.tracks[1] = l.tracks[1][:1] }),
-			"its video data moved, and track 2 now has 1 chunks, not 2"},
+			"its video data moved, and track 2 now has 1 chunk, not 2"},
 		"more chunks": {orig(), moved(func(l *mediaLayout) { l.tracks[1] = append(l.tracks[1], 3400) }),
 			"its video data moved, and track 2 now has 3 chunks, not 2"},
 		// Counted before any chunk is compared: track 1's stale offsets

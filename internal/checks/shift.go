@@ -839,20 +839,20 @@ func compareLayouts(lo, lc mediaLayout) string {
 		return fmt.Sprintf("its video data moved, and SD2NAS can't check the offsets of its %s box", o)
 	}
 	if len(lc.mdats) != len(lo.mdats) {
-		return fmt.Sprintf("its video data moved, and is now in %d mdat boxes, not %d", len(lc.mdats), len(lo.mdats))
+		return fmt.Sprintf("its video data moved, and is now in %d mdat %s, not %d", len(lc.mdats), plural(len(lc.mdats), "box", "boxes"), len(lo.mdats))
 	}
 	for i := range lo.mdats {
 		if lc.mdats[i].size != lo.mdats[i].size {
-			return fmt.Sprintf("its video data moved, and mdat box %d is now %d bytes, not %d", i+1, lc.mdats[i].size, lo.mdats[i].size)
+			return fmt.Sprintf("its video data moved, and mdat box %d is now %d %s, not %d", i+1, lc.mdats[i].size, plural(int(lc.mdats[i].size), "byte", "bytes"), lo.mdats[i].size)
 		}
 	}
 	if len(lc.tracks) != len(lo.tracks) {
-		return fmt.Sprintf("its video data moved, and it now has %d tracks, not %d", len(lc.tracks), len(lo.tracks))
+		return fmt.Sprintf("its video data moved, and it now has %d %s, not %d", len(lc.tracks), plural(len(lc.tracks), "track", "tracks"), len(lo.tracks))
 	}
 	n := 0
 	for t := range lo.tracks {
 		if len(lc.tracks[t]) != len(lo.tracks[t]) {
-			return fmt.Sprintf("its video data moved, and track %d now has %d chunks, not %d", t+1, len(lc.tracks[t]), len(lo.tracks[t]))
+			return fmt.Sprintf("its video data moved, and track %d now has %d %s, not %d", t+1, len(lc.tracks[t]), plural(len(lc.tracks[t]), "chunk", "chunks"), len(lo.tracks[t]))
 		}
 		n += len(lo.tracks[t])
 	}
