@@ -397,3 +397,45 @@ func TestSetDateKeepsADateItCantRead(t *testing.T) {
 		t.Errorf("fixed: %+v; want the placeholder's alone", fixed)
 	}
 }
+
+// A Nikon photo with no date whose maker note "preview" is XMP padding (as
+// Windows Photo Viewer leaves a rotated Coolpix photo, MYPR-611) gets its
+// date: exiftool drops that preview, and the copy is used all the same.
+// Revert brings the original's bytes back.
+func TestSetDateWritesPastABrokenPreview(t *testing.T) {
+	e := newShiftEnv(t)
+	ctx := t.Context()
+	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "setdate", "brokenpreview.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := "Archive/2004-05-15 - Nikon/DSCN1874.JPG"
+	e.put(rel, b)
+	e.index()
+	f, ok := e.badDates(catalog.FindingOpen)["DSCN1874.JPG"]
+	if !ok || f.Reason != "none" {
+		t.Fatalf("finding: %+v", f)
+	}
+	input, _ := json.Marshal(checks.SetDateInput{IDs: []int64{f.ID}, Date: "2004-05-15T12:00:00"})
+	cs, err := e.ops.Preview(ctx, checks.ActionSetDate, f.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.ops.Apply(ctx, cs.ID)
+	if err != nil || res.Done != 1 || len(res.Skipped) != 0 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	tt := tags(t, e.abs(rel))
+	if tt["ExifIFD:DateTimeOriginal"] != "2004:05:15 12:00:00" {
+		t.Errorf("DateTimeOriginal is %v", tt["ExifIFD:DateTimeOriginal"])
+	}
+	if fixed := e.datesIn(catalog.FindingFixed); len(fixed) != 1 {
+		t.Errorf("fixed: %+v", fixed)
+	}
+	if rres, err := e.ops.Revert(ctx, cs.ID); err != nil || rres.Done != 1 {
+		t.Fatalf("revert: %+v, %v", rres, err)
+	}
+	if got, err := os.ReadFile(e.abs(rel)); err != nil || shaOf(got) != shaOf(b) {
+		t.Errorf("the original bytes aren't back: %v", err)
+	}
+}
