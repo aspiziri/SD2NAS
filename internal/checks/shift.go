@@ -255,13 +255,8 @@ func cameraName(c string) string {
 }
 
 // plan shifts the chosen camera's files of the finding's folder by the
-// shift: each is a rewrite, renamed when its name starts with its old
-// capture stamp (as staging's Shift times does). A new name that is
-// taken, or that another file of the plan takes, gets -1, -2 …. The name
-// is kept, and the step's note says why, where phase 2's renames would
-// not go: a file that shares its name with one the plan doesn't rename to
-// the same new name (a pair or a sidecar), a folder with Capture One
-// traces, or one the owner said never to rename files in.
+// shift (rewriteSteps names each step). Files Shift times never rewrites
+// are left alone, with why.
 func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiveops.Plan, error) {
 	folder := req.Finding.Key
 	ff, err := d.files(ctx, folder)
@@ -272,15 +267,8 @@ func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiv
 	if err != nil {
 		return archiveops.Plan{}, err
 	}
-	shift := time.Duration(secs) * time.Second
-	type planned struct {
-		f          shiftFile
-		newCapture time.Time
-		want       string // the new name before any -1, -2; "" = its name has no stamp to rename
-	}
 	plan := archiveops.Plan{Left: []catalog.LeftOut{}}
-	var ps []*planned
-	var dirs []string
+	var ps []*shiftPlanned
 	for _, f := range ff {
 		if f.meta.Camera != camera {
 			continue
@@ -289,19 +277,63 @@ func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiv
 			plan.Left = append(plan.Left, catalog.LeftOut{Path: f.a.RelPath, Reason: f.left})
 			continue
 		}
-		p := &planned{f: f, newCapture: media.ShiftWall(f.meta.CaptureTime, shift)}
-		if y := p.newCapture.Year(); y < 1970 || y > 2099 {
-			return archiveops.Plan{}, archiveops.BadInput("That shift moves %s to %d; capture times stay between 1970 and 2099.", path.Base(f.a.RelPath), y)
-		}
-		stamp := f.a.CaptureTime // the time import named it by; files the indexer found have none, so their header's
-		if stamp.IsZero() {
-			stamp = f.meta.CaptureTime
-		}
-		if name, ok := media.ShiftedName(path.Base(f.a.RelPath), stamp, media.ShiftWall(stamp, shift)); ok {
-			p.want = name
+		p, err := planShifted(f, 0, secs)
+		if err != nil {
+			return archiveops.Plan{}, err
 		}
 		ps = append(ps, p)
-		dirs = append(dirs, path.Dir(f.a.RelPath))
+	}
+	if plan.Steps, err = d.rewriteSteps(ctx, folder, ps); err != nil {
+		return archiveops.Plan{}, err
+	}
+	if len(plan.Steps) == 0 {
+		return archiveops.Plan{}, archiveops.Refuse("None of %s's files here can be shifted.", cameraName(camera))
+	}
+	plan.Title = fmt.Sprintf("Shifted the times of %d %s from %s by %s", len(plan.Steps), plural(len(plan.Steps), "file", "files"),
+		cameraName(camera), FormatShift(secs))
+	return plan, nil
+}
+
+// shiftPlanned is one file a shift rewrites: its new capture time, the
+// name its stamp asks for, and the finding its step fixes.
+type shiftPlanned struct {
+	f          shiftFile
+	finding    int64 // 0: the changeset's
+	newCapture time.Time
+	want       string // the new name before any -1, -2; "" = its name has no stamp to rename
+}
+
+// planShifted plans file f shifted by secs, its step fixing finding: a
+// new capture time outside 1970–2099 is refused.
+func planShifted(f shiftFile, finding, secs int64) (*shiftPlanned, error) {
+	shift := time.Duration(secs) * time.Second
+	p := &shiftPlanned{f: f, finding: finding, newCapture: media.ShiftWall(f.meta.CaptureTime, shift)}
+	if y := p.newCapture.Year(); y < 1970 || y > 2099 {
+		return nil, archiveops.BadInput("That shift moves %s to %d; capture times stay between 1970 and 2099.", path.Base(f.a.RelPath), y)
+	}
+	stamp := f.a.CaptureTime // the time import named it by; files the indexer found have none, so their header's
+	if stamp.IsZero() {
+		stamp = f.meta.CaptureTime
+	}
+	if name, ok := media.ShiftedName(path.Base(f.a.RelPath), stamp, media.ShiftWall(stamp, shift)); ok {
+		p.want = name
+	}
+	return p, nil
+}
+
+// rewriteSteps is the shift's rewrite step of each planned file below
+// folder, renamed when its name starts with its old capture stamp (as
+// staging's Shift times does). A new name that is taken, or that another
+// file of the plan takes, gets -1, -2 …. The name is kept, and the step's
+// note says why, where phase 2's renames would not go: a file that shares
+// its name with one the plan doesn't rename to the same new name (a pair
+// or a sidecar), a folder with Capture One traces, or one the owner said
+// never to rename files in. Shift times and Set date (MYPR-608) both plan
+// through it, so their steps are the same.
+func (d shiftDeps) rewriteSteps(ctx context.Context, folder string, ps []*shiftPlanned) ([]archiveops.Step, error) {
+	var dirs []string
+	for _, p := range ps {
+		dirs = append(dirs, path.Dir(p.f.a.RelPath))
 	}
 	// The stems in use in each folder, under any extension, on disk (files
 	// the index doesn't list yet included) and in the catalog: a renamed
@@ -309,11 +341,11 @@ func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiv
 	// nothing to do with. Its own stem counts too.
 	entries, err := readEntries(d.photos, dirs)
 	if err != nil {
-		return archiveops.Plan{}, err
+		return nil, err
 	}
 	as, err := d.db.ArchivePathsUnder(ctx, folder)
 	if err != nil {
-		return archiveops.Plan{}, err
+		return nil, err
 	}
 	stems := map[string][]string{} // folder + "/" + lower-cased stem -> the names that use it
 	use := func(dir, name string) {
@@ -330,6 +362,7 @@ func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiv
 	for _, p := range as {
 		use(path.Dir(p.RelPath), path.Base(p.RelPath))
 	}
+	var steps []archiveops.Step
 	keep := map[string]string{} // session folder -> why its names are kept
 	for _, p := range ps {
 		f := p.f
@@ -350,7 +383,7 @@ func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiv
 			}
 			if kept == "" {
 				if kept, err = d.keepNames(ctx, keep, sessionFolder(f.a.RelPath)); err != nil {
-					return archiveops.Plan{}, err
+					return nil, err
 				}
 			}
 		}
@@ -367,14 +400,9 @@ func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiv
 				}
 			}
 		}
-		plan.Steps = append(plan.Steps, archiveops.Step{Op: catalog.OpRewrite, From: f.a.RelPath, To: to, Note: note})
+		steps = append(steps, archiveops.Step{Op: catalog.OpRewrite, From: f.a.RelPath, To: to, Note: note, Finding: p.finding})
 	}
-	if len(plan.Steps) == 0 {
-		return archiveops.Plan{}, archiveops.Refuse("None of %s's files here can be shifted.", cameraName(camera))
-	}
-	plan.Title = fmt.Sprintf("Shifted the times of %d %s from %s by %s", len(plan.Steps), plural(len(plan.Steps), "file", "files"),
-		cameraName(camera), FormatShift(secs))
-	return plan, nil
+	return steps, nil
 }
 
 const noteLayout = "2006-01-02 15:04:05"

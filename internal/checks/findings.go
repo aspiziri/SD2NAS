@@ -126,6 +126,9 @@ func (s *Service) Findings(ctx context.Context, id, state string) ([]Finding, in
 			if c, ok := changes[out[i].ID]; ok {
 				out[i].Change = &c
 				out[i].Key = c.FindingKey // stored under catalog.FixedKey
+				if live := catalog.LiveKey(rows[i].Key, c.ID); live != "" {
+					out[i].Key = live // a change that fixed several findings (MYPR-608): each its own
+				}
 			}
 		}
 	}
