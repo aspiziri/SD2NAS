@@ -262,7 +262,8 @@ test('a change that left many files as they were is summarised, with one example
 });
 
 test('Set date: eligible photos, the selection, the prefill, cameras, a change of several findings', async () => {
-  const { setDateEligible, setDatePick, setDateNote, setDatePrefill, setDateCameras, stepsOf, changeFindings, batchTitle, leadOf: lead } = await import('./checks.js');
+  const { setDateEligible, setDateWhy, setDatePick, setDateNote, setDatePrefill, setDateWritePrefill, setDateCameras, stepsOf, changeFindings, batchTitle,
+    leadOf: lead } = await import('./checks.js');
   const photo = (id, folder, rel, reason = 'reset', kind = 'image') => ({ id, folder, reason, members: [{ rel_path: `${folder}/${rel}`, kind }] });
   const bbq = 'Archive/2014-07-04 - BBQ';
   const a = photo(1, bbq, '2000-01-01 00.03.12.jpg');
@@ -271,16 +272,34 @@ test('Set date: eligible photos, the selection, the prefill, cameras, a change o
   const heic = photo(4, bbq, 'IMG_2.HEIC', 'future');
   const tif = photo(5, bbq, 'scan.tif');
   const other = photo(6, 'Archive/2013-05-01 - Other', '2000-01-01 00.09.00.jpg');
-  assert.deepEqual([a, raw, none, heic, tif, other].map(setDateEligible), [true, false, false, true, false, true]);
+  const none2 = photo(7, bbq, 'IMG_0.JPG', 'none');
+  const rawNone = photo(8, bbq, 'DSC0002.ARW', 'none', 'raw');
+  // A photo with no date can be set (MYPR-611): it gets one written.
+  assert.deepEqual([a, raw, none, heic, tif, other, rawNone].map(setDateEligible), [true, false, true, true, false, true, false]);
+  assert.deepEqual([a, raw, none, tif, rawNone].map(setDateWhy), ['', 'RAW files can’t be rewritten', '', 'SD2NAS doesn’t rewrite .tif files', 'RAW files can’t be rewritten']);
 
-  const all = [a, raw, none, heic, tif, other];
+  const all = [a, raw, none, heic, tif, other, none2, rawNone];
   let pick = setDatePick(all, new Set([1, 2]));
-  assert.deepEqual([pick.folders, pick.eligible, pick.ok, pick.picked.map((f) => f.id)], [1, 1, true, [1, 2]]);
+  assert.deepEqual([pick.folders, pick.eligible, pick.undated, pick.ok, pick.picked.map((f) => f.id)], [1, 1, 0, true, [1, 2]]);
   assert.equal(setDateNote(pick), '');
   pick = setDatePick(all, new Set([1, 6, 4]));
   assert.deepEqual([pick.folders, pick.ok], [2, false]);
   assert.equal(setDateNote(pick), '2 folders · set dates one folder at a time');
-  assert.equal(setDatePick(all, new Set([2, 3])).ok, false); // nothing in it can be set
+  // Photos with no date, a RAW among them left alone.
+  pick = setDatePick(all, new Set([3, 7, 8]));
+  assert.deepEqual([pick.eligible, pick.undated, pick.ok, setDateNote(pick)], [2, 2, true, '']);
+  // Dated and undated together: set them apart.
+  pick = setDatePick(all, new Set([1, 3]));
+  assert.deepEqual([pick.ok, setDateNote(pick)], [false, 'Set photos with no date apart from dated ones']);
+  // Nothing in it can be set: why, when it's one reason.
+  pick = setDatePick(all, new Set([2, 8]));
+  assert.deepEqual([pick.ok, setDateNote(pick)], [false, 'RAW files can’t be rewritten']);
+  pick = setDatePick(all, new Set([2, 5]));
+  assert.deepEqual([pick.ok, setDateNote(pick)], [false, 'None of these can be set here']);
+
+  assert.equal(setDateWritePrefill('2007-09-25'), '2007-09-25T12:00:00');
+  assert.equal(setDateWritePrefill(''), '');
+  assert.equal(setDateWritePrefill(undefined), '');
 
   assert.equal(setDatePrefill('2014-07-04', '2000-01-01T00:03:12'), '2014-07-04T00:03:12');
   assert.equal(setDatePrefill('', '2000-01-01T00:03:12'), '2000-01-01T00:03:12');
@@ -305,6 +324,8 @@ test('Set date: eligible photos, the selection, the prefill, cameras, a change o
 
   assert.equal(batchTitle({ check_id: 'set_date', files: [{ rel_path: `${bbq}/a.jpg` }] }), 'Set date · 2014-07-04 - BBQ');
   assert.match(lead(CHECKS.bad_dates, true), /^Set date… corrects/);
+  assert.match(lead(CHECKS.bad_dates, true), /A photo with no date gets the date you give written into it/);
+  assert.doesNotMatch(lead(CHECKS.bad_dates, true), /Photos with no date/);
   assert.match(lead(CHECKS.bad_dates, false), /^Setting dates from here is off/);
 });
 

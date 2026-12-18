@@ -52,7 +52,7 @@ export const CHECKS = {
     headers: true,
     // lead depends on the master switch (the findings' `changes`): Set date (MYPR-608) needs it.
     lead: ({ changes }) => (changes
-      ? 'Set date… corrects a photo’s capture date inside the file. Select several from one folder to move them all by the same amount. The originals wait in quarantine and the Fixed tab can revert it. Photos with no date, and RAW files, can’t be set here. Fix those in Capture One or Immich. Dismiss the ones that are fine as they are.'
+      ? 'Set date… corrects a photo’s capture date inside the file. Select several from one folder to move them all by the same amount. A photo with no date gets the date you give written into it, several a second apart in name order. The originals wait in quarantine and the Fixed tab can revert it. RAW files can’t be set here. Fix those in Capture One or Immich. Dismiss the ones that are fine as they are.'
       : 'Setting dates from here is off. Turn on “Let SD2NAS change the archive” in Settings, or fix the dates in Capture One or Immich, then run this check again. Dismiss the ones that are fine as they are.'),
     options: [{ key: 'no_date', type: 'bool', label: 'Also list photos with no date', help: 'PNG and GIF files, which never carry a date, are left out.' }],
     summary: (sum, findings) => `${plural(sum.open, 'photo', 'photos')} in ${plural(new Set(findings.map((f) => f.folder)).size, 'folder', 'folders')}`,
@@ -698,33 +698,53 @@ export function batchTitle(b) {
   return checkTitle(b.check_id);
 }
 
-// Set date on Bad capture dates (MYPR-608): Shift times with an anchor.
+// Set date on Bad capture dates (MYPR-608): Shift times with an anchor,
+// or for photos with no date a date written into them (MYPR-611).
 
 // REWRITE_EXTS are the file types a shift rewrites (checks.shiftExts).
 const REWRITE_EXTS = new Set(['jpg', 'jpeg', 'heic', 'mp4', 'mov']);
 
-// setDateEligible reports whether a Bad capture dates finding's photo can
-// have its date set: it has a date to move (not "No date in the file"),
-// isn't RAW, and is a kind SD2NAS rewrites. The server decides; this only
-// hides the row's button.
-export function setDateEligible(f) {
+// setDateWhy says why a Bad capture dates finding's photo can't have its
+// date set ('' = it can): RAW files are never rewritten, and SD2NAS
+// rewrites only some kinds of file. A photo with no date can be set: it
+// gets one written. The server decides; this words the button.
+export function setDateWhy(f) {
   const m = f?.members?.[0];
-  if (!m || f.reason === 'none' || m.kind === 'raw') return false;
-  return REWRITE_EXTS.has(extOf(m.rel_path).toLowerCase());
+  if (!m) return 'It can’t be set here';
+  if (m.kind === 'raw') return 'RAW files can’t be rewritten';
+  const ext = extOf(m.rel_path).toLowerCase();
+  return REWRITE_EXTS.has(ext) ? '' : `SD2NAS doesn’t rewrite .${ext} files`;
 }
 
+// setDateEligible reports whether a finding's photo can have its date set
+// (setDateWhy): it shows the row's button.
+export const setDateEligible = (f) => !setDateWhy(f);
+
 // setDatePick sums up a selection for the Set date button: the selected
-// findings (in list order), how many folders they span, and how many can
-// be set. ok: one folder with at least one photo that can be set.
+// findings (in list order), how many folders they span, how many can be
+// set and how many of those have no date. ok: one folder with at least one
+// photo that can be set, all of them dated or all with no date; why says
+// what stops it ('' = ok).
 export function setDatePick(findings, selected) {
   const picked = (findings ?? []).filter((f) => selected.has(f.id));
   const folders = new Set(picked.map((f) => f.folder)).size;
-  const eligible = picked.filter(setDateEligible).length;
-  return { picked, folders, eligible, ok: folders === 1 && eligible > 0 };
+  const eligible = picked.filter(setDateEligible);
+  const undated = eligible.filter((f) => f.reason === 'none').length;
+  let why = '';
+  if (folders > 1) why = `${folders} folders · set dates one folder at a time`;
+  else if (!eligible.length) {
+    const whys = new Set(picked.map(setDateWhy));
+    why = whys.size === 1 ? [...whys][0] : 'None of these can be set here';
+  } else if (undated && undated < eligible.length) why = 'Set photos with no date apart from dated ones';
+  return { picked, folders, eligible: eligible.length, undated, ok: !why, why };
 }
 
-// setDateNote is the selection bar's note while a selection spans folders.
-export const setDateNote = (pick) => (pick.folders > 1 ? `${pick.folders} folders · set dates one folder at a time` : '');
+// setDateNote is the selection bar's note: why Set date… is off.
+export const setDateNote = (pick) => pick.why;
+
+// setDateWritePrefill is the "taken at" field's first value for photos
+// with no date: the folder's date at noon, or nothing to go on.
+export const setDateWritePrefill = (folderDate) => (/^\d{4}-\d{2}-\d{2}$/.test(folderDate ?? '') ? `${folderDate}T12:00:00` : '');
 
 // setDatePrefill is the "really taken at" field's first value: the
 // folder's date with the photo's own time of day, or (no folder date) the

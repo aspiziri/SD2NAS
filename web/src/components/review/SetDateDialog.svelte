@@ -9,13 +9,18 @@
   // as each photo's old and new capture time and name; that preview is the
   // confirmation, and Apply runs exactly it. The originals wait in
   // quarantine and Revert on the Fixed tab brings them back.
+  //
+  // Photos with no date (MYPR-611) have nothing to move: the owner says
+  // when they were taken (prefilled with the folder's date at noon), and
+  // that date is written into them, a second apart in name order.
   import { api } from '../../lib/api.js';
   import { describeError, plural } from '../../lib/messages.js';
   import { formatBytes, formatCapture } from '../../lib/format.js';
   import { toast } from '../../lib/toast.svelte.js';
   import { parseAmount, secondsBetween, MAX_SHIFT } from '../../lib/shift.js';
   import { watchApply, resultOf, stallFor, WatchError } from '../../lib/applywatch.js';
-  import { leaf, changeToast, formatShift, shiftLeft, planBytes, shownSteps, dateReason, setDatePrefill, setDateCameras } from '../../lib/checks.js';
+  import { leaf, changeToast, formatShift, shiftLeft, planBytes, shownSteps, dateReason, setDatePrefill, setDateWritePrefill, setDateCameras }
+    from '../../lib/checks.js';
   import Dialog from '../Dialog.svelte';
   import Thumb from '../Thumb.svelte';
 
@@ -65,7 +70,10 @@
       if (f !== finding) return;
       info = res;
       const first = res.files.find((x) => !x.left);
-      pickReference(first?.rel_path ?? '');
+      if (first?.no_date) {
+        reference = '';
+        actual = setDateWritePrefill(res.folder_date);
+      } else pickReference(first?.rel_path ?? '');
     } catch (err) {
       if (f === finding) infoError = describeError(err);
     }
@@ -73,6 +81,9 @@
 
   const files = $derived(info?.files ?? []);
   const settable = $derived(files.filter((f) => !f.left));
+  // writing: every photo that can be set has no date, so one is written; mixed: some have one (the server refuses those together).
+  const writing = $derived(settable.length > 0 && settable.every((f) => f.no_date));
+  const mixed = $derived(settable.some((f) => f.no_date) && !writing);
   const single = $derived(files.length === 1);
   const ref = $derived(settable.find((f) => f.rel_path === reference) ?? null);
   const cameras = $derived(setDateCameras(files));
@@ -96,8 +107,11 @@
     if (Math.abs(secs) > MAX_SHIFT) return { error: 'Shift by at most 100 years.' };
     return { seconds: secs };
   });
+  const writeError = $derived(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(actual) ? '' : 'Give the date and time it was taken.');
   const input = $derived.by(() => {
-    if (!info || !settable.length || amount.seconds === undefined) return null;
+    if (!info || !settable.length || mixed) return null;
+    if (writing) return writeError ? null : { ids, date: full(actual) };
+    if (amount.seconds === undefined) return null;
     const out = { ids, seconds: amount.seconds };
     if (mode === 'file') Object.assign(out, { reference: ref.rel_path, actual: full(actual) });
     return out;
@@ -193,12 +207,24 @@
 <Dialog open={!!finding} title={ids.length === 1 ? 'Set capture date' : 'Set capture dates'} onclose={close} busy={applying}>
   {#if finding}
     {#if !single}
-      <p class="muted small lead">{plural(ids.length, 'photo', 'photos')} in {folderName}. Every photo moves by the same amount, so the time between them is kept.</p>
+      <p class="muted small lead">{plural(ids.length, 'photo', 'photos')} in {folderName}.
+        {writing ? 'They get the date you give, a second apart in name order, so they keep their order.' : 'Every photo moves by the same amount, so the time between them is kept.'}</p>
     {/if}
     {#if infoError}
       <div class="note bad" role="alert">{infoError}</div>
     {:else if !info}
       <p class="muted small">Loading the {single ? 'photo' : 'photos'}…</p>
+    {:else if writing}
+      <div class="ref write">
+        <div class="rthumb"><Thumb sha={settable[0].sha256} kind={settable[0].kind} /></div>
+        <div class="rpick">
+          <span class="mono name">{settable.length === 1 ? leaf(settable[0].rel_path) : `${leaf(settable[0].rel_path)} and ${plural(settable.length - 1, 'more', 'more')}`}</span>
+          <p class="small reads">{settable.length === 1 ? 'It has no date inside it.' : 'They have no date inside them.'} <span class="pill warn">No date</span></p>
+          <p class="small reads">{settable.length === 1 ? 'It was taken at:' : 'The first, by name, was taken at:'}</p>
+          <input class="dt" type="datetime-local" step="1" bind:value={actual} aria-label={settable.length === 1 ? `When ${leaf(settable[0].rel_path)} was taken` : 'When the first photo was taken'} />
+          {#if info.folder_date}<p class="muted small reads">Prefilled with the folder's date at noon.</p>{/if}
+        </div>
+      </div>
     {:else}
       <fieldset class="dests how">
         <legend class="f">How far</legend>
@@ -242,19 +268,25 @@
         {/if}
       </fieldset>
 
-      {#if cameras.length > 1}
+      {#if !writing && cameras.length > 1}
         <div class="note warn">These come from {cameras.length} cameras ({cameras.join(', ')}). One shift fits {cameras.length === 2 ? 'both only if both clocks were' : 'them all only if every clock was'} off by the same amount.</div>
       {/if}
 
       <div class="status small" aria-live="polite">
         {#if !settable.length}
           <span class="field-error">{single ? "This photo's date can't be set here." : "None of these photos' dates can be set here."}</span>
-        {:else if amount.hint && ref && actual.slice(0, 19) === ref.capture.slice(0, 19)}
+        {:else if mixed}
+          <span class="field-error">Set photos with no date apart from photos that have one: select only one kind.</span>
+        {:else if writing && writeError}
+          <span class="field-error">{writeError}</span>
+        {:else if !writing && amount.hint && ref && actual.slice(0, 19) === ref.capture.slice(0, 19)}
           <span class="muted">{amount.hint}</span>
-        {:else if amount.error && (mode === 'file' || Object.values(fields).some((v) => v.trim()))}
+        {:else if !writing && amount.error && (mode === 'file' || Object.values(fields).some((v) => v.trim()))}
           <span class="field-error">{amount.error}</span>
         {:else if previewing}
           <span class="muted">Working out the new {single ? 'date' : 'dates'}…</span>
+        {:else if current && writing}
+          <span>Dated <b>{formatCapture(full(actual))}</b>{plan.steps.length > 1 ? ', a second apart' : ''}: {plural(plan.steps.length, 'photo', 'photos')}.</span>
         {:else if current}
           <span>Set by <b>{formatShift(amount.seconds)}</b>: {plural(plan.steps.length, 'photo', 'photos')}{renamed ? `, ${renamed} renamed to the new time` : ''}.</span>
         {/if}
@@ -272,7 +304,11 @@
         {#if steps.more}<p class="muted small">and {plural(steps.more, 'more', 'more')}.</p>{/if}
         {#each left as l (l.reason)}<p class="muted small">{plural(l.n, 'file is', 'files are')} left alone: {l.reason}</p>{/each}
         <div class="note warn">
-          {plan.steps.length === 1 ? 'The file’s contents are' : 'The files’ contents are'} rewritten: every date and time inside {plan.steps.length === 1 ? 'it' : 'them'} moves by {formatShift(amount.seconds)} (GPS times stay: they come from the satellites).
+          {#if writing}
+            {plan.steps.length === 1 ? 'The file’s contents are' : 'The files’ contents are'} rewritten: a capture date (EXIF DateTimeOriginal and CreateDate) is written into {plan.steps.length === 1 ? 'it' : 'each'}, and nothing else in {plan.steps.length === 1 ? 'it' : 'them'} changes.
+          {:else}
+            {plan.steps.length === 1 ? 'The file’s contents are' : 'The files’ contents are'} rewritten: every date and time inside {plan.steps.length === 1 ? 'it' : 'them'} moves by {formatShift(amount.seconds)} (GPS times stay: they come from the satellites).
+          {/if}
           {#if plan.steps.length === 1}
             The original ({formatBytes(planBytes(plan))}) goes to quarantine as a “Set date” batch and waits there until you purge it; until then, Revert on the Fixed tab brings it back.
           {:else}
@@ -301,6 +337,7 @@
   .dest { display: flex; gap: 10px; align-items: center; min-height: var(--hit); cursor: pointer; overflow-wrap: anywhere; }
   .amount { display: grid; grid-template-columns: auto repeat(4, minmax(0, 1fr)); gap: 8px; align-items: end; margin: 0 0 8px 28px; }
   .amount.target { display: block; }
+  .ref.write { margin-bottom: 10px; }
   .ref { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; align-items: start; }
   .rthumb { width: 96px; }
   .rpick { display: grid; gap: 4px; min-width: 0; }
