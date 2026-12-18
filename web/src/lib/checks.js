@@ -709,8 +709,8 @@ export function stepsOf(change, findingID) {
   return steps.filter((s) => s.finding_id === findingID);
 }
 
-// changeFindings is how many findings a change fixes: one, or as many as its steps name.
+// changeFindings is how many findings a change fixed: one, or as many as its done steps name.
 export function changeFindings(change) {
-  const ids = new Set((change?.steps ?? []).map((s) => s.finding_id).filter(Boolean));
+  const ids = new Set((change?.steps ?? []).filter((s) => s.state === 'done').map((s) => s.finding_id).filter(Boolean));
   return Math.max(1, ids.size);
 }

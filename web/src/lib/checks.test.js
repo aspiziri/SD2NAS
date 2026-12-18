@@ -288,10 +288,10 @@ test('Set date: eligible photos, the selection, the prefill, cameras, a change o
   assert.deepEqual(setDateCameras([{ camera: 'Canon EOS 80D' }, { camera: 'iPhone 12' }, { camera: 'Canon EOS 80D' }, { camera: 'X', left: 'RAW' }, { camera: '' }]),
     ['Canon EOS 80D', 'iPhone 12', 'Unknown camera']);
 
-  const several = { steps: [{ seq: 1, finding_id: 1 }, { seq: 2, finding_id: 4 }] };
+  const several = { steps: [{ seq: 1, finding_id: 1, state: 'done' }, { seq: 2, finding_id: 4, state: 'done' }, { seq: 3, finding_id: 5, state: 'skipped' }] };
   assert.deepEqual(stepsOf(several, 4).map((s) => s.seq), [2]);
   assert.equal(stepsOf({ steps: [{ seq: 1 }, { seq: 2 }] }, 9).length, 2); // a change of one finding: every step
-  assert.equal(changeFindings(several), 2);
+  assert.equal(changeFindings(several), 2); // the skipped step's finding stayed open
   assert.equal(changeFindings({ steps: [{ seq: 1 }] }), 1);
 
   assert.equal(batchTitle({ check_id: 'set_date', files: [{ rel_path: `${bbq}/a.jpg` }] }), 'Set date · 2014-07-04 - BBQ');
