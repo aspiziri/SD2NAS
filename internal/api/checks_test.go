@@ -1,11 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -266,5 +268,49 @@ func TestQuarantineLocksNestedPromoteTargets(t *testing.T) {
 	var busy *staging.BusyError
 	if !errors.As(promoteErr, &busy) || busy.Holder != staging.HolderChecks {
 		t.Fatalf("a promote into Archive/2019/08/2019-08-10 - Lake during the move: %v; want refused (held by checks)", promoteErr)
+	}
+}
+
+// A findings read whose request was given up on (the review page cancels a
+// load when it starts a newer one, as it does twice after a change) isn't
+// logged as an error (MYPR-611: "findings bad_dates: context canceled" at
+// ERROR after every Set date). Any other failure still is, and so is a
+// cancel the request didn't make (the handlers that change things run on a
+// context the request can't cancel).
+func TestChecksCanceledReadIsNotAnError(t *testing.T) {
+	db, err := catalog.Open(filepath.Join(t.TempDir(), "sd2nas.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _, canceled := db.Findings(ctx, checks.CheckBadDates, catalog.FindingOpen, 10)
+	if !errors.Is(canceled, context.Canceled) {
+		t.Fatalf("a canceled read: %v; want context.Canceled", canceled)
+	}
+	gone := httptest.NewRequest(http.MethodGet, "/api/checks/bad_dates/findings", nil).WithContext(ctx)
+	live := httptest.NewRequest(http.MethodGet, "/api/checks/bad_dates/findings", nil)
+	for name, c := range map[string]struct {
+		req   *http.Request
+		err   error
+		code  int
+		level string // the log line's level; "" = no line at INFO and above
+	}{
+		"request canceled":         {gone, canceled, http.StatusServiceUnavailable, ""},
+		"canceled, request isn't":  {live, canceled, http.StatusInternalServerError, "level=ERROR"},
+		"failed":                   {live, errors.New("findings bad_dates: disk I/O error"), http.StatusInternalServerError, "level=ERROR"},
+		"failed, request canceled": {gone, errors.New("findings bad_dates: disk I/O error"), http.StatusInternalServerError, "level=ERROR"},
+	} {
+		var logs bytes.Buffer
+		h := &checksHandlers{log: slog.New(slog.NewTextHandler(&logs, nil))}
+		rec := httptest.NewRecorder()
+		h.fail(rec, c.req, "list a check's findings", c.err)
+		if rec.Code != c.code {
+			t.Errorf("%s: %d; want %d", name, rec.Code, c.code)
+		}
+		if got := logs.String(); c.level == "" && got != "" || !strings.Contains(got, c.level) {
+			t.Errorf("%s: logged %q; want %q", name, got, c.level)
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -366,6 +367,42 @@ func TestSetDateWriteDiffs(t *testing.T) {
 		got[0] != "ExifIFD:DateTimeOriginal held a date (2007-09-25 14:03:00), which was written over" {
 		t.Errorf("a date written over: %v", got)
 	}
+	// A PreviewImage that wasn't a picture (a pointer an earlier edit left
+	// aimed at XMP padding) may be gone: exiftool won't copy it. A real one
+	// (FF D8 FF, base64 "/9j/") gone is refused, and so is any other change.
+	const preview = "MakerNotes:PreviewIFD:PreviewImage"
+	dated := map[string]any{"EXIF:ExifIFD:DateTimeOriginal": want, "EXIF:ExifIFD:CreateDate": want}
+	for name, c := range map[string]struct {
+		before, after any // nil after: gone
+		says          string
+	}{
+		"padding, base64":  {"base64:ICAgICAgICAgICAgICAgICAgICAgICAgICAg", nil, ""},
+		"padding, text":    {"                          ", nil, ""},
+		"empty":            {"", nil, ""},
+		"a JPEG":           {"base64:/9j/2wCEAAMCAgICAgMCAgI", nil, "PreviewIFD:PreviewImage is gone"},
+		"not a string":     {json.Number("26"), nil, "PreviewIFD:PreviewImage is gone"},
+		"padding, changed": {"                          ", "base64:/9j/2wCE", "PreviewIFD:PreviewImage differs"},
+	} {
+		before := map[string]any{preview: c.before}
+		after := maps.Clone(dated)
+		if c.after != nil {
+			after[preview] = c.after
+		}
+		got := strings.Join(writeDiffs(before, after, want, false), "; ")
+		if c.says == "" && got != "" || !strings.Contains(got, c.says) {
+			t.Errorf("%s: %q; want %q", name, got, c.says)
+		}
+	}
+	// Only a maker note's: another group's PreviewImage that wasn't a JPEG and is gone is refused.
+	for _, k := range []string{"EXIF:IFD0:PreviewImage", "QuickTime:QuickTime:PreviewImage", "XMP:XMP-xmp:PreviewImage"} {
+		if got := writeDiffs(map[string]any{k: "base64:ICAgICAg"}, dated, want, false); len(got) != 1 || !strings.HasSuffix(got[0], ":PreviewImage is gone") {
+			t.Errorf("%s gone: %v", k, got)
+		}
+	}
+	// Only a PreviewImage: a thumbnail that wasn't a JPEG and is gone is refused.
+	if got := writeDiffs(map[string]any{"EXIF:IFD1:ThumbnailImage": "    "}, dated, want, false); len(got) != 1 || got[0] != "IFD1:ThumbnailImage is gone" {
+		t.Errorf("a thumbnail gone: %v", got)
+	}
 }
 
 // Set date is offered on Bad capture dates, with Shift times' rewrite and
@@ -557,5 +594,90 @@ func TestSetDateVerifyRefusesAKeptDate(t *testing.T) {
 	v, err := shiftDeps{}.setDateVerify(t.Context(), req)
 	if err != nil || v.Why != "The copy with its new date was not used: it had a date already (XMP-exif:DateTimeOriginal 2007:09:25 14:03:00)." {
 		t.Errorf("verify: %+v, %v", v, err)
+	}
+}
+
+// verify against the real exiftool, on a Nikon's maker note preview: a
+// "preview" that is XMP padding (testdata/setdate/brokenpreview.jpg, as
+// Windows Photo Viewer leaves a rotated Coolpix photo) is dropped by
+// exiftool and the copy is used; a real preview kept passes, and a real
+// preview gone is refused.
+func TestSetDateVerifyPreviews(t *testing.T) {
+	needExiftool(t)
+	at := time.Date(2004, 5, 15, 12, 0, 0, 0, time.UTC)
+	broken, err := os.ReadFile(filepath.Join("..", "..", "testdata", "setdate", "brokenpreview.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A real preview: NikonD70.jpg with its dates removed and a JPEG put in its PreviewIFD.
+	dir := t.TempDir()
+	pv, real := filepath.Join(dir, "preview.jpg"), filepath.Join(dir, "real.jpg")
+	if err := os.WriteFile(pv, encode(t, scene(10, 10), 90), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d70, err := os.ReadFile(filepath.Join("..", "..", "testdata", "exiftool", "NikonD70.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(real, d70, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("exiftool", "-q", "-overwrite_original", "-AllDates=", "-PreviewImage<="+pv, real).CombinedOutput(); err != nil {
+		t.Fatalf("exiftool: %v %s", err, out)
+	}
+	withPreview, err := os.ReadFile(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		file  []byte
+		extra []string // more exiftool arguments: what goes wrong in the write
+		says  string   // "" = the copy is used
+	}{
+		"broken preview":    {broken, nil, ""},
+		"real preview kept": {withPreview, nil, ""},
+		"real preview gone": {withPreview, []string{"-PreviewImage="}, "PreviewIFD:PreviewImage is gone"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			rel := "Archive/2004-05-15 - Nikon/DSC_0001.JPG"
+			oldSHA := e.archive(rel, c.file, 0)
+			abs := filepath.Join(e.photos, rel)
+			before := readTags(t, abs)
+			pv, ok := before["MakerNotes:PreviewIFD:PreviewImage"]
+			if !ok {
+				t.Fatalf("the original has no PreviewImage: %v", before)
+			}
+			// As DSCN1874's: the broken one arrives as base64 (it isn't text), and isn't a JPEG.
+			if v, _ := pv.Value.(string); name == "broken preview" && !strings.HasPrefix(v, "base64:ICAg") || name != "broken preview" && !strings.HasPrefix(v, "base64:/9j/") {
+				t.Fatalf("the original's PreviewImage reads %.40q", v)
+			}
+			args, err := writeArgs(at, before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cp := filepath.Join(t.TempDir(), "copy.JPG")
+			if out, err := exec.Command("exiftool", append(append(args, c.extra...), "-o", cp, abs)...).CombinedOutput(); err != nil {
+				t.Fatalf("exiftool: %v %s", err, out)
+			}
+			after := readTags(t, cp)
+			if _, ok := after["MakerNotes:PreviewIFD:PreviewImage"]; ok == (name != "real preview kept") {
+				t.Fatalf("the copy's PreviewImage: present %v", ok)
+			}
+			cb, _ := os.ReadFile(cp)
+			newSHA := shaOf(cb)
+			cs := catalog.Changeset{ID: 1, Input: string(dateIn([]int64{1}, at.Format(catalog.CaptureLayout))), Steps: []catalog.ChangeStep{{Seq: 1, Op: catalog.OpRewrite}}}
+			req := archiveops.VerifyRequest{Changeset: cs, Step: catalog.ChangeStep{Seq: 1, Op: catalog.OpRewrite, From: rel, To: rel, SHA256: oldSHA},
+				Original: abs, Copy: cp, NewSHA256: newSHA, Before: before.Values(), After: after.Values(), Tags: before}
+			pic := encode(t, scene(10, 10), 90)
+			d := shiftDeps{db: e.db, now: func() time.Time { return e.now }, thumbs: &fakeThumbs{dir: t.TempDir(), pics: map[string][]byte{oldSHA: pic, newSHA: pic}}}
+			v, err := d.setDateVerify(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.says == "" && v.Why != "" || !strings.Contains(v.Why, c.says) {
+				t.Errorf("verify: %q; want %q", v.Why, c.says)
+			}
+		})
 	}
 }

@@ -50,7 +50,7 @@ func (s *Server) MountChecks(svc *checks.Service) {
 }
 
 // fail answers a checks error with a sentence; only unexpected ones are logged.
-func (h *checksHandlers) fail(w http.ResponseWriter, what string, err error) {
+func (h *checksHandlers) fail(w http.ResponseWriter, r *http.Request, what string, err error) {
 	switch {
 	case errors.Is(err, checks.ErrUnknownCheck):
 		writeError(w, http.StatusNotFound, "There is no such check.")
@@ -62,6 +62,15 @@ func (h *checksHandlers) fail(w http.ResponseWriter, what string, err error) {
 		writeJSON(w, http.StatusConflict, opError{Error: "That check isn't queued or running.", Code: "not_queued"})
 	case errors.Is(err, checks.ErrClosed):
 		writeError(w, http.StatusServiceUnavailable, "SD2NAS is shutting down")
+	case errors.Is(err, context.Canceled) && r.Context().Err() != nil:
+		// The request itself was given up on before its answer came: the
+		// review page cancels a load when it starts a newer one (after a
+		// change it loads twice, MYPR-611), or SD2NAS is stopping. No one
+		// reads this answer, and nothing failed, so it isn't an error. A
+		// cancel from anywhere else (the handlers that change things run
+		// on a context the request can't cancel) is still one.
+		h.log.Debug(what+": canceled", "err", err)
+		writeError(w, http.StatusServiceUnavailable, "The request was canceled.")
 	default:
 		h.log.Error(what, "err", err)
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -78,7 +87,7 @@ func (h *checksHandlers) status(w http.ResponseWriter, r *http.Request) {
 func (h *checksHandlers) pause(w http.ResponseWriter, r *http.Request) {
 	st, err := h.svc.Pause()
 	if err != nil {
-		h.fail(w, "pause a check", err)
+		h.fail(w, r, "pause a check", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
@@ -87,7 +96,7 @@ func (h *checksHandlers) pause(w http.ResponseWriter, r *http.Request) {
 func (h *checksHandlers) resume(w http.ResponseWriter, r *http.Request) {
 	st, err := h.svc.Resume()
 	if err != nil {
-		h.fail(w, "resume a check", err)
+		h.fail(w, r, "resume a check", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
@@ -101,7 +110,7 @@ func (h *checksHandlers) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	sum, err := h.svc.SetSettings(opContext(r), r.PathValue("id"), body)
 	if err != nil {
-		h.fail(w, "change a check's settings", err)
+		h.fail(w, r, "change a check's settings", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, sum)
@@ -110,7 +119,7 @@ func (h *checksHandlers) settings(w http.ResponseWriter, r *http.Request) {
 func (h *checksHandlers) run(w http.ResponseWriter, r *http.Request) {
 	queued, err := h.svc.Run(r.PathValue("id"))
 	if err != nil {
-		h.fail(w, "run a check", err)
+		h.fail(w, r, "run a check", err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]bool{"queued": queued})
@@ -118,7 +127,7 @@ func (h *checksHandlers) run(w http.ResponseWriter, r *http.Request) {
 
 func (h *checksHandlers) cancel(w http.ResponseWriter, r *http.Request) {
 	if err := h.svc.Cancel(r.PathValue("id")); err != nil {
-		h.fail(w, "cancel a check", err)
+		h.fail(w, r, "cancel a check", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -133,12 +142,12 @@ func (h *checksHandlers) findings(w http.ResponseWriter, r *http.Request) {
 	st := h.svc.Status() // before the read: a change in between makes the page load again
 	ff, total, err := h.svc.Findings(r.Context(), id, state)
 	if err != nil {
-		h.fail(w, "list a check's findings", err)
+		h.fail(w, r, "list a check's findings", err)
 		return
 	}
 	sum, err := h.svc.Summary(id)
 	if err != nil {
-		h.fail(w, "list a check's findings", err)
+		h.fail(w, r, "list a check's findings", err)
 		return
 	}
 	// The actions the owner may take on these findings; none while the
@@ -150,7 +159,7 @@ func (h *checksHandlers) findings(w http.ResponseWriter, r *http.Request) {
 			actions, err = ops.Actions(r.Context(), id)
 		}
 		if err != nil {
-			h.fail(w, "list a check's findings", err)
+			h.fail(w, r, "list a check's findings", err)
 			return
 		}
 	}
@@ -178,7 +187,7 @@ func (h *checksHandlers) setState(w http.ResponseWriter, r *http.Request, what s
 	}
 	n, err := set(opContext(r), r.PathValue("id"), body.IDs)
 	if err != nil {
-		h.fail(w, what, err)
+		h.fail(w, r, what, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"changed": n})
@@ -201,7 +210,7 @@ func (h *checksHandlers) never(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.svc.SetRenameNever(opContext(r), body.ID, body.Never); err != nil {
-		h.fail(w, "never rename files", err)
+		h.fail(w, r, "never rename files", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -212,7 +221,7 @@ func (h *checksHandlers) never(w http.ResponseWriter, r *http.Request) {
 func (h *checksHandlers) report(w http.ResponseWriter, r *http.Request) {
 	text, err := h.svc.NamesReport(r.Context())
 	if err != nil {
-		h.fail(w, "old file names report", err)
+		h.fail(w, r, "old file names report", err)
 		return
 	}
 	if r.URL.Query().Get("download") == "" {
@@ -236,7 +245,7 @@ func (h *checksHandlers) quarantine(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.svc.Quarantine(opContext(r), r.PathValue("id"), body.Items)
 	if err != nil {
-		h.fail(w, "quarantine files", err)
+		h.fail(w, r, "quarantine files", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -245,7 +254,7 @@ func (h *checksHandlers) quarantine(w http.ResponseWriter, r *http.Request) {
 func (h *checksHandlers) list(w http.ResponseWriter, r *http.Request) {
 	l, err := h.svc.Quarantined(r.Context())
 	if err != nil {
-		h.fail(w, "list the quarantine", err)
+		h.fail(w, r, "list the quarantine", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, l)
@@ -267,7 +276,7 @@ func (h *checksHandlers) restore(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.svc.Restore(opContext(r), ids)
 	if err != nil {
-		h.fail(w, "restore quarantined files", err)
+		h.fail(w, r, "restore quarantined files", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -280,7 +289,7 @@ func (h *checksHandlers) purgePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := h.svc.PurgePreview(r.Context(), ids)
 	if err != nil {
-		h.fail(w, "preview a purge", err)
+		h.fail(w, r, "preview a purge", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, p)
@@ -293,7 +302,7 @@ func (h *checksHandlers) purge(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.svc.Purge(opContext(r), ids)
 	if err != nil {
-		h.fail(w, "purge quarantined files", err)
+		h.fail(w, r, "purge quarantined files", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

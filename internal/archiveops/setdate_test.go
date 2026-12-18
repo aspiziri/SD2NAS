@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aspiziri/SD2NAS/internal/archiveops"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/checks"
 )
@@ -395,5 +396,64 @@ func TestSetDateKeepsADateItCantRead(t *testing.T) {
 	}
 	if fixed := e.datesIn(catalog.FindingFixed); len(fixed) != 1 {
 		t.Errorf("fixed: %+v; want the placeholder's alone", fixed)
+	}
+}
+
+// A Nikon photo with no date whose maker note "preview" is the end of its
+// XMP packet (as Windows Photo Viewer leaves a rotated Coolpix photo,
+// MYPR-611) gets its date written over its placeholders: exiftool drops
+// that preview, and the copy is used all the same. Revert brings the
+// original's bytes back.
+func TestSetDateWritesPastABrokenPreview(t *testing.T) {
+	e := newShiftEnv(t)
+	ctx := t.Context()
+	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "setdate", "brokenpreview.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := "Archive/2004-05-15 - Nikon/DSCN1874.JPG"
+	e.put(rel, b)
+	e.index()
+	f, ok := e.badDates(catalog.FindingOpen)["DSCN1874.JPG"]
+	if !ok || f.Reason != "none" {
+		t.Fatalf("finding: %+v", f)
+	}
+	input, _ := json.Marshal(checks.SetDateInput{IDs: []int64{f.ID}, Date: "2004-05-15T12:00:00"})
+	cs, err := e.ops.Preview(ctx, checks.ActionSetDate, f.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.ops.Apply(ctx, cs.ID)
+	if err != nil || res.Done != 1 || len(res.Skipped) != 0 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	before := tags(t, e.abs(e.steps(cs.ID)[0].QPath))
+	if before["ExifIFD:DateTimeOriginal"] != "0000:00:00 00:00:00" || before["ExifIFD:CreateDate"] != "0000:00:00 00:00:00" {
+		t.Errorf("the original's dates: %v, %v; want placeholders", before["ExifIFD:DateTimeOriginal"], before["ExifIFD:CreateDate"])
+	}
+	tt := tags(t, e.abs(rel))
+	if tt["ExifIFD:DateTimeOriginal"] != "2004:05:15 12:00:00" || tt["ExifIFD:CreateDate"] != "2004:05:15 12:00:00" {
+		t.Errorf("dates: %v, %v", tt["ExifIFD:DateTimeOriginal"], tt["ExifIFD:CreateDate"])
+	}
+	// Read as the engine reads it (-b): without -b exiftool lists a pointer it can't read too.
+	out, err := exec.Command("exiftool", append(append([]string{}, archiveops.TagArgs...), e.abs(rel))...).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := archiveops.ParseTags(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := read[0]["MakerNotes:PreviewIFD:PreviewImage"]; ok {
+		t.Errorf("the copy still has its PreviewImage: exiftool kept it, so this no longer tests the exception")
+	}
+	if fixed := e.datesIn(catalog.FindingFixed); len(fixed) != 1 {
+		t.Errorf("fixed: %+v", fixed)
+	}
+	if rres, err := e.ops.Revert(ctx, cs.ID); err != nil || rres.Done != 1 {
+		t.Fatalf("revert: %+v, %v", rres, err)
+	}
+	if got, err := os.ReadFile(e.abs(rel)); err != nil || shaOf(got) != shaOf(b) {
+		t.Errorf("the original bytes aren't back: %v", err)
 	}
 }

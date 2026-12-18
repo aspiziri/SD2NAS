@@ -326,6 +326,19 @@ var writtenTags = []string{"EXIF:ExifIFD:DateTimeOriginal", "EXIF:ExifIFD:Create
 // and a date written into its EXIF would replace the one Immich shows.
 var fallbackDates = map[string]bool{"XMP-exif:DateTimeOriginal": true, "XMP-xmp:CreateDate": true, "XMP-photoshop:DateCreated": true}
 
+// brokenPreview reports whether a PreviewImage's value (exiftool -b: a
+// "base64:" string, or plain text when its bytes are) isn't a JPEG: it
+// doesn't start with FF D8 FF, base64 "/9j/". An edit that rewrote the
+// EXIF without the maker note's preview can leave the preview's pointer
+// aimed at other bytes: Windows Photo Viewer's rotation leaves a Nikon
+// Coolpix's aimed into its own XMP packet (MYPR-611). exiftool won't copy
+// those bytes as a preview, so the copy has none; nothing is lost. A JPEG
+// always reads as "base64:/9j/": FF D8 isn't text.
+func brokenPreview(v any) bool {
+	s, ok := v.(string)
+	return ok && !strings.HasPrefix(s, "base64:/9j/")
+}
+
 // placeholder reports whether a date tag's value holds no date: empty or
 // blank, or a camera's unset clock ("0000:00:00 00:00:00", or its blank
 // form "    :  :     :  :  "). Anything else, whatever its format, is a
@@ -534,7 +547,9 @@ func (d shiftDeps) verifyWrite(ctx context.Context, req archiveops.VerifyRequest
 
 // writeDiffs is what is wrong with after when it isn't before with
 // writtenTags reading want, one finding per tag; a written tag that held
-// anything but a placeholder before was written over, and is named. Not compared: exiftool's
+// anything but a placeholder before was written over, and is named. A
+// maker note's PreviewImage may be gone only when it wasn't a picture
+// (brokenPreview); any other group's is compared as every tag is. Not compared: exiftool's
 // own group, Composite tags (worked out from the others, which are),
 // layout pointers (derived), the byte order of an EXIF block the copy
 // gained, and, in a HEIF file, the size of its media data, where its
@@ -567,6 +582,7 @@ func writeDiffs(before, after map[string]any, want string, heif bool) []string {
 			if a != want {
 				problems = append(problems, fmt.Sprintf("%s reads %s, not %s", shown(k), value(a), want))
 			}
+		case !inA && strings.HasPrefix(k, "MakerNotes:") && name == "PreviewImage" && brokenPreview(b):
 		case !inA:
 			problems = append(problems, shown(k)+" is gone")
 		case !inB && strings.HasPrefix(k, "File:") && name == "ExifByteOrder":
