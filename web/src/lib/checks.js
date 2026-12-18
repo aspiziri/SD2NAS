@@ -50,7 +50,10 @@ export const CHECKS = {
     blurb: "Photos dated at a camera's reset default, in the future, or with no date.",
     unit: ['photo', 'photos'],
     headers: true,
-    lead: "SD2NAS doesn't change files in the archive. Fix the dates in Capture One or Immich, then run this check again. Dismiss the ones that are fine as they are.",
+    // lead depends on the master switch (the findings' `changes`): Set date (MYPR-608) needs it.
+    lead: ({ changes }) => (changes
+      ? 'Set date… corrects a photo’s capture date inside the file. Select several from one folder to move them all by the same amount. The originals wait in quarantine and the Fixed tab can revert it. Photos with no date, and RAW files, can’t be set here. Fix those in Capture One or Immich. Dismiss the ones that are fine as they are.'
+      : 'Setting dates from here is off. Turn on “Let SD2NAS change the archive” in Settings, or fix the dates in Capture One or Immich, then run this check again. Dismiss the ones that are fine as they are.'),
     options: [{ key: 'no_date', type: 'bool', label: 'Also list photos with no date', help: 'PNG and GIF files, which never carry a date, are left out.' }],
     summary: (sum, findings) => `${plural(sum.open, 'photo', 'photos')} in ${plural(new Set(findings.map((f) => f.folder)).size, 'folder', 'folders')}`,
   },
@@ -641,8 +644,73 @@ export function shiftLeft(left) {
 export const planBytes = (plan) => (plan?.steps ?? []).reduce((n, s) => n + (s.size ?? 0), 0);
 
 // batchTitle is a quarantine batch's heading after its day: its check, or
-// for a change's batch (Shift times) the action and its folder.
+// for a change's batch (Shift times, Set date) the action and its folder.
 export function batchTitle(b) {
   if (b.check_id === 'shift_times') return `Shift times · ${leaf(sessionOf(b.files?.[0]?.rel_path ?? ''))}`;
+  if (b.check_id === 'set_date') return `Set date · ${leaf(sessionOf(b.files?.[0]?.rel_path ?? ''))}`;
   return checkTitle(b.check_id);
+}
+
+// Set date on Bad capture dates (MYPR-608): Shift times with an anchor.
+
+// REWRITE_EXTS are the file types a shift rewrites (checks.shiftExts).
+const REWRITE_EXTS = new Set(['jpg', 'jpeg', 'heic', 'mp4', 'mov']);
+
+// setDateEligible reports whether a Bad capture dates finding's photo can
+// have its date set: it has a date to move (not "No date in the file"),
+// isn't RAW, and is a kind SD2NAS rewrites. The server decides; this only
+// hides the row's button.
+export function setDateEligible(f) {
+  const m = f?.members?.[0];
+  if (!m || f.reason === 'none' || m.kind === 'raw') return false;
+  return REWRITE_EXTS.has(extOf(m.rel_path).toLowerCase());
+}
+
+// setDatePick sums up a selection for the Set date button: the selected
+// findings (in list order), how many folders they span, and how many can
+// be set. ok: one folder with at least one photo that can be set.
+export function setDatePick(findings, selected) {
+  const picked = (findings ?? []).filter((f) => selected.has(f.id));
+  const folders = new Set(picked.map((f) => f.folder)).size;
+  const eligible = picked.filter(setDateEligible).length;
+  return { picked, folders, eligible, ok: folders === 1 && eligible > 0 };
+}
+
+// setDateNote is the selection bar's note while a selection spans folders.
+export const setDateNote = (pick) => (pick.folders > 1 ? `${pick.folders} folders · set dates one folder at a time` : '');
+
+// setDatePrefill is the "really taken at" field's first value: the
+// folder's date with the photo's own time of day, or (no folder date) the
+// time it reads now. Capture times are "YYYY-MM-DDTHH:MM:SS".
+export function setDatePrefill(folderDate, capture) {
+  const time = (capture ?? '').slice(11, 19);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(folderDate ?? '') && time.length === 8) return `${folderDate}T${time}`;
+  return (capture ?? '').slice(0, 19);
+}
+
+// setDateCameras lists the cameras of the photos a Set date moves, in
+// order, "" as "Unknown camera": more than one means one shift fits all
+// only if every clock was off by the same amount.
+export function setDateCameras(files) {
+  const out = [];
+  for (const f of files ?? []) {
+    if (f.left) continue;
+    const c = f.camera || 'Unknown camera';
+    if (!out.includes(c)) out.push(c);
+  }
+  return out;
+}
+
+// stepsOf is what a Fixed card lists of its change: a change that fixed
+// several findings (its steps name them) shows each finding its own step.
+export function stepsOf(change, findingID) {
+  const steps = change?.steps ?? [];
+  if (!steps.some((s) => s.finding_id)) return steps;
+  return steps.filter((s) => s.finding_id === findingID);
+}
+
+// changeFindings is how many findings a change fixes: one, or as many as its steps name.
+export function changeFindings(change) {
+  const ids = new Set((change?.steps ?? []).map((s) => s.finding_id).filter(Boolean));
+  return Math.max(1, ids.size);
 }
