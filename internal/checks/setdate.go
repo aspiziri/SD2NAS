@@ -331,8 +331,9 @@ var fallbackDates = map[string]bool{"XMP-exif:DateTimeOriginal": true, "XMP-xmp:
 // doesn't start with FF D8 FF, base64 "/9j/". An edit that rewrote the
 // EXIF without the maker note's preview can leave the preview's pointer
 // aimed at other bytes: Windows Photo Viewer's rotation leaves a Nikon
-// Coolpix's aimed at its own XMP padding (MYPR-611). exiftool won't copy
-// those bytes as a preview, so the copy has none; nothing is lost.
+// Coolpix's aimed into its own XMP packet (MYPR-611). exiftool won't copy
+// those bytes as a preview, so the copy has none; nothing is lost. A JPEG
+// always reads as "base64:/9j/": FF D8 isn't text.
 func brokenPreview(v any) bool {
 	s, ok := v.(string)
 	return ok && !strings.HasPrefix(s, "base64:/9j/")
@@ -547,7 +548,8 @@ func (d shiftDeps) verifyWrite(ctx context.Context, req archiveops.VerifyRequest
 // writeDiffs is what is wrong with after when it isn't before with
 // writtenTags reading want, one finding per tag; a written tag that held
 // anything but a placeholder before was written over, and is named. A
-// PreviewImage may be gone only when it wasn't a picture (brokenPreview). Not compared: exiftool's
+// maker note's PreviewImage may be gone only when it wasn't a picture
+// (brokenPreview); any other group's is compared as every tag is. Not compared: exiftool's
 // own group, Composite tags (worked out from the others, which are),
 // layout pointers (derived), the byte order of an EXIF block the copy
 // gained, and, in a HEIF file, the size of its media data, where its
@@ -580,7 +582,7 @@ func writeDiffs(before, after map[string]any, want string, heif bool) []string {
 			if a != want {
 				problems = append(problems, fmt.Sprintf("%s reads %s, not %s", shown(k), value(a), want))
 			}
-		case !inA && name == "PreviewImage" && brokenPreview(b):
+		case !inA && strings.HasPrefix(k, "MakerNotes:") && name == "PreviewImage" && brokenPreview(b):
 		case !inA:
 			problems = append(problems, shown(k)+" is gone")
 		case !inB && strings.HasPrefix(k, "File:") && name == "ExifByteOrder":
