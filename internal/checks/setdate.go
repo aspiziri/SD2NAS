@@ -206,7 +206,7 @@ func (d shiftDeps) inspectSetDate(ctx context.Context, req archiveops.PlanReques
 	}
 	for _, f := range ff {
 		capture := ""
-		if !f.noDate {
+		if !f.noDate && !f.meta.CaptureTime.IsZero() {
 			capture = f.meta.CaptureTime.Format(catalog.CaptureLayout)
 		}
 		out.Files = append(out.Files, SetDateFile{ShiftFile: ShiftFile{RelPath: f.a.RelPath, SHA256: f.a.SHA256, Kind: f.a.Kind,

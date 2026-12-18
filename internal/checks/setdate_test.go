@@ -362,7 +362,7 @@ func TestSetDateLeavesAMovedPhoto(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if files := got.(SetDateInspect).Files; len(files) != 1 || files[0].Left != whyMoved || files[0].Kind != media.KindImage {
+	if files := got.(SetDateInspect).Files; len(files) != 1 || files[0].Left != whyMoved || files[0].Kind != media.KindImage || files[0].Capture != "" || files[0].NoDate {
 		t.Errorf("a moved photo: %+v", files)
 	}
 }

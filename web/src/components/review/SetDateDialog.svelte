@@ -214,59 +214,61 @@
       <div class="note bad" role="alert">{infoError}</div>
     {:else if !info}
       <p class="muted small">Loading the {single ? 'photo' : 'photos'}…</p>
-    {:else if writing}
-      <div class="ref write">
-        <div class="rthumb"><Thumb sha={settable[0].sha256} kind={settable[0].kind} /></div>
-        <div class="rpick">
-          <span class="mono name">{settable.length === 1 ? leaf(settable[0].rel_path) : `${leaf(settable[0].rel_path)} and ${plural(settable.length - 1, 'more', 'more')}`}</span>
-          <p class="small reads">{settable.length === 1 ? 'It has no date inside it.' : 'They have no date inside them.'} <span class="pill warn">No date</span></p>
-          <p class="small reads">{settable.length === 1 ? 'It was taken at:' : 'The first, by name, was taken at:'}</p>
-          <input class="dt" type="datetime-local" step="1" bind:value={actual} aria-label={settable.length === 1 ? `When ${leaf(settable[0].rel_path)} was taken` : 'When the first photo was taken'} />
-          {#if info.folder_date}<p class="muted small reads">Prefilled with the folder's date at noon.</p>{/if}
-        </div>
-      </div>
     {:else}
-      <fieldset class="dests how">
-        <legend class="f">How far</legend>
-        <label class="dest"><input type="radio" bind:group={mode} value="file" /> <span>{single ? 'When it was really taken' : 'From one of these photos'}</span></label>
-        {#if mode === 'file' && settable.length}
-          <div class="amount target">
-            <div class="ref">
-              {#if ref}<div class="rthumb"><Thumb sha={ref.sha256} kind={ref.kind} /></div>{/if}
-              <div class="rpick">
-                {#if single}
-                  <span class="mono name">{leaf(ref?.rel_path ?? '')}</span>
-                {:else}
-                  <label class="muted small" for="sd-ref">Photo</label>
-                  <select id="sd-ref" value={reference} onchange={(e) => pickReference(e.currentTarget.value)}>
-                    {#each settable as f (f.rel_path)}<option value={f.rel_path}>{leaf(f.rel_path)} · {formatCapture(f.capture)}</option>{/each}
-                  </select>
-                {/if}
-                {#if ref}
-                  <p class="small reads">It reads <span class="mono">{formatCapture(ref.capture)}</span>
-                    {#if reasonOf.get(ref.finding_id)}{' '}<span class="pill warn">{dateReason(reasonOf.get(ref.finding_id))}</span>{/if}</p>
-                  <p class="small reads">It was really taken at:</p>
-                {/if}
-                <input class="dt" type="datetime-local" step="1" bind:value={actual} aria-label="When {leaf(reference)} was really taken" />
-                {#if info.folder_date}<p class="muted small reads">Prefilled with the folder's date and the photo's own time.</p>{/if}
+      {#if writing}
+        <div class="ref write">
+          <div class="rthumb"><Thumb sha={settable[0].sha256} kind={settable[0].kind} /></div>
+          <div class="rpick">
+            <span class="mono name">{settable.length === 1 ? leaf(settable[0].rel_path) : `${leaf(settable[0].rel_path)} and ${plural(settable.length - 1, 'more', 'more')}`}</span>
+            <p class="small reads">{settable.length === 1 ? 'It has no date inside it.' : 'They have no date inside them.'} <span class="pill warn">No date</span></p>
+            <p class="small reads">{settable.length === 1 ? 'It was taken at:' : 'The first, by name, was taken at:'}</p>
+            <input class="dt" type="datetime-local" step="1" bind:value={actual} aria-label={settable.length === 1 ? `When ${leaf(settable[0].rel_path)} was taken` : 'When the first photo was taken'} />
+            {#if info.folder_date}<p class="muted small reads">Prefilled with the folder's date at noon.</p>{/if}
+          </div>
+        </div>
+      {:else}
+        <fieldset class="dests how">
+          <legend class="f">How far</legend>
+          <label class="dest"><input type="radio" bind:group={mode} value="file" /> <span>{single ? 'When it was really taken' : 'From one of these photos'}</span></label>
+          {#if mode === 'file' && settable.length}
+            <div class="amount target">
+              <div class="ref">
+                {#if ref}<div class="rthumb"><Thumb sha={ref.sha256} kind={ref.kind} /></div>{/if}
+                <div class="rpick">
+                  {#if single}
+                    <span class="mono name">{leaf(ref?.rel_path ?? '')}</span>
+                  {:else}
+                    <label class="muted small" for="sd-ref">Photo</label>
+                    <select id="sd-ref" value={reference} onchange={(e) => pickReference(e.currentTarget.value)}>
+                      {#each settable as f (f.rel_path)}<option value={f.rel_path}>{leaf(f.rel_path)} · {formatCapture(f.capture)}</option>{/each}
+                    </select>
+                  {/if}
+                  {#if ref}
+                    <p class="small reads">It reads <span class="mono">{formatCapture(ref.capture)}</span>
+                      {#if reasonOf.get(ref.finding_id)}{' '}<span class="pill warn">{dateReason(reasonOf.get(ref.finding_id))}</span>{/if}</p>
+                    <p class="small reads">It was really taken at:</p>
+                  {/if}
+                  <input class="dt" type="datetime-local" step="1" bind:value={actual} aria-label="When {leaf(reference)} was really taken" />
+                  {#if info.folder_date}<p class="muted small reads">Prefilled with the folder's date and the photo's own time.</p>{/if}
+                </div>
               </div>
             </div>
-          </div>
-        {/if}
-        <label class="dest"><input type="radio" bind:group={mode} value="amount" /> <span>By an amount</span></label>
-        {#if mode === 'amount'}
-          <div class="amount">
-            <div class="sign" role="group" aria-label="Direction">
-              <button class="btn" class:primary={sign === '+'} aria-pressed={sign === '+'} onclick={() => (sign = '+')} aria-label="+ (later)">+</button>
-              <button class="btn" class:primary={sign === '-'} aria-pressed={sign === '-'} onclick={() => (sign = '-')} aria-label="− (earlier)">−</button>
+          {/if}
+          <label class="dest"><input type="radio" bind:group={mode} value="amount" /> <span>By an amount</span></label>
+          {#if mode === 'amount'}
+            <div class="amount">
+              <div class="sign" role="group" aria-label="Direction">
+                <button class="btn" class:primary={sign === '+'} aria-pressed={sign === '+'} onclick={() => (sign = '+')} aria-label="+ (later)">+</button>
+                <button class="btn" class:primary={sign === '-'} aria-pressed={sign === '-'} onclick={() => (sign = '-')} aria-label="− (earlier)">−</button>
+              </div>
+              {#each [['days', 'Days'], ['hours', 'Hours'], ['minutes', 'Minutes'], ['seconds', 'Seconds']] as [k, label] (k)}
+                <label class="num"><span class="muted small">{label}</span>
+                  <input type="text" inputmode="numeric" placeholder="0" bind:value={fields[k]} /></label>
+              {/each}
             </div>
-            {#each [['days', 'Days'], ['hours', 'Hours'], ['minutes', 'Minutes'], ['seconds', 'Seconds']] as [k, label] (k)}
-              <label class="num"><span class="muted small">{label}</span>
-                <input type="text" inputmode="numeric" placeholder="0" bind:value={fields[k]} /></label>
-            {/each}
-          </div>
-        {/if}
-      </fieldset>
+          {/if}
+        </fieldset>
+      {/if}
 
       {#if !writing && cameras.length > 1}
         <div class="note warn">These come from {cameras.length} cameras ({cameras.join(', ')}). One shift fits {cameras.length === 2 ? 'both only if both clocks were' : 'them all only if every clock was'} off by the same amount.</div>
