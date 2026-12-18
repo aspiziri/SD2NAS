@@ -83,6 +83,15 @@
 
   let ctl = null; // the in-flight request; starting another aborts it
 
+  // reserve tells a Details row how wide its in-row action is (--act-w), so the
+  // summary text wraps short of it; 0 while the action is hidden (narrow rows).
+  function reserve(node) {
+    const row = node.parentElement;
+    const ro = new ResizeObserver(() => row.style.setProperty('--act-w', `${node.offsetWidth}px`));
+    ro.observe(node);
+    return { destroy: () => { ro.disconnect(); row.style.removeProperty('--act-w'); } };
+  }
+
   // load keeps the last good data on screen if a refetch fails.
   async function load() {
     if (!isId(id)) {
@@ -149,11 +158,10 @@
 {#snippet clockRow(w)}<span class="mono">{w.card_path}</span>: {w.detail}{/snippet}
 {#snippet chev()}<span class="chev" aria-hidden="true">›</span>{/snippet}
 {#snippet reimportSeen()}
-  {#if importing}<span class="muted small wait">Wait for the running import to finish.</span>{/if}
   <button class="btn sm" disabled={importing} onclick={() => { dialogError = ''; dialog = 'reimport'; }}>Re-import these anyway</button>
 {/snippet}
+{#snippet waitLine()}<p class="muted small">Wait for the running import to finish.</p>{/snippet}
 {#snippet reimportMissing()}
-  {#if importing}<span class="muted small wait">Wait for the running import to finish.</span>{/if}
   <button class="btn sm" disabled={importing} onclick={() => { dialogError = ''; dialog = 'reimportMissing'; }}>Re-import {plural(toRequest, 'missing file', 'missing files')}…</button>
 {/snippet}
 
@@ -209,28 +217,31 @@
         </details>
       {/if}
       <!-- A row's action sits beside its summary, not inside it (no button nested in the summary's
-           toggle): over the row on a desktop, at the top of the opened row on a phone. -->
+           toggle): at the right of the row when the row is wide enough, else at the top of the opened
+           row (phones, narrow windows). The summary leaves room for the action's measured width. -->
       {#if seenBefore.length}
         {@const act = !!forget?.reimportable}
-        <div class="drow" class:act class:waiting={act && importing}>
+        <div class="drow" class:act>
           <details>
             <summary>{@render chev()}<span class="t">{formatCount(seenBefore.length)} files were imported before but are no longer kept</span></summary>
             <div class="dbody">
-              {#if act}<div class="ract phone">{@render reimportSeen()}</div>{/if}
+              {#if act && importing}{@render waitLine()}{/if}
+              {#if act}<div class="ract inbody">{@render reimportSeen()}</div>{/if}
               <p class="muted small">They were culled or discarded after an earlier import, so they're skipped and deleted shots don't come back.</p>
               {@render fileList(seenBefore, pathRow)}
             </div>
           </details>
-          {#if act}<div class="ract desk">{@render reimportSeen()}</div>{/if}
+          {#if act}<div class="ract inrow" use:reserve>{@render reimportSeen()}</div>{/if}
         </div>
       {/if}
       {#if missing.length}
         {@const act = !!forget && toRequest > 0}
-        <div class="drow" class:act class:waiting={act && importing}>
+        <div class="drow" class:act>
           <details open>
             <summary>{@render chev()}<span class="t bad">{missingCopies(missing.length)}</span></summary>
             <div class="dbody">
-              {#if act}<div class="ract phone">{@render reimportMissing()}</div>{/if}
+              {#if act && importing}{@render waitLine()}{/if}
+              {#if act}<div class="ract inbody">{@render reimportMissing()}</div>{/if}
               <p class="muted small">SD2NAS knows these files, but their copies in the archive are gone, so the card isn't safe to format. Keep it until you've found or restored them; the Archive index page lists the missing files.</p>
               {#if forget && forget.restore_requested > 0}
                 <p class="small">{plural(forget.restore_requested, 'file', 'files')} will be imported again the next time you insert the card.</p>
@@ -238,7 +249,7 @@
               {@render fileList(missing, missingRow)}
             </div>
           </details>
-          {#if act}<div class="ract desk">{@render reimportMissing()}</div>{/if}
+          {#if act}<div class="ract inrow" use:reserve>{@render reimportMissing()}</div>{/if}
         </div>
       {/if}
       {#if failed.length}
@@ -330,12 +341,19 @@
   .dcard details { background: none; border-radius: 0; padding: 0; margin: 0; border-top: 1px solid var(--line-soft); }
   .dcard > details:first-child, .dcard > .drow:first-child > details { border-top: 0; }
   /* A row with an action: the action is the summary's sibling, laid over the right of the row. */
-  .drow { position: relative; }
-  .drow.act summary { padding-right: 240px; }
-  .drow.act.waiting summary { padding-right: 500px; }
+  /* A row with an action: the action is the summary's sibling, laid over the right of the row, and the
+     summary keeps clear of its measured width (--act-w, set by reserve). Where the row is too narrow
+     for both, the action moves to the top of the opened row instead: one copy shows at any width. */
+  .drow { position: relative; container: drow / inline-size; }
+  .drow.act summary { padding-right: calc(var(--act-w, 0px) + 24px); }
   .ract { display: flex; align-items: center; gap: 10px; }
-  .ract.desk { position: absolute; top: 0; right: 12px; height: 52px; }
-  .ract.phone { display: none; }
+  .ract.inrow { position: absolute; top: 0; right: 12px; height: 52px; }
+  .ract.inbody { display: none; }
+  @container drow (max-width: 540px) {
+    .drow.act summary { padding-right: 12px; }
+    .ract.inrow { display: none; }
+    .ract.inbody { display: flex; margin: 0 0 10px; }
+  }
   .dcard summary { list-style: none; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 52px; margin: 0; padding: 4px 12px 4px 16px; }
   .dcard summary::-webkit-details-marker { display: none; }
   .dcard summary .t { flex: 1; min-width: 0; }
@@ -351,9 +369,6 @@
   .forget .t { margin: 0; }
   @media (max-width: 760px) {
     .dbody { padding-left: 16px; }
-    .drow.act summary, .drow.act.waiting summary { padding-right: 12px; }
-    .ract.desk { display: none; }
-    .ract.phone { display: flex; flex-wrap: wrap; margin: 0 0 10px; }
-    .ract.phone .btn { flex: 1 0 100%; justify-content: center; }
+    .ract.inbody .btn { flex: 1 0 100%; justify-content: center; }
   }
 </style>
