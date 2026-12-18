@@ -814,18 +814,27 @@ func (l mediaLayout) at(off uint64) (mdat int, into int64, ok bool) {
 // chunksMoved says what is wrong ("" = nothing) with a copy whose media
 // data moved (its MediaDataOffset changed: exiftool 13.30 puts the moov
 // box ahead of an mdat that came first, as every GoPro clip has it,
-// MYPR-601). Each track's chunk offsets must have moved with the media
-// data: the copy's mdat payloads are the same size, in the same order (the
-// bytes are mdatHash's to compare), its tracks have as many chunks, and
-// each chunk starts at the same place in the same payload as the
-// original's. A fragmented file or one with a HEIF item list keeps other
-// offsets into its media data, which this doesn't read, so it is refused.
+// MYPR-601): it reads both files' layouts for compareLayouts.
 func chunksMoved(orig, cp string) string {
 	lo, err1 := readLayout(orig)
 	lc, err2 := readLayout(cp)
 	if err := errors.Join(err1, err2); err != nil {
 		return fmt.Sprintf("its video data moved, and its chunk offsets can't be read: %v", err)
 	}
+	return compareLayouts(lo, lc)
+}
+
+// compareLayouts says what is wrong ("" = nothing) with a copy's layout lc
+// against its original's lo when its media data moved. Each track's chunk
+// offsets must have moved with the media data: the copy's mdat payloads
+// are the same size, in the same order (the bytes are mdatHash's to
+// compare), it has as many tracks, each with as many chunks (all counted
+// before any chunk is compared), and each chunk starts at the same place
+// in the same payload as the original's. A fragmented file or one with a
+// HEIF item list keeps other offsets into its media data, which
+// readLayout doesn't read, so it is refused; so is one with no chunk
+// offsets at all.
+func compareLayouts(lo, lc mediaLayout) string {
 	if o := cmp.Or(lo.other, lc.other); o != "" {
 		return fmt.Sprintf("its video data moved, and SD2NAS can't check the offsets of its %s box", o)
 	}
@@ -845,7 +854,13 @@ func chunksMoved(orig, cp string) string {
 		if len(lc.tracks[t]) != len(lo.tracks[t]) {
 			return fmt.Sprintf("its video data moved, and track %d now has %d chunks, not %d", t+1, len(lc.tracks[t]), len(lo.tracks[t]))
 		}
-		for c, off := range lo.tracks[t] {
+		n += len(lo.tracks[t])
+	}
+	if n == 0 {
+		return "its video data moved, and it has no chunk offsets to check"
+	}
+	for t, offs := range lo.tracks {
+		for c, off := range offs {
 			i, into, ok := lo.at(off)
 			if !ok {
 				return fmt.Sprintf("its video data moved, and chunk %d of track %d (at %d) wasn't in its video data to begin with", c+1, t+1, off)
@@ -853,11 +868,7 @@ func chunksMoved(orig, cp string) string {
 			if want := uint64(lc.mdats[i].start + into); lc.tracks[t][c] != want {
 				return fmt.Sprintf("its chunk offsets didn't move with its video data (chunk %d of track %d is at %d, not %d)", c+1, t+1, lc.tracks[t][c], want)
 			}
-			n++
 		}
-	}
-	if n == 0 {
-		return "its video data moved, and it has no chunk offsets to check"
 	}
 	return ""
 }
@@ -1038,13 +1049,13 @@ func value(v any) string {
 	return s
 }
 
-// listCapped is listAll for people: the first n problems, and how many
-// more there are.
+// listCapped is listAll for people: the first n problems, how many more
+// there are, and where the log that lists them all is.
 func listCapped(problems []string, n int) string {
 	if len(problems) <= n {
 		return listAll(problems)
 	}
-	return fmt.Sprintf("%s; and %d more (SD2NAS's log lists them all).", strings.Join(problems[:n], "; "), len(problems)-n)
+	return fmt.Sprintf("%s; and %d more (SD2NAS's log lists them all: on Unraid, Docker → SD2NAS → Logs).", strings.Join(problems[:n], "; "), len(problems)-n)
 }
 
 // listAll words every problem found (the log names them all; people see

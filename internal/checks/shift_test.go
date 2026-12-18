@@ -679,7 +679,7 @@ func TestValue(t *testing.T) {
 		}
 	}
 	long := []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"}
-	if got := listCapped(long, 10); got != "a; b; c; d; e; f; g; h; i; j; and 2 more (SD2NAS's log lists them all)." {
+	if got := listCapped(long, 10); got != "a; b; c; d; e; f; g; h; i; j; and 2 more (SD2NAS's log lists them all: on Unraid, Docker → SD2NAS → Logs)." {
 		t.Errorf("listCapped: %q", got)
 	}
 	if got := listCapped(long[:3], 10); got != "a; b; c." {
@@ -885,6 +885,66 @@ func TestChunksMoved(t *testing.T) {
 	h3, err3 := mdatHash(write("split.MP4", relaid(t, src, true, cut)))
 	if err := errors.Join(err1, err2, err3); err != nil || h1 != h2 || h1 != h3 {
 		t.Errorf("mdatHash: %s %s %s, %v", h1, h2, h3, err)
+	}
+}
+
+// compareLayouts counts mdats, tracks and each track's chunks before it
+// compares a single chunk, so a copy with fewer chunks is refused, never a
+// panic, and one with more is refused, never accepted with its extra
+// chunks unchecked.
+func TestCompareLayouts(t *testing.T) {
+	// The original: its media data at 40 (ftyp, mdat, moov); the copy's at
+	// 2510 (ftyp, moov, mdat).
+	orig := func() mediaLayout {
+		return mediaLayout{mdats: []payload{{start: 40, size: 1000}}, tracks: [][]uint64{{40, 400, 800}, {300, 700}}}
+	}
+	moved := func(over func(l *mediaLayout)) mediaLayout {
+		l := mediaLayout{mdats: []payload{{start: 2510, size: 1000}}, tracks: [][]uint64{{2510, 2870, 3270}, {2770, 3170}}}
+		if over != nil {
+			over(&l)
+		}
+		return l
+	}
+	for name, c := range map[string]struct {
+		lo, lc mediaLayout
+		want   string // "" = fine; else the reason
+	}{
+		"moved with it": {orig(), moved(nil), ""},
+		"two mdats, the gap between them changed": {
+			mediaLayout{mdats: []payload{{start: 40, size: 500}, {start: 548, size: 500}}, tracks: [][]uint64{{40, 548}, {300, 900}}},
+			mediaLayout{mdats: []payload{{start: 2510, size: 500}, {start: 3030, size: 500}}, tracks: [][]uint64{{2510, 3030}, {2770, 3382}}}, ""},
+		"a track fewer": {orig(), moved(func(l *mediaLayout) { l.tracks = l.tracks[:1] }),
+			"its video data moved, and it now has 1 tracks, not 2"},
+		"a track more": {orig(), moved(func(l *mediaLayout) { l.tracks = append(l.tracks, []uint64{2600}) }),
+			"its video data moved, and it now has 3 tracks, not 2"},
+		"fewer chunks": {orig(), moved(func(l *mediaLayout) { l.tracks[1] = l.tracks[1][:1] }),
+			"its video data moved, and track 2 now has 1 chunks, not 2"},
+		"more chunks": {orig(), moved(func(l *mediaLayout) { l.tracks[1] = append(l.tracks[1], 3400) }),
+			"its video data moved, and track 2 now has 3 chunks, not 2"},
+		// Counted before any chunk is compared: track 1's stale offsets
+		// don't hide track 2's missing chunk.
+		"fewer chunks after a wrong one": {orig(), moved(func(l *mediaLayout) { l.tracks[0][0] = 40; l.tracks[1] = nil }),
+			"its video data moved, and track 2 now has 0 chunks, not 2"},
+		"no chunks": {mediaLayout{mdats: orig().mdats, tracks: [][]uint64{{}, nil}}, moved(func(l *mediaLayout) { l.tracks = [][]uint64{{}, nil} }),
+			"its video data moved, and it has no chunk offsets to check"},
+		"no tracks": {mediaLayout{mdats: orig().mdats}, moved(func(l *mediaLayout) { l.tracks = nil }),
+			"its video data moved, and it has no chunk offsets to check"},
+		"an offset didn't move": {orig(), moved(func(l *mediaLayout) { l.tracks[1][1] = 700 }),
+			"its chunk offsets didn't move with its video data (chunk 2 of track 2 is at 700, not 3170)"},
+		"a chunk outside its mdat": {mediaLayout{mdats: orig().mdats, tracks: [][]uint64{{40, 400, 800}, {300, 1040}}}, moved(nil),
+			"its video data moved, and chunk 2 of track 2 (at 1040) wasn't in its video data to begin with"},
+		"an mdat more": {orig(), moved(func(l *mediaLayout) { l.mdats = append(l.mdats, payload{start: 4000, size: 8}) }),
+			"its video data moved, and is now in 2 mdat boxes, not 1"},
+		"an mdat of another size": {orig(), moved(func(l *mediaLayout) { l.mdats[0].size = 999 }),
+			"its video data moved, and mdat box 1 is now 999 bytes, not 1000"},
+		"fragmented": {orig(), moved(func(l *mediaLayout) { l.other = "moof" }),
+			"its video data moved, and SD2NAS can't check the offsets of its moof box"},
+		"a HEIF item list": {mediaLayout{mdats: orig().mdats, tracks: orig().tracks, other: "meta"}, moved(nil),
+			"its video data moved, and SD2NAS can't check the offsets of its meta box"},
+	} {
+		if got := compareLayouts(c.lo, c.lc); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
 	}
 }
 
