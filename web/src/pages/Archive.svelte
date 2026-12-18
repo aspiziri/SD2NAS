@@ -152,82 +152,84 @@
 </script>
 
 {#if error && !stats}
-  <h1>Archive index</h1>
+  <header class="pagehead"><h1>Archive index</h1></header>
   <div class="note bad" role="alert">{error}</div>
 {:else if !stats}
-  <h1>Archive index</h1>
+  <header class="pagehead"><h1>Archive index</h1></header>
   <p class="muted">Loading…</p>
 {:else}
   {#if error}<div class="note bad" role="alert">Couldn't refresh the archive index: {error}</div>{/if}
-  <h1>Archive index</h1>
-  <p class="sub">Hash catalog of <span class="mono">{stats.archive_path}</span>, used to skip files you already have.</p>
+  <header class="pagehead">
+    <div class="titlerow">
+      <h1>Archive index</h1>
+      <div class="acts" class:many={!running}>
+        {#if running}
+          {#if userPaused}
+            <button class="btn primary" disabled={busy} onclick={() => control('resume')}>Resume</button>
+          {:else}
+            <button class="btn" disabled={busy} onclick={() => control('pause')}>Pause</button>
+          {/if}
+        {:else}
+          <button class="btn link" disabled={busy} onclick={() => { dialogError = ''; dialog = true; }}>Re-index everything…</button>
+          <button class="btn" disabled={busy} onclick={() => rescan(false)}>Rescan now</button>
+        {/if}
+      </div>
+    </div>
+    <p class="sub">Hash catalog of <span class="mono">{stats.archive_path}</span>, used to skip files you already have.</p>
+  </header>
   {#if !stats.archive_present}
     <div class="note warn">Archive/ isn't there. Is the photos share mounted?</div>
   {/if}
+  {#if status.pending_full && !running}
+    <div class="note warn">A re-index was interrupted. It carries on at the next scan (tonight, or press Rescan now).</div>
+  {:else if last?.stopped}
+    <div class="note warn">The last scan didn't finish. It carries on at the next nightly scan, or now with Rescan now.</div>
+  {/if}
 
-  <div class="card">
-    <div class="stats">
-      <div class="stat"><b>{formatCount(stats.files)}</b>files indexed</div>
-      <div class="stat"><b>{formatBytes(stats.bytes)}</b>archive size</div>
-      <div class="stat"><b>{formatCount(stats.imported)}</b>files in ingest history</div>
-      <div class="stat"><b class="when">{lastScanLabel(last)}</b>last scan</div>
+  <div class="card flush">
+    <div class="figs">
+      <div class="fig"><b>{formatCount(stats.files)}</b>files indexed</div>
+      <div class="fig"><b>{formatBytes(stats.bytes)}</b>archive size</div>
+      <div class="fig"><b>{formatCount(stats.imported)}</b>files in ingest history</div>
+      <div class="fig"><b class="when">{lastScanLabel(last)}</b>last scan</div>
     </div>
 
     {#if running}
-      <div class="progress">
+      <div class="card-body progress">
         <div class="bar" role="progressbar" aria-label="Scan progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={percent ?? undefined}>
           <i class:indeterminate={percent === null} style:width={percent === null ? undefined : `${percent}%`}></i>
         </div>
         <div class="line">{scanLine(running)}</div>
         {#if progressDetail(running)}<div class="muted small">{progressDetail(running)}</div>{/if}
         {#if running.current || running.folder}<div class="mono muted path">{running.current || running.folder}</div>{/if}
-        <div class="actions">
-          {#if userPaused}
-            <button class="btn primary" disabled={busy} onclick={() => control('resume')}>Resume</button>
-          {:else}
-            <button class="btn" disabled={busy} onclick={() => control('pause')}>Pause</button>
-          {/if}
-        </div>
-      </div>
-    {:else}
-      <div class="actions">
-        <button class="btn" disabled={busy} onclick={() => rescan(false)}>Rescan now</button>
-        <button class="btn" disabled={busy} onclick={() => { dialogError = ''; dialog = true; }}>Re-index everything…</button>
       </div>
     {/if}
 
-    <div class="info">
-      {#if live.indexer.backing_up}<div class="muted small">Backing up the catalog…</div>{/if}
-      <div class="muted small">
+    <div class="card-foot info">
+      {#if live.indexer.backing_up}<div>Backing up the catalog…</div>{/if}
+      <div>
         {#if status.next_scan}Next scan {formatWhen(status.next_scan)} · catalog{:else}Catalog{/if} backups in <span class="mono">{stats.backup_dir}</span>.
         <span class:bad={status.last_backup?.error}>{backupLine(status.last_backup)}</span>
       </div>
-      <div class="muted small">Not indexed inside session folders: {stats.skip_rules.join(', ') || 'nothing extra'}, plus hidden and NAS metadata folders.</div>
+      <div>Not indexed inside session folders: {stats.skip_rules.join(', ') || 'nothing extra'}, plus hidden and NAS metadata folders.</div>
+      {#if problems.length}
+        <details class="problems">
+          <summary>{plural(problems.length + (last.errors_omitted ?? 0), 'problem', 'problems')} in the last scan</summary>
+          <ul>
+            {#each problems.slice(0, MAX_ERRORS) as p, i (i)}<li class="mono">{p}</li>{/each}
+            {#if last.errors_omitted}<li>…and {formatCount(last.errors_omitted)} more</li>{/if}
+          </ul>
+        </details>
+      {/if}
     </div>
-
-    {#if status.pending_full && !running}
-      <div class="note warn">A re-index was interrupted. It carries on at the next scan (tonight, or press Rescan now).</div>
-    {:else if last?.stopped}
-      <div class="note warn">The last scan didn't finish. It carries on at the next nightly scan, or now with Rescan now.</div>
-    {/if}
-
-    {#if problems.length}
-      <details>
-        <summary>{plural(problems.length + (last.errors_omitted ?? 0), 'problem', 'problems')} in the last scan</summary>
-        <ul>
-          {#each problems.slice(0, MAX_ERRORS) as p, i (i)}<li class="mono">{p}</li>{/each}
-          {#if last.errors_omitted}<li>…and {formatCount(last.errors_omitted)} more</li>{/if}
-        </ul>
-      </details>
-    {/if}
   </div>
 
   <ChecksCard />
 
   {#if stats.missing > 0}
-    <div class="card">
-      <h2>⚠ {plural(stats.missing, 'file is', 'files are')} missing from the archive</h2>
-      <p class="muted small lead">SD2NAS indexed these files, but they're no longer in the archive. Cards that still hold them won't be reported as safe to format. If you moved them, the next scan finds them. Ignore the ones you deleted on purpose.</p>
+    <div class="sec"><h2>{plural(stats.missing, 'file is', 'files are')} missing from the archive</h2><span class="pill warn" aria-hidden="true">⚠</span></div>
+    <div class="card flush warnc">
+      <div class="card-head"><p class="muted small lead">SD2NAS indexed these files, but they're no longer in the archive. Cards that still hold them won't be reported as safe to format. If you moved them, the next scan finds them. Ignore the ones you deleted on purpose.</p></div>
       <ul class="plain">
         {#each missingFiles as f (f.sha256)}
           <li class="file">
@@ -241,28 +243,26 @@
   {/if}
 
   {#if stats.ignored > 0}
-    <div class="card">
-      <details class="ignored">
-        <summary>{plural(stats.ignored, 'ignored missing file', 'ignored missing files')}</summary>
-        <p class="muted small ignored-lead">Deleted on purpose, so they count as culled: cards that still hold them are safe to format and don't import them again. If one comes back to the archive, the next scan indexes it.</p>
-        <ul class="plain">
-          {#each ignoredFiles as f (f.sha256)}
-            <li class="file">
-              <span class="name"><span class="mono">{f.rel_path}</span> <span class="muted small size">{formatBytes(f.size)}</span></span>
-              <button class="btn link" disabled={ignoring !== ''} onclick={() => setIgnored(f, false)}>{ignoring === f.sha256 ? 'Saving…' : 'Un-ignore'}</button>
-            </li>
-          {/each}
-          {#if stats.ignored > ignoredFiles.length}<li class="muted">…and {formatCount(stats.ignored - ignoredFiles.length)} more</li>{/if}
-        </ul>
-      </details>
-    </div>
+    <details class="card flush ignored">
+      <summary><span class="chev" aria-hidden="true">›</span>{plural(stats.ignored, 'ignored missing file', 'ignored missing files')}</summary>
+      <p class="muted small ignored-lead">Deleted on purpose, so they count as culled: cards that still hold them are safe to format and don't import them again. If one comes back to the archive, the next scan indexes it.</p>
+      <ul class="plain">
+        {#each ignoredFiles as f (f.sha256)}
+          <li class="file">
+            <span class="name"><span class="mono">{f.rel_path}</span> <span class="muted small size">{formatBytes(f.size)}</span></span>
+            <button class="btn link" disabled={ignoring !== ''} onclick={() => setIgnored(f, false)}>{ignoring === f.sha256 ? 'Saving…' : 'Un-ignore'}</button>
+          </li>
+        {/each}
+        {#if stats.ignored > ignoredFiles.length}<li class="muted">…and {formatCount(stats.ignored - ignoredFiles.length)} more</li>{/if}
+      </ul>
+    </details>
   {/if}
 
   {#if stats.changed > 0 && changes}
-    <div class="card">
-      <h2>⚠ {changedHeading(stats.changed)}</h2>
-      <p class="muted small lead">Same path, different content. Usually an editor writing metadata into the file.</p>
-      <table class="stack">
+    <div class="sec"><h2>{changedHeading(stats.changed)}</h2><span class="pill warn" aria-hidden="true">⚠</span></div>
+    <div class="card flush warnc">
+      <div class="card-head"><p class="muted small lead">Same path, different content. Usually an editor writing metadata into the file.</p></div>
+      <table class="stack t">
         <thead><tr><th>File</th><th>Last indexed</th><th>Size change</th></tr></thead>
         <tbody>
           {#each changeList as c (c.id)}
@@ -274,24 +274,24 @@
           {/each}
         </tbody>
       </table>
-      {#if changes.total > changeList.length}<p class="muted">…and {formatCount(changes.total - changeList.length)} more</p>{/if}
-      {#if acceptError}<div class="note bad" role="alert">{acceptError}</div>{/if}
-      <div class="row accept">
+      {#if changes.total > changeList.length}<p class="muted more">…and {formatCount(changes.total - changeList.length)} more</p>{/if}
+      <div class="card-foot accept">
+        {#if acceptError}<div class="note bad" role="alert">{acceptError}</div>{/if}
+        <span class="alias">The old hash is kept as an alias, so the original file from a card still counts as a duplicate.</span>
         <button class="btn primary" disabled={accepting || changes.latest_id < 1} onclick={accept}>{accepting ? 'Saving…' : 'Accept new hashes'}</button>
-        <span class="muted small">The old hash is kept as an alias, so the original file from a card still counts as a duplicate.</span>
       </div>
     </div>
   {/if}
 
   {#if stats.recent.length}
-    <div class="card">
-      <h2>Recently promoted</h2>
-      <table class="stack">
+    <div class="sec"><h2>Recently promoted</h2></div>
+    <div class="card flush">
+      <table class="stack t">
         <thead><tr><th>Folder</th><th class="num">Files</th><th>Promoted</th></tr></thead>
         <tbody>
           {#each stats.recent as r (r.folder)}
             <tr>
-              <td data-label="Folder">{bareFolder(r.folder)}<div class="mono muted only-desktop">{r.folder}</div></td>
+              <td data-label="Folder">{bareFolder(r.folder)}<span class="mono muted only-desktop full">{r.folder}</span></td>
               <td class="num" data-label="Files">{formatCount(r.files)}</td>
               <td data-label="Promoted">{datePart(r.at)}</td>
             </tr>
@@ -312,40 +312,42 @@
 </Dialog>
 
 <style>
-  .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .stat { min-width: 0; }
-  .stat b.when { font-size: 15px; padding: 5px 0; overflow-wrap: anywhere; }
-  .progress { margin-top: 14px; }
-  .line { overflow-wrap: anywhere; }
+  .fig b.when { font-size: 16px; padding: 3px 0 2px; }
+  .progress .line { overflow-wrap: anywhere; }
   .path { margin-top: 4px; }
-  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
-  .info { margin-top: 14px; display: grid; gap: 4px; }
+  .info { flex-direction: column; align-items: stretch; gap: 2px; padding-top: 10px; padding-bottom: 10px; font-size: 12px; }
   .info .bad { color: var(--bad); }
+  .problems { background: none; padding: 0; margin: 4px 0 0; }
+  .problems summary { color: var(--warn); }
   .bar > i.indeterminate { width: 35%; animation: slide 1.2s ease-in-out infinite alternate; transition: none; }
   @keyframes slide { from { margin-left: 0; } to { margin-left: 65%; } }
   @media (prefers-reduced-motion: reduce) { .bar > i.indeterminate { animation: none; } }
-  .lead { margin: -6px 0 10px; }
+  .lead { margin: 0; }
+  .more { margin: 0; padding: 8px 16px; border-top: 1px solid var(--line-soft); }
   ul.plain { list-style: none; margin: 0; padding: 0; }
-  ul.plain li { padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-  ul.plain li:last-child { border-bottom: 0; }
+  ul.plain li { padding: 6px 16px; border-top: 1px solid var(--line-soft); overflow-wrap: anywhere; }
   .size { white-space: nowrap; margin-left: 6px; }
-  ul.plain li.file { display: flex; align-items: center; gap: 10px; padding: 0; }
+  ul.plain li.file { display: flex; align-items: center; gap: 10px; padding: 0 8px 0 16px; min-height: 48px; }
   li.file .name { flex: 1; min-width: 0; padding: 6px 0; }
   li.file .btn { flex: none; }
-  details.ignored { background: none; padding: 0; margin: 0; }
-  .ignored-lead { margin: 4px 0 10px; }
-  .accept { margin-top: 12px; }
+  details.ignored { padding: 0; margin: 0 0 12px; background: var(--panel); }
+  details.ignored > summary { list-style: none; display: flex; align-items: center; gap: 10px; min-height: 52px; margin: 0; padding: 4px 16px; font-weight: 500; }
+  details.ignored > summary::-webkit-details-marker { display: none; }
+  details.ignored .chev { color: var(--muted); width: 12px; transition: transform .15s; }
+  details.ignored[open] .chev { transform: rotate(90deg); }
+  .ignored-lead { margin: 0; padding: 0 16px 10px; }
+  .accept .alias { flex: 1; min-width: 0; }
+  .accept .note { flex-basis: 100%; margin: 4px 0; }
+  .full { margin-left: 10px; }
   table.stack td { overflow-wrap: anywhere; }
   @media (max-width: 760px) {
-    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .actions { flex-direction: column; }
-    .actions .btn, .accept .btn { width: 100%; justify-content: center; }
-    .accept { flex-direction: column; align-items: stretch; }
+    .accept { flex-direction: column; align-items: stretch; padding-top: 10px; padding-bottom: 12px; }
+    .accept .btn { width: 100%; justify-content: center; }
     table.stack, table.stack tbody, table.stack tr, table.stack td { display: block; width: 100%; }
     table.stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-    table.stack tr { padding: 10px 0; border-bottom: 1px solid var(--line); }
-    table.stack tr:last-child { border-bottom: 0; }
-    table.stack td { border: 0; padding: 2px 0; display: flex; gap: 10px; justify-content: space-between; text-align: left; }
+    table.stack tr { padding: 10px 16px; border-top: 1px solid var(--line-soft); }
+    table.stack tbody tr:first-child { border-top: 0; }
+    table.stack td { border: 0; padding: 2px 0; height: auto; display: flex; gap: 10px; justify-content: space-between; text-align: left; }
     table.stack td.num { text-align: left; }
     table.stack td::before { content: attr(data-label); color: var(--muted); font-size: 12px; flex: none; }
     table.stack td:first-child { display: block; font-weight: 500; }

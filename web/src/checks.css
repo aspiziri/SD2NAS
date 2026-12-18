@@ -142,7 +142,7 @@ table.cams .st.ok { color: var(--ok); }
   .dgrid > :nth-child(n+3), .dupgrid > :nth-child(n+3), .bgrid > :nth-child(n+3) { grid-column: 3; }
   .dgrid .rthumb, .dupgrid .rthumb, .bgrid .rthumb { width: 64px; margin-top: 0; }
   .dgrid .lpick, .bgrid .lpick { min-height: var(--hit); align-self: start; }
-  .review .card-row .end { justify-content: flex-start; }
+  .review .card-row .end { justify-content: flex-start; justify-self: start; }
   .review .card-row .end .rowact { padding-left: 0; }
   .dupgrid .file, .bgrid .file { padding: 0; }
   .bgrid .file .mono { display: block; margin-left: 0; }

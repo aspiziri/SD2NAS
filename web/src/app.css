@@ -101,7 +101,9 @@ input[type=text], input[type=time], select, textarea { background: var(--bg); co
 }
 input[type=checkbox], input[type=radio] { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; }
 label.f { display: block; margin: 12px 0 4px; color: var(--muted); font-size: 12px; }
-.preview { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; margin-top: 8px; max-height: 160px; overflow: auto; }
+.preview { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-top: 8px; max-height: 160px; overflow: auto; font-size: 12px; }
+/* Dialogs (Tidy 2.12): group labels are 12px, weight 500, 14px above. */
+dialog label.f, dialog legend.f { font-weight: 500; margin-top: 14px; font-size: 12px; color: var(--muted); }
 textarea { resize: vertical; }
 .field-error { color: var(--bad); font-size: 12px; margin-top: 4px; }
 /* Long-press selects on touch: no text selection, callout or image drag. */
@@ -135,11 +137,11 @@ textarea { resize: vertical; }
 
 /* 2.2 Tabs: views of one list. The count is a pill. */
 .tabs { display: flex; align-items: center; gap: 24px; border-bottom: 1px solid var(--line); margin: 18px 0 16px; }
-.tab { background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 10px 0 11px; color: var(--muted); font: inherit; font-size: 14px;
+.tabs .tab { background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 10px 0 11px; color: var(--muted); font: inherit; font-size: 14px;
   cursor: pointer; display: inline-flex; align-items: center; gap: 8px; min-height: var(--hit); white-space: nowrap; }
-.tab:hover { color: var(--text); }
-.tab.on { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
-.tab .n { font-size: 12px; font-weight: 400; background: var(--panel2); color: var(--muted); border-radius: 99px; padding: 0 7px; font-variant-numeric: tabular-nums; }
+.tabs .tab:hover { color: var(--text); }
+.tabs .tab.on { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+.tabs .tab .n { font-size: 12px; font-weight: 400; background: var(--panel2); color: var(--muted); border-radius: 99px; padding: 0 7px; font-variant-numeric: tabular-nums; }
 .tabs .spacer { flex: 1; }
 .tabs .prompt { font-size: 12px; color: var(--muted); }
 

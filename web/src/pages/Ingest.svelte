@@ -75,8 +75,10 @@
   $effect(() => () => ctl?.abort());
 </script>
 
-<h1>Card ingest</h1>
-<p class="sub">Imports start on their own when a card is mounted. Nothing is ever deleted from the card.</p>
+<header class="pagehead">
+  <h1>Card ingest</h1>
+  <p class="sub">Imports start on their own when a card is mounted. Nothing is ever deleted from the card.</p>
+</header>
 
 {#if unavailable}
   <div class="note bad" role="alert">
@@ -85,20 +87,24 @@
 {:else}
   <LiveIngest />
 
-  <div class="card">
+  <div class="sec">
     <h2>Recent imports</h2>
-    {#if error && ingests.length}
-      <div class="note bad" role="alert">Couldn't refresh the import history: {error}</div>
-    {/if}
-    {#if error && !ingests.length}
-      <div class="note bad">Couldn't load the import history: {error}</div>
-    {:else if loading}
-      <p class="muted">Loading…</p>
-    {:else if ingests.length === 0}
-      <p class="muted">No cards have been imported yet.</p>
-    {:else}
+    <!-- The count only once every import is loaded: there is no total to ask for. -->
+    {#if !loading && !more && ingests.length}<span class="count">{formatCount(ingests.length)}</span>{/if}
+  </div>
+  {#if error && ingests.length}
+    <div class="note bad" role="alert">Couldn't refresh the import history: {error}</div>
+  {/if}
+  {#if error && !ingests.length}
+    <div class="note bad">Couldn't load the import history: {error}</div>
+  {:else if loading}
+    <p class="muted">Loading…</p>
+  {:else if ingests.length === 0}
+    <p class="muted">No cards have been imported yet.</p>
+  {:else}
+    <div class="card flush">
       <div class="only-desktop" style="overflow-x:auto">
-        <table>
+        <table class="t">
           <thead>
             <tr><th>When</th><th>Card</th><th class="num">On card</th><th class="num">New</th><th class="num">Known</th><th class="num">Seen before</th><th>Status</th></tr>
           </thead>
@@ -128,15 +134,18 @@
         {/each}
       </ul>
       {#if more}
-        <p><button class="btn" disabled={busy} onclick={loadMore}>Load more</button></p>
+        <div class="card-foot">
+          <span class="spacer"></span>
+          <button class="btn sm" disabled={busy} onclick={loadMore}>Load more</button>
+        </div>
       {/if}
-    {/if}
-  </div>
+    </div>
+  {/if}
 {/if}
 
 <style>
   .list { list-style: none; margin: 0; padding: 0; }
-  .list li + li { border-top: 1px solid var(--line); }
-  .list a { display: flex; flex-direction: column; gap: 2px; padding: 10px 2px; color: var(--text); text-decoration: none; min-height: 44px; }
-  tbody tr:hover { background: var(--panel2); }
+  .list li + li { border-top: 1px solid var(--line-soft); }
+  .list a { display: flex; flex-direction: column; gap: 2px; padding: 10px 16px; color: var(--text); text-decoration: none; min-height: 44px; }
+  .card-foot { justify-content: flex-end; }
 </style>

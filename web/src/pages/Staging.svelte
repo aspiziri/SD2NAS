@@ -211,11 +211,13 @@
 
 <svelte:window {onkeydown} />
 
-<div class="row head">
-  <h1>Staging</h1>
-  <span class="spacer"></span>
-  <button class="btn" onclick={rescan} disabled={live.staging.rescanning}>{live.staging.rescanning ? 'Rescanning…' : 'Rescan staging'}</button>
-</div>
+<header class="pagehead">
+  <div class="titlerow">
+    <h1>Staging</h1>
+    <div class="acts"><button class="btn" onclick={rescan} disabled={live.staging.rescanning}>{live.staging.rescanning ? 'Rescanning…' : 'Rescan staging'}</button></div>
+  </div>
+  {#if data}<p class="sub">{plural(folders.length, 'folder', 'folders')} · {plural(totals.files, 'file', 'files')} · {formatBytes(totals.bytes)}</p>{/if}
+</header>
 {#if error && data}
   <div class="note bad" role="alert">Couldn't refresh staging: {error}</div>
 {/if}
@@ -224,7 +226,6 @@
 {:else if !data}
   <p class="muted">Loading…</p>
 {:else}
-  <p class="sub">{plural(folders.length, 'folder', 'folders')} · {plural(totals.files, 'file', 'files')} · {formatBytes(totals.bytes)}</p>
   {#if showQueue}
     <PromoteProgress {queue} {showLast} {cancelling} oncancel={cancelPromote} ondismiss={(j) => (dismissedJob = j.id)} />
   {/if}
@@ -245,9 +246,9 @@
     <div class="note warn">{plural(data.stale, 'folder has', 'folders have')} been in staging longer than {data.stale_after_days} days. Promote or cull {data.stale === 1 ? 'it' : 'them'}.</div>
   {/if}
   {#if data.untracked.length}
-    <div class="note warn row">
+    <div class="note warn inline">
       <span>Found {plural(data.untracked.length, 'folder', 'folders')} SD2NAS doesn't track yet: {data.untracked.join(', ')}.</span>
-      <button class="btn" onclick={rescan} disabled={live.staging.rescanning}>Rescan to add {data.untracked.length === 1 ? 'it' : 'them'}</button>
+      <button class="btn sm" onclick={rescan} disabled={live.staging.rescanning}>Rescan to add {data.untracked.length === 1 ? 'it' : 'them'}</button>
     </div>
   {/if}
   {#if folders.length === 0}
@@ -310,21 +311,24 @@
     {/snippet}
 
     <!-- The name link is the keyboard path; a click anywhere on a row is a mouse/touch shortcut. -->
-    <div class="selectable" use:longPressSelect={press}>
+    <div class="card flush selectable" use:longPressSelect={press}>
+      <div class="cols lgrid" aria-hidden="true"><span></span><span>Folder</span><span class="num">Files</span><span class="num">Size</span><span>Kinds</span><span>Status</span></div>
       <div class="rows">
         {#each sorted as f (f.id)}
           {@const key = String(f.id)}
           {@const hold = held.get(f.id)}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class="item" class:sel={selected.has(key)} class:held={!!hold} data-key={key} onclick={(e) => onFolderClick(e, f)}>
+          <div class="card-row lgrid item" class:sel={selected.has(key)} class:held={!!hold} data-key={key} onclick={(e) => onFolderClick(e, f)}>
             {@render checkbox(f, hold)}
             <div class="main">
               <a class="name" href="/staging/{f.id}">{f.name}</a>
               <div class="muted small">{dateRange(f.dates)}</div>
             </div>
+            <span class="num small cnum">{plural(f.files, 'file', 'files')}</span>
+            <span class="num small muted cnum">{formatBytes(f.bytes)}</span>
+            <span class="small kinds">{@render tags(f)}</span>
             <div class="meta small">
-              <span class="muted">{folderLine(f)}</span>
-              <span>{@render tags(f)}</span>
+              <span class="muted phline">{folderLine(f)}</span>
               <span class="muted">{f.age_days === 1 ? '1 day' : `${f.age_days} days`} old</span>
               {@render badges(f, hold)}
               {@render cancelBtn(hold)}
@@ -340,25 +344,27 @@
 
 
 <style>
-  .head { margin-bottom: 4px; }
-  .head h1 { margin: 0; }
   .check { display: grid; place-items: center; width: var(--hit); height: var(--hit); flex: none; cursor: pointer; }
   .name { font-weight: 600; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
   .name:hover { color: var(--accent); text-decoration: underline; }
   .warn { color: var(--warn); }
   .sortby { width: auto; min-width: 0; max-width: 100%; }
-  /* List view: one row per folder; the details wrap onto a second line on a phone. */
-  .rows { display: flex; flex-direction: column; gap: 8px; }
-  .item { display: grid; grid-template-columns: var(--hit) minmax(0, 1fr) minmax(0, 1.6fr); column-gap: 4px; align-items: center; min-height: var(--row-h);
-    background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 4px 12px 4px 2px; cursor: pointer; transition: border-color .1s; min-width: 0; }
-  .item:hover { border-color: var(--hover-line); }
-  .item.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .note.inline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .note.inline > span { flex: 1; min-width: 0; }
+  /* List view: one card, a row per folder in aligned columns; the details wrap under the name on a phone. */
+  .lgrid { grid-template-columns: var(--hit) minmax(0, 1.4fr) 80px 90px minmax(0, .9fr) minmax(0, 1.3fr); }
+  .rows > .item:first-child { border-top: 0; }
+  .item { cursor: pointer; }
   .item.held { opacity: .75; }
   .item .main { min-width: 0; padding: 6px 0; }
-  .meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; justify-content: flex-end; min-width: 0; }
+  .kinds { display: flex; flex-wrap: wrap; gap: 4px 0; }
+  .meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; min-width: 0; }
+  .phline { display: none; }
   .problems { margin: 6px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
   @media (max-width: 760px) {
-    .item { grid-template-columns: var(--hit) minmax(0, 1fr); }
-    .meta { grid-column: 2; justify-content: flex-start; padding: 0 0 8px; }
+    .lgrid { grid-template-columns: var(--hit) minmax(0, 1fr); row-gap: 2px; padding-bottom: 8px; }
+    .lgrid > :nth-child(n+3) { grid-column: 2; }
+    .lgrid .cnum { display: none; }
+    .phline { display: inline; }
   }
 </style>
