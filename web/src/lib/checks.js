@@ -709,8 +709,20 @@ export function stepsOf(change, findingID) {
   return steps.filter((s) => s.finding_id === findingID);
 }
 
-// changeFindings is how many findings a change fixed: one, or as many as its done steps name.
+// changeFindings is how many findings a change fixed: one, or as many as its
+// done steps name. A change of several listed with one of its findings
+// carries only that finding's steps, and the count (findings).
 export function changeFindings(change) {
+  if (change?.findings) return change.findings;
   const ids = new Set((change?.steps ?? []).filter((s) => s.state === 'done').map((s) => s.finding_id).filter(Boolean));
   return Math.max(1, ids.size);
+}
+
+// revertSteps is what the Revert dialog lists of a change: its done steps,
+// capped, and how many more go back with them (for a change of several
+// findings listed with one of them, the other findings' too).
+export function revertSteps(change, max = 8) {
+  const done = shownSteps((change?.steps ?? []).filter((s) => s.state === 'done'), max);
+  if (!change?.findings) return done;
+  return { shown: done.shown, more: Math.max(done.more, change.findings - done.shown.length) };
 }

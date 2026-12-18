@@ -293,6 +293,14 @@ test('Set date: eligible photos, the selection, the prefill, cameras, a change o
   assert.equal(stepsOf({ steps: [{ seq: 1 }, { seq: 2 }] }, 9).length, 2); // a change of one finding: every step
   assert.equal(changeFindings(several), 2); // the skipped step's finding stayed open
   assert.equal(changeFindings({ steps: [{ seq: 1 }] }), 1);
+  // As the Fixed tab lists a change of several: one finding's own step, and the count.
+  const listed = { findings: 12, steps: [{ seq: 3, finding_id: 4, state: 'done' }] };
+  assert.equal(changeFindings(listed), 12);
+  assert.deepEqual(stepsOf(listed, 4).map((s) => s.seq), [3]);
+  const { revertSteps } = await import('./checks.js');
+  assert.deepEqual([revertSteps(listed).shown.length, revertSteps(listed).more], [1, 11]);
+  const shift = { steps: Array.from({ length: 10 }, (_, i) => ({ seq: i + 1, state: 'done' })) };
+  assert.deepEqual([revertSteps(shift).shown.length, revertSteps(shift).more], [8, 2]);
 
   assert.equal(batchTitle({ check_id: 'set_date', files: [{ rel_path: `${bbq}/a.jpg` }] }), 'Set date · 2014-07-04 - BBQ');
   assert.match(lead(CHECKS.bad_dates, true), /^Set date… corrects/);

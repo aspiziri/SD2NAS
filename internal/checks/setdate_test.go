@@ -3,6 +3,7 @@ package checks
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path"
 	"strings"
 	"testing"
@@ -182,5 +183,89 @@ func TestSetDateLeavesAMovedPhoto(t *testing.T) {
 	}
 	if files := got.(SetDateInspect).Files; len(files) != 1 || files[0].Left != whyMoved || files[0].Kind != media.KindImage {
 		t.Errorf("a moved photo: %+v", files)
+	}
+}
+
+// fixedBulk stores n Bad capture dates findings in folder bbq, fixed by one
+// applied change whose steps name them (as a Set date of n photos leaves
+// them), and returns the change's id.
+func (e *env) fixedBulk(n int) int64 {
+	e.t.Helper()
+	ctx := e.t.Context()
+	var in []catalog.FindingInput
+	for i := range n {
+		rel := fmt.Sprintf("%s/2000-01-01 00.%02d.%02d.jpg", bbq, i/60, i%60)
+		sha := shaOf([]byte(rel))
+		b, err := json.Marshal(Finding{Folder: bbq, Reason: dateReset, Detail: "Camera reset date",
+			Members: []Member{{SHA256: sha, RelPath: rel, Size: 4 << 20, Kind: media.KindImage, Capture: "2000-01-01T00:00:00"}}})
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		in = append(in, catalog.FindingInput{Key: sha, Folder: bbq, Data: string(b)})
+	}
+	if err := e.db.ReplaceFindings(ctx, CheckBadDates, in, e.now, e.now); err != nil {
+		e.t.Fatal(err)
+	}
+	rows, _, err := e.db.Findings(ctx, CheckBadDates, catalog.FindingOpen, n)
+	if err != nil || len(rows) != n {
+		e.t.Fatalf("findings: %d, %v", len(rows), err)
+	}
+	cs := catalog.Changeset{Action: ActionSetDate, CheckID: CheckBadDates, FindingID: rows[0].ID, FindingKey: rows[0].Key,
+		Title: "Set the capture dates", CreatedAt: e.now}
+	for _, r := range rows {
+		f, err := decodeFinding(r)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		from := f.Members[0].RelPath
+		cs.Steps = append(cs.Steps, catalog.ChangeStep{Op: catalog.OpRewrite, From: from, To: strings.Replace(from, "2000-01-01", "2014-07-04", 1),
+			SHA256: f.Members[0].SHA256, Size: 4 << 20, Note: "2000-01-01 00:00:00 → 2014-07-04 00:00:00", FindingID: r.ID})
+	}
+	id, err := e.db.AddChangeset(ctx, cs)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.db.SetChangesetState(ctx, id, catalog.ChangePlanned, catalog.ChangeApplying); err != nil {
+		e.t.Fatal(err)
+	}
+	for i := range cs.Steps {
+		if err := e.db.SetStepState(ctx, id, i+1, catalog.StepPlanned, catalog.StepDone, ""); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	if err := e.db.FinishChangeset(ctx, id, catalog.ChangeApplying, catalog.ChangeApplied, e.now); err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}
+
+// The Fixed tab lists each finding a change of several fixed with its own
+// step and how many the change fixed, never every step of the change: its
+// response grows with the photos, not with their square (MYPR-608: 1,000
+// photos made 347 MB).
+func TestFixedFindingsOfABulkChangeStayFlat(t *testing.T) {
+	perFinding := map[int]float64{}
+	for _, n := range []int{10, 400} {
+		e := newEnv(t)
+		id := e.fixedBulk(n)
+		ff := e.findings(CheckBadDates, catalog.FindingFixed)
+		if len(ff) != n {
+			t.Fatalf("n=%d: %d fixed", n, len(ff))
+		}
+		for _, f := range ff {
+			c := f.Change
+			if c == nil || c.ID != id || c.Findings != n || len(c.Steps) != 1 || c.Steps[0].FindingID != f.ID || f.Key != f.Members[0].SHA256 {
+				t.Fatalf("n=%d: finding %d: key %q, change %+v", n, f.ID, f.Key, c)
+			}
+		}
+		b, err := json.Marshal(map[string]any{"findings": ff})
+		if err != nil {
+			t.Fatal(err)
+		}
+		perFinding[n] = float64(len(b)) / float64(n)
+		t.Logf("n=%d: %d bytes, %.0f a finding", n, len(b), perFinding[n])
+	}
+	if perFinding[400] > 1.2*perFinding[10] {
+		t.Errorf("a finding takes %.0f bytes in a change of 400, %.0f in one of 10: the response grows faster than the change", perFinding[400], perFinding[10])
 	}
 }

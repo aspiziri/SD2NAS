@@ -13,7 +13,7 @@
   import { prune } from '../lib/selection.js';
   import {
     CHECKS, checkTitle, checkState, progressPercent, runProblem, groupByFolder, defaultKeep, removals, removalBytes,
-    removalCount, actionToast, localDay, leadOf, handledCount, changeToast, bare, shownSteps, setDatePick, setDateNote, changeFindings,
+    removalCount, actionToast, localDay, leadOf, handledCount, changeToast, bare, setDatePick, setDateNote, changeFindings, revertSteps,
   } from '../lib/checks.js';
   import SelectionBar from '../components/SelectionBar.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -365,7 +365,7 @@
   <Dialog open={!!reverting} title="Revert this change?" onclose={() => !working && (reverting = null)} busy={working}>
     {#if reverting?.change}
       <p class="muted">{reverting.change.title}.</p>
-      {@const done = shownSteps(reverting.change.steps.filter((s) => s.state === 'done'), 8)}
+      {@const done = revertSteps(reverting.change, 8)}
       {#each done.shown as s (s.seq)}
         {#if s.op === 'rewrite' && s.to === s.from}
           <p class="mono small revert-step">{bare(s.from)} <span class="muted">(the original comes back)</span></p>

@@ -99,6 +99,11 @@ type Changeset struct {
 	Log        string       `json:"log,omitempty"` // the undo log, below the photos root
 	Steps      []ChangeStep `json:"steps"`
 	Left       []LeftOut    `json:"left,omitempty"` // files the plan leaves alone
+
+	// Findings is set where a change that fixed several findings (its steps
+	// name them, MYPR-608) is listed with one of them: how many its done
+	// steps fixed. Steps are then that finding's own, never stored.
+	Findings int `json:"findings,omitempty"`
 }
 
 // ArchivePath is one path the catalog lists under an archive folder: an

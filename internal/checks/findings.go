@@ -122,17 +122,62 @@ func (s *Service) Findings(ctx context.Context, id, state string) ([]Finding, in
 		if err != nil {
 			return nil, 0, err
 		}
+		own := ownSteps(changes)
 		for i := range out {
 			if c, ok := changes[out[i].ID]; ok {
-				out[i].Change = &c
 				out[i].Key = c.FindingKey // stored under catalog.FixedKey
-				if live := catalog.LiveKey(rows[i].Key, c.ID); live != "" {
-					out[i].Key = live // a change that fixed several findings (MYPR-608): each its own
+				if steps, ok := own[c.ID]; ok {
+					// A change that fixed several findings (MYPR-608) is listed with
+					// each finding's own steps and how many it fixed, so a list of
+					// its N findings carries N steps, not N×N.
+					c.Steps, c.Left, c.Findings = steps.of[out[i].ID], nil, steps.fixed
+					if c.Steps == nil {
+						c.Steps = []catalog.ChangeStep{}
+					}
 				}
+				if live := catalog.LiveKey(rows[i].Key, c.ID); live != "" {
+					out[i].Key = live // a change that fixed several findings: each its own
+				}
+				out[i].Change = &c
 			}
 		}
 	}
 	return out, total, nil
+}
+
+// stepsByFinding are a change's steps by the finding each fixes, and how
+// many findings its done steps fixed.
+type stepsByFinding struct {
+	of    map[int64][]catalog.ChangeStep
+	fixed int
+}
+
+// ownSteps indexes the steps of each change in changes whose steps name
+// their findings (MYPR-608), by changeset id; other changes are absent.
+func ownSteps(changes map[int64]catalog.Changeset) map[int64]stepsByFinding {
+	out := map[int64]stepsByFinding{}
+	for _, c := range changes {
+		if _, ok := out[c.ID]; ok {
+			continue
+		}
+		by := stepsByFinding{of: map[int64][]catalog.ChangeStep{}}
+		fixed := map[int64]bool{}
+		for _, st := range c.Steps {
+			if st.FindingID == 0 {
+				continue
+			}
+			by.of[st.FindingID] = append(by.of[st.FindingID], st)
+			if st.State == catalog.StepDone {
+				fixed[st.FindingID] = true
+			}
+		}
+		if len(by.of) == 0 {
+			continue
+		}
+		by.fixed = len(fixed)
+		out[c.ID] = by
+	}
+	return out
 }
 
 func decodeFinding(row catalog.Finding) (Finding, error) {
