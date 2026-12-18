@@ -148,6 +148,14 @@
 {#snippet missingRow(f)}<span class="mono">{f.card_path}</span> <span class="arrow">→</span> <span class="mono">{f.rel_path}</span>{/snippet}
 {#snippet clockRow(w)}<span class="mono">{w.card_path}</span>: {w.detail}{/snippet}
 {#snippet chev()}<span class="chev" aria-hidden="true">›</span>{/snippet}
+{#snippet reimportSeen()}
+  {#if importing}<span class="muted small wait">Wait for the running import to finish.</span>{/if}
+  <button class="btn sm" disabled={importing} onclick={() => { dialogError = ''; dialog = 'reimport'; }}>Re-import these anyway</button>
+{/snippet}
+{#snippet reimportMissing()}
+  {#if importing}<span class="muted small wait">Wait for the running import to finish.</span>{/if}
+  <button class="btn sm" disabled={importing} onclick={() => { dialogError = ''; dialog = 'reimportMissing'; }}>Re-import {plural(toRequest, 'missing file', 'missing files')}…</button>
+{/snippet}
 
 <header class="pagehead">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="/ingest">Card ingest</a></nav>
@@ -200,38 +208,38 @@
           </div>
         </details>
       {/if}
+      <!-- A row's action sits beside its summary, not inside it (no button nested in the summary's
+           toggle): over the row on a desktop, at the top of the opened row on a phone. -->
       {#if seenBefore.length}
-        <details>
-          <summary>
-            {@render chev()}<span class="t">{formatCount(seenBefore.length)} files were imported before but are no longer kept</span>
-            {#if forget?.reimportable}
-              {#if importing}<span class="muted small wait">Wait for the running import to finish.</span>{/if}
-              <button class="btn sm" disabled={importing} onclick={() => { dialogError = ''; dialog = 'reimport'; }}>Re-import these anyway</button>
-            {/if}
-          </summary>
-          <div class="dbody">
-            <p class="muted small">They were culled or discarded after an earlier import, so they're skipped and deleted shots don't come back.</p>
-            {@render fileList(seenBefore, pathRow)}
-          </div>
-        </details>
+        {@const act = !!forget?.reimportable}
+        <div class="drow" class:act class:waiting={act && importing}>
+          <details>
+            <summary>{@render chev()}<span class="t">{formatCount(seenBefore.length)} files were imported before but are no longer kept</span></summary>
+            <div class="dbody">
+              {#if act}<div class="ract phone">{@render reimportSeen()}</div>{/if}
+              <p class="muted small">They were culled or discarded after an earlier import, so they're skipped and deleted shots don't come back.</p>
+              {@render fileList(seenBefore, pathRow)}
+            </div>
+          </details>
+          {#if act}<div class="ract desk">{@render reimportSeen()}</div>{/if}
+        </div>
       {/if}
       {#if missing.length}
-        <details open>
-          <summary>
-            {@render chev()}<span class="t bad">{missingCopies(missing.length)}</span>
-            {#if forget && toRequest > 0}
-              {#if importing}<span class="muted small wait">Wait for the running import to finish.</span>{/if}
-              <button class="btn sm" disabled={importing} onclick={() => { dialogError = ''; dialog = 'reimportMissing'; }}>Re-import {plural(toRequest, 'missing file', 'missing files')}…</button>
-            {/if}
-          </summary>
-          <div class="dbody">
-            <p class="muted small">SD2NAS knows these files, but their copies in the archive are gone, so the card isn't safe to format. Keep it until you've found or restored them; the Archive index page lists the missing files.</p>
-            {#if forget && forget.restore_requested > 0}
-              <p class="small">{plural(forget.restore_requested, 'file', 'files')} will be imported again the next time you insert the card.</p>
-            {/if}
-            {@render fileList(missing, missingRow)}
-          </div>
-        </details>
+        {@const act = !!forget && toRequest > 0}
+        <div class="drow" class:act class:waiting={act && importing}>
+          <details open>
+            <summary>{@render chev()}<span class="t bad">{missingCopies(missing.length)}</span></summary>
+            <div class="dbody">
+              {#if act}<div class="ract phone">{@render reimportMissing()}</div>{/if}
+              <p class="muted small">SD2NAS knows these files, but their copies in the archive are gone, so the card isn't safe to format. Keep it until you've found or restored them; the Archive index page lists the missing files.</p>
+              {#if forget && forget.restore_requested > 0}
+                <p class="small">{plural(forget.restore_requested, 'file', 'files')} will be imported again the next time you insert the card.</p>
+              {/if}
+              {@render fileList(missing, missingRow)}
+            </div>
+          </details>
+          {#if act}<div class="ract desk">{@render reimportMissing()}</div>{/if}
+        </div>
       {/if}
       {#if failed.length}
         <details open>
@@ -320,7 +328,14 @@
   .titlerow h1 { flex: 0 1 auto; }
   /* The Details card: one disclosure per row, its list in an inset. */
   .dcard details { background: none; border-radius: 0; padding: 0; margin: 0; border-top: 1px solid var(--line-soft); }
-  .dcard details:first-child { border-top: 0; }
+  .dcard > details:first-child, .dcard > .drow:first-child > details { border-top: 0; }
+  /* A row with an action: the action is the summary's sibling, laid over the right of the row. */
+  .drow { position: relative; }
+  .drow.act summary { padding-right: 240px; }
+  .drow.act.waiting summary { padding-right: 500px; }
+  .ract { display: flex; align-items: center; gap: 10px; }
+  .ract.desk { position: absolute; top: 0; right: 12px; height: 52px; }
+  .ract.phone { display: none; }
   .dcard summary { list-style: none; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 52px; margin: 0; padding: 4px 12px 4px 16px; }
   .dcard summary::-webkit-details-marker { display: none; }
   .dcard summary .t { flex: 1; min-width: 0; }
@@ -336,7 +351,9 @@
   .forget .t { margin: 0; }
   @media (max-width: 760px) {
     .dbody { padding-left: 16px; }
-    .dcard summary .btn { flex: 1 0 100%; justify-content: center; }
-    .wait { flex-basis: 100%; }
+    .drow.act summary, .drow.act.waiting summary { padding-right: 12px; }
+    .ract.desk { display: none; }
+    .ract.phone { display: flex; flex-wrap: wrap; margin: 0 0 10px; }
+    .ract.phone .btn { flex: 1 0 100%; justify-content: center; }
   }
 </style>
