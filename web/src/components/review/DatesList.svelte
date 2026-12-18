@@ -1,12 +1,14 @@
 <script>
   // Bad capture dates (screen 07): photos grouped by folder, with their date
-  // and why it looks wrong. Dismiss folder dismisses a whole group.
+  // and why it looks wrong. Dismiss folder dismisses a whole group; on the
+  // Dismissed tab (MYPR-606) Open folder again and each photo's Open again
+  // bring them back.
   import Thumb from '../Thumb.svelte';
   import { plural } from '../../lib/messages.js';
   import { pickState, toggleAll } from '../../lib/selection.js';
   import { leaf, bare, fileName, extOf, dateReason, captureLabel } from '../../lib/checks.js';
 
-  let { groups, selected, ontoggle, onselect, ondismiss = null } = $props();
+  let { groups, selected, ontoggle, onselect, ondismiss = null, onopen = null } = $props();
 
   function indeterminate(node, on) {
     node.indeterminate = on;
@@ -28,6 +30,7 @@
         <div class="line small muted"><span class="mono">{bare(g.folder)}/</span><span>{plural(g.findings.length, 'photo', 'photos')}</span></div>
       </div>
       {#if ondismiss}<button class="btn link headact" onclick={() => ondismiss(ids)}>Dismiss folder</button>{/if}
+      {#if onopen}<button class="btn link headact" onclick={() => onopen(ids)}>Open folder again</button>{/if}
     </div>
     <div class="rows">
       {#each g.findings as f (f.id)}
@@ -43,6 +46,7 @@
               <span class="lname">{fileName(m.rel_path)}</span>
               <span class="lmeta"><span class:mono={!!m.capture_time}>{captureLabel(m)}</span><span class="pill warn">{dateReason(f)}</span></span>
             </div>
+            {#if onopen}<button class="btn link rowact" onclick={() => onopen([f.id])} aria-label="Open {fileName(m.rel_path)} again">Open again</button>{/if}
           </div>
         </div>
       {/each}

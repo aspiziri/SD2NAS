@@ -49,6 +49,8 @@ details.set[open] { flex-basis: 100%; margin-top: calc(-1 * var(--hit) + 7px); }
 .group { margin-bottom: 18px; }
 .group .head select { width: auto; min-width: 0; }
 .headact { flex: none; }
+/* The Dismissed tab's Open again, at the end of a list row (MYPR-606). */
+.review .rowact { flex: none; align-self: center; min-height: var(--hit); }
 
 /* HEIC/JPG pair card: the list row's selected treatment (Folder.svelte .lrow.sel)
    on a card holding two Thumbs. */

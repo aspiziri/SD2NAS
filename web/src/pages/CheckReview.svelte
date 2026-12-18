@@ -151,17 +151,21 @@
     }
   }
 
-  // dismissIds dismisses findings without touching the selection (Dismiss folder).
-  async function dismissIds(ids) {
+  // setIds dismisses (or opens again) findings without touching the selection:
+  // Dismiss folder, and the Dismissed tab's Open folder again and Open again.
+  async function setIds(path, verb, ids) {
     try {
-      const res = await api(`/api/checks/${id}/dismiss`, { method: 'POST', body: { ids } });
-      toast(`Dismissed ${plural(res.changed, 'finding', 'findings')}.`, 'ok');
+      const res = await api(`/api/checks/${id}/${path}`, { method: 'POST', body: { ids } });
+      toast(`${verb} ${plural(res.changed, 'finding', 'findings')}.`, 'ok');
     } catch (err) {
       toast(describeError(err), 'warn', 6000);
     } finally {
       load(shownChip);
     }
   }
+
+  const dismissIds = (ids) => setIds('dismiss', 'Dismissed', ids);
+  const openIds = (ids) => setIds('undismiss', 'Opened again', ids);
 
   async function quarantine() {
     working = true;
@@ -293,6 +297,7 @@
         <h2>All {formatCount(handledCount(sum))} handled</h2>
         <p class="muted">{formatCount(sum.resolved)} quarantined, {formatCount(sum.dismissed)} dismissed{sum.fixed ? `, ${formatCount(sum.fixed)} fixed` : ''}.</p>
         {#if sum.resolved}<a class="btn" href="/archive/checks/quarantine">Open quarantine →</a>{/if}
+        {#if sum.dismissed}<button class="btn" onclick={() => (chip = 'dismissed')}>See dismissed →</button>{/if}
       {:else}
         <h2>No {meta.title.toLowerCase()} found</h2>
         <p class="muted">Last run {formatWhen(sum.last.finished_at)} checked {plural(sum.last.checked, 'file', 'files')}.</p>
@@ -332,9 +337,11 @@
       {:else if id === 'broken'}
         <BrokenList findings={shown} {selected} ontoggle={toggle} />
       {:else if id === 'bad_dates'}
-        <DatesList {groups} {selected} ontoggle={toggle} onselect={setSelected} ondismiss={shownChip === 'dismissed' ? null : dismissIds} />
+        <DatesList {groups} {selected} ontoggle={toggle} onselect={setSelected} ondismiss={shownChip === 'dismissed' ? null : dismissIds}
+          onopen={shownChip === 'dismissed' ? openIds : null} />
       {:else if id === 'folder_dates'}
-        <MismatchList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' || shownChip === 'possible' ? openAction : null} />
+        <MismatchList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' || shownChip === 'possible' ? openAction : null}
+          onopen={shownChip === 'dismissed' ? openIds : null} />
       {:else if id === 'old_names'}
         <NamesList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' ? openAction : null} onnever={setNever} />
       {/if}
