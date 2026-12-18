@@ -2,7 +2,8 @@
   // Bad capture dates (screen 07): photos grouped by folder, with their date
   // and why it looks wrong. Dismiss folder dismisses a whole group; on the
   // Dismissed tab (MYPR-606) Open folder again and each photo's Open again
-  // bring them back.
+  // bring them back. A folder's name folds its photos away (MYPR-607) so a long
+  // one can be skipped; that's this list's state only, gone on a reload.
   import Thumb from '../Thumb.svelte';
   import { plural } from '../../lib/messages.js';
   import { pickState, toggleAll } from '../../lib/selection.js';
@@ -10,29 +11,39 @@
 
   let { groups, selected, ontoggle, onselect, ondismiss = null, onopen = null } = $props();
 
+  const uid = $props.id();
+  let folded = $state(new Set());
+  function fold(folder) {
+    const next = new Set(folded);
+    if (!next.delete(folder)) next.add(folder);
+    folded = next;
+  }
+
   function indeterminate(node, on) {
     node.indeterminate = on;
     return { update: (v) => (node.indeterminate = v) };
   }
 </script>
 
-{#each groups as g (g.folder)}
+{#each groups as g, i (g.folder)}
   {@const ids = g.findings.map((f) => f.id)}
   {@const pick = pickState(selected, ids)}
-  <div class="group">
+  {@const open = !folded.has(g.folder)}
+  <div class="group" class:folded={!open}>
     <div class="head" class:all={pick.state === 'all'}>
       <label class="check">
         <input type="checkbox" checked={pick.state === 'all'} use:indeterminate={pick.state === 'some'}
           onchange={() => onselect(toggleAll(selected, ids))} aria-label="Select every photo in {leaf(g.folder)}" />
       </label>
-      <div class="title">
-        <div class="name">{leaf(g.folder)}</div>
-        <div class="line small muted"><span class="mono">{bare(g.folder)}/</span><span>{plural(g.findings.length, 'photo', 'photos')}</span></div>
-      </div>
+      <button class="title fold" onclick={() => fold(g.folder)} aria-expanded={open} aria-controls={open ? `${uid}-rows-${i}` : undefined}>
+        <span class="name">{leaf(g.folder)}</span>
+        <span class="line small muted"><span class="mono">{bare(g.folder)}/</span><span>{plural(g.findings.length, 'photo', 'photos')}</span></span>
+        <span class="chev" aria-hidden="true">▾</span>
+      </button>
       {#if ondismiss}<button class="btn link headact" onclick={() => ondismiss(ids)}>Dismiss folder</button>{/if}
       {#if onopen}<button class="btn link headact" onclick={() => onopen(ids)}>Open folder again</button>{/if}
     </div>
-    <div class="rows">
+    {#if open}<div class="rows" id="{uid}-rows-{i}">
       {#each g.findings as f (f.id)}
         {@const on = selected.has(f.id)}
         {@const m = f.members[0]}
@@ -50,6 +61,6 @@
           </div>
         </div>
       {/each}
-    </div>
+    </div>{/if}
   </div>
 {/each}

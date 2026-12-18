@@ -146,6 +146,15 @@ details.set[open] { flex-basis: 100%; margin-top: calc(-1 * var(--hit) + 7px); }
 .review .head .title { flex: 1; min-width: 0; padding: 4px 0; }
 .review .head .name { font-weight: 600; overflow-wrap: anywhere; }
 .review .head .line { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; }
+/* Bad capture dates (MYPR-607): the folder's name and counts fold its photos away. */
+.review .head .fold { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; min-height: var(--hit);
+  background: none; border: 0; padding: 4px 0; margin: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.review .head .fold .name { display: block; grid-column: 1; }
+.review .head .fold .line { grid-column: 1; }
+.review .head .fold .chev { grid-column: 2; grid-row: 1 / span 2; width: 24px; text-align: center; color: var(--muted); transition: transform .15s; }
+.review .group.folded { margin-bottom: 8px; }
+.review .group.folded .head { margin-bottom: 0; }
+.review .group.folded .chev { transform: rotate(-90deg); }
 .pair .lpick { flex: none; width: var(--hit); padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; color: inherit; }
 .pair .lpick .box { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; border: 2px solid var(--muted); color: transparent; }
 .pair .lpick .box.on { background: var(--accent); border-color: var(--accent); color: #fff; }
