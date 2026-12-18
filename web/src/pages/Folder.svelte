@@ -237,7 +237,26 @@
 
 <svelte:window {onpopstate} {onkeydown} onclick={onwindowclick} />
 
-<p><a href="/staging" class="btn">← Staging</a></p>
+<header class="pagehead">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="/staging">Staging</a></nav>
+  {#if data && !gone}
+    {@const f = data.folder}
+    <div class="titlerow" class:open={menu}>
+      <h1>{f.name}</h1>
+      <div class="acts">
+        {#if hold}
+          <span class="pill live">{hold.state === 'moving' ? 'Promoting…' : 'Waiting to promote'}</span>
+          {#if hold.cancellable}
+            <button class="btn" disabled={cancel.job === hold.job} onclick={() => cancelPromote(live.promote.queued.find((j) => j.id === hold.job))}>Cancel</button>
+          {/if}
+        {:else}
+          <FolderMenu folder={f} open={menu} onmenu={(on) => (menu = on)} onaction={folderAction} />
+        {/if}
+      </div>
+    </div>
+    <p class="sub">{dateRange(f.dates)} · {plural(f.files, 'file', 'files')} · {formatBytes(f.bytes)}</p>
+  {/if}
+</header>
 
 {#if gone}
   <div class="note warn">This folder no longer exists: it was merged, moved, promoted or culled. <a href="/staging">Back to staging</a></div>
@@ -247,18 +266,6 @@
   <p class="muted">Loading…</p>
 {:else}
   {@const f = data.folder}
-  <div class="titlerow" class:open={menu}>
-    <h1>{f.name}</h1>
-    {#if hold}
-      <span class="pill live">{hold.state === 'moving' ? 'Promoting…' : 'Waiting to promote'}</span>
-      {#if hold.cancellable}
-        <button class="btn" disabled={cancel.job === hold.job} onclick={() => cancelPromote(live.promote.queued.find((j) => j.id === hold.job))}>Cancel</button>
-      {/if}
-    {:else}
-      <FolderMenu folder={f} open={menu} onmenu={(on) => (menu = on)} onaction={folderAction} />
-    {/if}
-  </div>
-  <p class="sub">{dateRange(f.dates)} · {plural(f.files, 'file', 'files')} · {formatBytes(f.bytes)}</p>
   {#if f.files > MAX_SHIFT_FILES}<p class="muted small">{TOO_MANY}</p>{/if}
   {#if error}
     <div class="note bad" role="alert">Couldn't refresh this folder: {error}</div>
@@ -275,13 +282,13 @@
   <div class="toolbar row" class:hidden-phone={selecting}>
     <div class="chips">
       {#each kindChips(f.counts) as c (c.kind)}
-        <button class="chip" class:on={shownKind === c.kind} onclick={() => (kind = c.kind)}>{c.label} {c.count}</button>
+        <button class="chip" class:on={shownKind === c.kind} onclick={() => (kind = c.kind)}>{c.label} <span class="n">{c.count}</span></button>
       {/each}
     </div>
-    <span class="spacer"></span>
     <ViewSwitch label="View" options={VIEWS} value={view} onchange={setView} />
+    <span class="spacer"></span>
     {#if inArchive.length && !selecting}
-      <button class="btn" onclick={selectInArchive}>Select {inArchive.length} in archive</button>
+      <button class="btn link" onclick={selectInArchive}>Select {inArchive.length} in archive</button>
     {:else if !selecting}
       <span class="muted small only-desktop">Ctrl-click or tick files to select them</span>
       <span class="muted small only-phone">Long-press to select; drag to select more</span>
@@ -291,7 +298,7 @@
     <p class="muted">No files here.</p>
   {:else}
     {#if view === 'list'}
-      <div class="rows selectable" class:selecting use:longPressSelect={press}>
+      <div class="card flush rows selectable" class:selecting use:longPressSelect={press}>
         {#each files as file, i (file.sha256)}
           {@const on = selected.has(file.sha256)}
           <div class="lrow" class:sel={on} data-key={file.sha256}>
@@ -333,17 +340,18 @@
 <style>
   .warn { color: var(--warn); }
   /* The name, then the folder's own actions; the name wraps, the buttons don't. */
-  .titlerow { position: relative; display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .titlerow { position: relative; }
   .titlerow.open { z-index: 7; } /* its menu over the sticky toolbar or selection bar */
-  .titlerow h1 { flex: 1; min-width: 0; margin: 0; }
-  /* List view: a 56 px thumbnail, then the name and details. The tick is its own 44 px target. */
-  .rows { display: flex; flex-direction: column; gap: 4px; }
-  .lrow { display: flex; align-items: center; min-height: var(--row-h); min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
-  .lrow.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  /* List view: one card, a row per file (Tidy 2.5): tick, 84 px thumbnail, then the name and details. */
+  .rows { display: flex; flex-direction: column; }
+  .lrow { display: flex; align-items: center; min-height: var(--row-h); min-width: 0; border-top: 1px solid var(--line-soft); }
+  .lrow:first-child { border-top: 0; }
+  .lrow:hover { background: rgba(255,255,255,.025); }
+  .lrow.sel { background: rgba(79,156,249,.07); }
   .lpick { flex: none; width: var(--hit); align-self: stretch; min-height: var(--row-h); padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; }
   .box { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; border: 2px solid var(--muted); color: transparent; }
   .box.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .lbody { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; background: none; border: 0; padding: 0 10px 0 0; color: inherit; font: inherit; text-align: left; cursor: pointer; min-height: var(--row-h); }
+  .lbody { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; background: none; border: 0; padding: 6px 12px 6px 0; color: inherit; font: inherit; text-align: left; cursor: pointer; min-height: var(--row-h); }
   .lbody:hover .lname { color: var(--accent); }
   .lthumb { flex: none; width: 84px; padding: 0; }
   .linfo { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px 0; }
@@ -352,5 +360,6 @@
   .rows.selecting .lbody { cursor: pointer; }
   @media (max-width: 760px) {
     .hidden-phone { display: none; }
+    .lthumb { width: 64px; }
   }
 </style>

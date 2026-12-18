@@ -261,10 +261,10 @@
       </div>
       {#if planError}<div class="note bad" role="alert">{planError}</div>{/if}
       {#if current}
-        <ul class="steps" aria-label="Old and new capture dates">
+        <ul class="steps inset" aria-label="Old and new capture dates">
           {#each steps.shown as s (s.seq)}
             <li>
-              <span class="mono name">{leaf(s.from)}{#if s.to !== s.from}{' '}<span aria-label="renamed to">→</span> {leaf(s.to)}{/if}</span>
+              <span class="mono name">{leaf(s.from)}{#if s.to !== s.from}{' '}<span class="arrow" aria-label="renamed to">→</span> {leaf(s.to)}{/if}</span>
               <span class="mono muted when">{s.note}</span>
             </li>
           {/each}
@@ -314,9 +314,8 @@
   .dt { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px; font: inherit; width: 100%; min-height: var(--hit); box-sizing: border-box; }
   @media (pointer: coarse) { .num input, .dt { font-size: 16px; } } /* as app.css: iOS Safari zooms into smaller fields */
   .status { min-height: 1.4em; margin: 4px 0 8px; }
-  .steps { list-style: none; padding: 0; margin: 0 0 6px; max-height: 32dvh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
-  .steps li { display: grid; gap: 2px; padding: 6px 10px; border-top: 1px solid var(--line); }
-  .steps li:first-child { border-top: 0; }
+  .steps { list-style: none; padding: 0; margin: 0 0 6px; max-height: 32dvh; overflow: auto; }
+  .steps li { display: grid; gap: 2px; padding: 6px 12px; }
   .steps .name, .steps .when { overflow-wrap: anywhere; font-size: 12px; }
   @media (max-width: 760px) {
     .amount { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-left: 0; }

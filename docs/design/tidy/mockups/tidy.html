@@ -1,0 +1,8 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>A · Tidy</title>
+<link rel="stylesheet" href="shared.css?v=4"><link rel="stylesheet" href="tidy.css?v=4"></head>
+<body><script src="shared.js?v=4"></script><script src="tidy-pages.js?v=4"></script><script src="tidy-pages2.js?v=4"></script><script>
+const key = new URLSearchParams(location.search).get('p');
+const [body, tab, foot] = PAGES[key]();
+shell('Direction A · Tidy', key, body, tab, foot);
+</script></body></html>

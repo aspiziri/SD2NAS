@@ -182,9 +182,9 @@
   }
 </script>
 
-<Dialog open={!!finding} title="Shift times" onclose={close} busy={applying}>
+<Dialog open={!!finding} title="Shift times" sub={finding ? leaf(finding.folder) : ''} onclose={close} busy={applying}>
   {#if finding}
-    <p class="muted small lead">{leaf(finding.folder)}: pick the camera whose clock was wrong. Its files' capture dates are corrected inside the files, by the same amount.</p>
+    <p class="muted small lead">Pick the camera whose clock was wrong. Its files' capture dates are corrected inside the files, by the same amount.</p>
     {#if infoError}
       <div class="note bad" role="alert">{infoError}</div>
     {:else if !info}
@@ -192,10 +192,12 @@
     {:else}
       <fieldset class="dests">
         <legend class="f">Camera</legend>
+        <div class="inset cams">
         {#each cams as c, i (c.camera)}
           <label class="dest"><input type="radio" name="st-camera" checked={camera === i} onchange={() => pickCamera(i)} disabled={c.shiftable === 0} />
             <span>{shiftCameraLine(c)}</span></label>
         {/each}
+        </div>
       </fieldset>
 
       <fieldset class="dests how">
@@ -244,10 +246,10 @@
       </div>
       {#if planError}<div class="note bad" role="alert">{planError}</div>{/if}
       {#if current}
-        <ul class="steps" aria-label="Old and new capture times">
+        <ul class="steps inset" aria-label="Old and new capture times">
           {#each steps.shown as s (s.seq)}
             <li>
-              <span class="mono name">{leaf(s.from)}{#if s.to !== s.from}{' '}<span aria-label="renamed to">→</span> {leaf(s.to)}{/if}</span>
+              <span class="mono name">{leaf(s.from)}{#if s.to !== s.from}{' '}<span class="arrow" aria-label="renamed to">→</span> {leaf(s.to)}{/if}</span>
               <span class="mono muted when">{s.note}</span>
             </li>
           {/each}
@@ -291,9 +293,11 @@
   .dt { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px; font: inherit; width: 100%; min-height: var(--hit); box-sizing: border-box; }
   @media (pointer: coarse) { .num input, .dt { font-size: 16px; } } /* as app.css: iOS Safari zooms into smaller fields */
   .status { min-height: 1.4em; margin: 4px 0 8px; }
-  .steps { list-style: none; padding: 0; margin: 0 0 6px; max-height: 32dvh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
-  .steps li { display: grid; gap: 2px; padding: 6px 10px; border-top: 1px solid var(--line); }
-  .steps li:first-child { border-top: 0; }
+  /* Tidy 2.12: the camera choice and the preview are insets. */
+  .cams { padding: 0 12px; }
+  .cams .dest + .dest { border-top: 1px solid var(--line-soft); }
+  .steps { list-style: none; padding: 0; margin: 0 0 6px; max-height: 32dvh; overflow: auto; }
+  .steps li { display: grid; gap: 2px; padding: 6px 12px; }
   .steps .name, .steps .when { overflow-wrap: anywhere; font-size: 12px; }
   @media (max-width: 760px) {
     .amount { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-left: 0; }

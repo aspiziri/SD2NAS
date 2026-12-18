@@ -4,8 +4,8 @@
   // given. Used by a Timeline folder header and the Folder page's title row
   // (MYPR-476). Rename and Promote → are buttons on a desktop, the rest sit in
   // ⋯; on a phone only ⋯ shows, with everything in it, so the name keeps the
-  // width. Plain .btn, not .primary: a page of folders would be a column of
-  // blue. The page owns which menu is open (open, onmenu) and closes it on
+  // width. Promote → is accent-bordered, not .primary: a page of folders
+  // would be a column of blue. The page owns which menu is open (open, onmenu) and closes it on
   // Escape or a click outside .more.
   import { MAX_SHIFT_FILES } from '../lib/shift.js';
   import { folderDate, isMonthFolder } from '../lib/naming.js';
@@ -24,7 +24,7 @@
 </script>
 
 <button class="btn wide" onclick={() => act('rename')}>Rename</button>
-<button class="btn wide" onclick={() => act('promote')}>Promote →</button>
+<button class="btn wide accent" onclick={() => act('promote')}>Promote →</button>
 <div class="more">
   <button class="btn" aria-label="More for {f.name}" aria-haspopup="menu" aria-expanded={open} onclick={() => onmenu(!open)}>⋯</button>
   {#if open}

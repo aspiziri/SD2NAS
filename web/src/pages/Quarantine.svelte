@@ -109,15 +109,15 @@
   }
 </script>
 
-<div class="back"><a class="btn" href="/archive/checks">← Checks</a></div>
-<div class="titlerow">
-  <h1>Quarantine</h1>
-  {#if allIds.length}<button class="btn danger" disabled={working} onclick={() => askPurge(allIds)}>Purge all…</button>{/if}
-</div>
-<p class="sub">
-  {#if data}{plural(data.files, 'file', 'files')} · {formatBytes(data.bytes)} in{' '}{/if}<span class="mono">Management/SD2NAS/Quarantine/</span>.
-  They're outside Archive/, so the index and Capture One don't see them. Nothing is deleted until you purge.
-</p>
+<header class="pagehead">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="/archive">Archive</a><span aria-hidden="true">/</span><a href="/archive/checks">Checks</a></nav>
+  <div class="titlerow">
+    <h1>Quarantine</h1>
+    {#if allIds.length}<div class="acts"><button class="btn danger" disabled={working} onclick={() => askPurge(allIds)}>Purge all…</button></div>{/if}
+  </div>
+  <p class="sub">{#if data}{plural(data.files, 'file', 'files')} · {formatBytes(data.bytes)} in{' '}{/if}<span class="mono">Management/SD2NAS/Quarantine/</span>.</p>
+  <p class="hint">They're outside Archive/, so the index and Capture One don't see them. Nothing is deleted until you purge.</p>
+</header>
 
 {#if error}<div class="note bad" role="alert">{data ? "Couldn't refresh the quarantine: " : "Couldn't load the quarantine: "}{error}</div>{/if}
 
@@ -137,19 +137,20 @@
   {#each batches as b (key(b))}
     {@const ids = b.files.map((f) => f.id)}
     {@const open = expanded.has(key(b))}
-    <section class="card batch">
-      <div class="bhead">
+    <section class="card flush batch">
+      <div class="card-head">
         <div class="t">
-          <h2>{b.day} · {batchTitle(b)}</h2>
-          <div class="muted small">{batchLine(b)}</div>
+          <h2 class="name">{b.day} · {batchTitle(b)}</h2>
+          <div class="line">{batchLine(b)}</div>
         </div>
-        <div class="bacts">
-          {#if !b.changeset_id}<button class="btn" disabled={working} onclick={() => restore(ids)}>Restore all</button>{/if}
-          <button class="btn danger" disabled={working} onclick={() => askPurge(ids)}>Purge…</button>
+        <div class="acts">
+          {#if !b.changeset_id}<button class="btn sm" disabled={working} onclick={() => restore(ids)}>Restore all</button>{/if}
+          <button class="btn sm danger" disabled={working} onclick={() => askPurge(ids)}>Purge…</button>
         </div>
       </div>
+      <div class="card-body">
       {#if b.changeset_id}
-        <p class="muted small">The originals of a Shift times change (or the shifted files its revert set aside). Revert the change on Folder/date mismatch's Fixed tab to put the originals back; once purged, they can't come back.</p>
+        <p class="hint">The originals of a Shift times change (or the shifted files its revert set aside). Revert the change on Folder/date mismatch's Fixed tab to put the originals back; once purged, they can't come back.</p>
       {/if}
       <div class="tiles">
         {#each open ? b.files : b.files.slice(0, SHOW) as f (f.id)}
@@ -164,11 +165,12 @@
           </div>
         {/each}
       </div>
+      </div>
       {#if b.files.length > SHOW}
-        <p class="muted small more">
+        <div class="card-foot">
           {#if open}<button class="btn link" onclick={() => toggleExpanded(key(b))}>Show fewer</button>
-          {:else}…and {formatCount(b.files.length - SHOW)} more.{' '}<button class="btn link" onclick={() => toggleExpanded(key(b))}>Show all</button>{/if}
-        </p>
+          {:else}<span>…and {formatCount(b.files.length - SHOW)} more.</span><button class="btn link" onclick={() => toggleExpanded(key(b))}>Show all</button>{/if}
+        </div>
       {/if}
     </section>
   {/each}
@@ -196,6 +198,4 @@
   {/snippet}
 </Dialog>
 
-<style>
-  .more { margin: 8px 0 0; }
-</style>
+

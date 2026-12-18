@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { api } from '../lib/api.js';
-  import { describeError } from '../lib/messages.js';
+  import { describeError, plural } from '../lib/messages.js';
   import { toast } from '../lib/toast.svelte.js';
   import { FIELDS, changedKeys, fieldOfError, checkField } from '../lib/settings.js';
   import { loadPref, savePref, PATTERN_KEY } from '../lib/prefs.js';
@@ -118,138 +118,180 @@
   }
 </script>
 
-<h1>Settings</h1>
-<p class="sub">Changes apply at once. Save sends only what you changed.</p>
+{#snippet saveButtons()}
+  <button class="btn" onclick={discard} disabled={!dirty || saving}>Discard</button>
+  <button class="btn primary" onclick={save} disabled={!dirty || saving}>{saving ? 'Saving…' : 'Save changes'}</button>
+{/snippet}
 
-{#snippet hint(key)}
+<header class="pagehead">
+  <div class="titlerow">
+    <h1>Settings</h1>
+    {#if loaded}
+      <div class="acts many">
+        {#if dirty}<span class="muted small unsaved">{plural(Object.keys(changed).length, 'unsaved change', 'unsaved changes')}</span>{/if}
+        {@render saveButtons()}
+      </div>
+    {/if}
+  </div>
+  <p class="sub">Changes apply at once. Save sends only what you changed.</p>
+</header>
+
+<!-- One row per setting (Tidy 2.13): label and help | the control | its default, and "Changed" while it differs from what's saved. -->
+{#snippet label(key)}
+  <div class="lbl"><label for="s-{key}">{FIELDS[key].label}</label><span class="help">{FIELDS[key].help}</span></div>
+{/snippet}
+{#snippet state(key)}
+  <div class="state"><span>Default {defaults[key]}</span>{#if key in changed}<span class="changed">● Changed</span>{/if}</div>
+{/snippet}
+{#snippet error(key)}
   {@const msg = problem(key)}
-  <div class="muted small">{FIELDS[key].help} Default {defaults[key]}.</div>
   {#if msg}<div class="field-error" role="alert">{msg}</div>{/if}
 {/snippet}
 
 {#if loadError}
-  <div class="note bad" role="alert">{loaded ? "Could not refresh the settings: " : ""}{loadError} <button class="btn" onclick={load}>Retry</button></div>
+  <div class="note bad" role="alert">{loaded ? "Could not refresh the settings: " : ""}{loadError} <button class="btn sm" onclick={load}>Retry</button></div>
 {/if}
 {#if !loaded}
   {#if !loadError}<p class="muted">Loading…</p>{/if}
 {:else}
   <fieldset class="plain" disabled={saving}>
-  <div class="card">
-    <h2>Imports</h2>
-    <div class="form2">
-      <div>
-        <label class="f" for="s-day_starts_at">{FIELDS.day_starts_at.label}</label>
-        <input id="s-day_starts_at" type="time" bind:value={form.day_starts_at} oninput={() => edit('day_starts_at')} />
-        {@render hint('day_starts_at')}
-      </div>
-      <div>
-        <label class="f" for="s-verify_known">{FIELDS.verify_known.label}</label>
+  <div class="sec"><h2>Imports</h2></div>
+  <div class="card flush">
+    <div class="srow">
+      {@render label('day_starts_at')}
+      <div class="ctl"><input id="s-day_starts_at" type="time" bind:value={form.day_starts_at} oninput={() => edit('day_starts_at')} />{@render error('day_starts_at')}</div>
+      {@render state('day_starts_at')}
+    </div>
+    <div class="srow">
+      {@render label('verify_known')}
+      <div class="ctl">
         <select id="s-verify_known" bind:value={form.verify_known} onchange={() => edit('verify_known')}>
           <option value="quick">Quick</option>
           <option value="full">Full</option>
         </select>
-        {@render hint('verify_known')}
+        {@render error('verify_known')}
       </div>
-      <div>
-        <label class="f" for="s-free_space_reserve_gb">{FIELDS.free_space_reserve_gb.label}</label>
-        <input id="s-free_space_reserve_gb" type="text" inputmode="numeric" bind:value={form.free_space_reserve_gb} oninput={() => edit('free_space_reserve_gb')} />
-        {@render hint('free_space_reserve_gb')}
-      </div>
+      {@render state('verify_known')}
+    </div>
+    <div class="srow">
+      {@render label('free_space_reserve_gb')}
+      <div class="ctl"><input id="s-free_space_reserve_gb" type="text" inputmode="numeric" bind:value={form.free_space_reserve_gb} oninput={() => edit('free_space_reserve_gb')} />{@render error('free_space_reserve_gb')}</div>
+      {@render state('free_space_reserve_gb')}
     </div>
   </div>
 
-  <div class="card">
-    <h2>Staging</h2>
-    <div class="form2">
-      <div>
-        <label class="f" for="s-staging_warn_days">{FIELDS.staging_warn_days.label}</label>
-        <input id="s-staging_warn_days" type="text" inputmode="numeric" bind:value={form.staging_warn_days} oninput={() => edit('staging_warn_days')} />
-        {@render hint('staging_warn_days')}
-      </div>
-      <div>
-        <label class="f" for="s-staging_notice_at">{FIELDS.staging_notice_at.label}</label>
-        <input id="s-staging_notice_at" type="time" bind:value={form.staging_notice_at} oninput={() => edit('staging_notice_at')} />
-        {@render hint('staging_notice_at')}
-      </div>
+  <div class="sec"><h2>Staging</h2></div>
+  <div class="card flush">
+    <div class="srow">
+      {@render label('staging_warn_days')}
+      <div class="ctl"><input id="s-staging_warn_days" type="text" inputmode="numeric" bind:value={form.staging_warn_days} oninput={() => edit('staging_warn_days')} />{@render error('staging_warn_days')}</div>
+      {@render state('staging_warn_days')}
+    </div>
+    <div class="srow">
+      {@render label('staging_notice_at')}
+      <div class="ctl"><input id="s-staging_notice_at" type="time" bind:value={form.staging_notice_at} oninput={() => edit('staging_notice_at')} />{@render error('staging_notice_at')}</div>
+      {@render state('staging_notice_at')}
     </div>
   </div>
 
-  <div class="card">
-    <h2>Archive index</h2>
-    <div class="form2">
-      <div>
-        <label class="f" for="s-archive_rescan_at">{FIELDS.archive_rescan_at.label}</label>
-        <input id="s-archive_rescan_at" type="time" bind:value={form.archive_rescan_at} oninput={() => edit('archive_rescan_at')} />
-        {@render hint('archive_rescan_at')}
+  <div class="sec"><h2>Archive index</h2></div>
+  <div class="card flush">
+    <div class="srow">
+      {@render label('archive_rescan_at')}
+      <div class="ctl"><input id="s-archive_rescan_at" type="time" bind:value={form.archive_rescan_at} oninput={() => edit('archive_rescan_at')} />{@render error('archive_rescan_at')}</div>
+      {@render state('archive_rescan_at')}
+    </div>
+    <div class="srow">
+      <div class="lbl">
+        <label for="s-backup_dir">{FIELDS.backup_dir.label}</label>{#if backupIsDefault && form.backup_dir === loaded.backup_dir}{' '}<span class="pill">(default)</span>{/if}
+        <span class="help">{FIELDS.backup_dir.help}</span>
       </div>
-      <div>
-        <label class="f" for="s-backup_dir">{FIELDS.backup_dir.label}{#if backupIsDefault && form.backup_dir === loaded.backup_dir}{' '}<span class="pill">(default)</span>{/if}</label>
+      <div class="ctl">
         <div class="row nowrap">
           <input id="s-backup_dir" type="text" bind:value={form.backup_dir} oninput={() => edit('backup_dir')} spellcheck="false" autocapitalize="off" />
           <button class="btn" type="button" onclick={() => { form.backup_dir = ''; edit('backup_dir'); }} disabled={form.backup_dir === ''}>Use default</button>
         </div>
         {#if form.backup_dir === ''}<div class="muted small">Saving an empty folder puts the backups in the default place.</div>{/if}
-        {@render hint('backup_dir')}
+        {@render error('backup_dir')}
       </div>
-      <div class="wide">
-        <label class="f" for="s-archive_skip">{FIELDS.archive_skip.label}</label>
-        <textarea id="s-archive_skip" rows="3" bind:value={form.archive_skip} oninput={() => edit('archive_skip')} spellcheck="false" autocapitalize="off"></textarea>
-        {@render hint('archive_skip')}
-      </div>
+      {@render state('backup_dir')}
+    </div>
+    <div class="srow">
+      {@render label('archive_skip')}
+      <div class="ctl"><textarea id="s-archive_skip" rows="3" bind:value={form.archive_skip} oninput={() => edit('archive_skip')} spellcheck="false" autocapitalize="off"></textarea>{@render error('archive_skip')}</div>
+      {@render state('archive_skip')}
     </div>
   </div>
 
-  <div class="card">
-    <h2>Archive changes</h2>
-    <label class="switch" for="s-archive_changes">
-      <input id="s-archive_changes" type="checkbox" checked={form.archive_changes === 'on'}
-        onchange={(e) => { form.archive_changes = e.currentTarget.checked ? 'on' : 'off'; edit('archive_changes'); }} />
-      <span>{FIELDS.archive_changes.label}</span>
-    </label>
-    <div class="muted small">{FIELDS.archive_changes.help} Off by default: with it off, the checks only list what they find.</div>
-    {#if problem('archive_changes')}<div class="field-error" role="alert">{problem('archive_changes')}</div>{/if}
+  <div class="sec"><h2>Archive changes</h2></div>
+  <div class="card flush">
+    <div class="srow">
+      <div class="lbl">
+        <label for="s-archive_changes">{FIELDS.archive_changes.label}</label>
+        <span class="help">{FIELDS.archive_changes.help} Off by default: with it off, the checks only list what they find.</span>
+      </div>
+      <div class="ctl">
+        <label class="switch" for="s-archive_changes">
+          <input id="s-archive_changes" type="checkbox" role="switch" checked={form.archive_changes === 'on'}
+            onchange={(e) => { form.archive_changes = e.currentTarget.checked ? 'on' : 'off'; edit('archive_changes'); }} />
+        </label>
+        {@render error('archive_changes')}
+      </div>
+      {@render state('archive_changes')}
+    </div>
   </div>
 
   {#if saveError}<div class="note bad" role="alert">{saveError}</div>{/if}
   </fieldset>
-  <div class="row savebar">
-    <button class="btn primary" onclick={save} disabled={!dirty || saving}>{saving ? 'Saving…' : 'Save changes'}</button>
-    <button class="btn" onclick={discard} disabled={!dirty || saving}>Discard</button>
-  </div>
+  <!-- On a phone the title row scrolls away: Save stays reachable here too. -->
+  <div class="row savebar">{@render saveButtons()}</div>
 {/if}
 
-<div class="card">
-  <h2>This device</h2>
-  <p class="muted small" style="margin:0 0 4px">Kept in this browser only.</p>
-  <label class="f" for="s-pattern">Default promote pattern</label>
-  <div class="row nowrap">
-    <input id="s-pattern" type="text" bind:value={pattern} spellcheck="false" autocapitalize="off" />
-    <button class="btn" type="button" onclick={savePattern} disabled={!!patternError || pattern.trim() === patternSaved}>Save pattern</button>
+<div class="sec"><h2>This device</h2><span class="count">Kept in this browser only.</span></div>
+<div class="card flush">
+  <div class="srow">
+    <div class="lbl">
+      <label for="s-pattern">Default promote pattern</label>
+      <span class="help">Tokens: <span class="mono">{'{year}'}</span> <span class="mono">{'{month}'}</span> <span class="mono">{'{name}'}</span>. The Staging promote dialog starts from it.</span>
+    </div>
+    <div class="ctl">
+      <div class="row nowrap">
+        <input id="s-pattern" type="text" bind:value={pattern} spellcheck="false" autocapitalize="off" />
+        <button class="btn" type="button" onclick={savePattern} disabled={!!patternError || pattern.trim() === patternSaved}>Save pattern</button>
+      </div>
+    </div>
+    <div class="state">
+      {#if patternError}
+        <div class="field-error" role="alert">{patternError}</div>
+      {:else}
+        <div>Example: <span class="mono">Archive/{patternTarget.path}/</span></div>
+      {/if}
+    </div>
   </div>
-  <div class="muted small">Tokens: <span class="mono">{'{year}'}</span> <span class="mono">{'{month}'}</span> <span class="mono">{'{name}'}</span>. The Staging promote dialog starts from it.</div>
-  {#if patternError}
-    <div class="field-error" role="alert">{patternError}</div>
-  {:else}
-    <div class="muted small">Example: <span class="mono">Archive/{patternTarget.path}/</span></div>
-  {/if}
   {#if authRequired}
-    <div class="row" style="margin-top:16px"><button class="btn" onclick={signOut} disabled={signingOut}>{signingOut ? 'Signing out…' : 'Sign out on this device'}</button></div>
+    <div class="srow">
+      <div></div>
+      <div class="ctl"><button class="btn danger" onclick={signOut} disabled={signingOut}>{signingOut ? 'Signing out…' : 'Sign out on this device'}</button></div>
+    </div>
   {/if}
 </div>
 
 <style>
-  .form2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
   .plain { border: 0; padding: 0; margin: 0; min-width: 0; max-width: 100%; inline-size: auto; }
-  .form2 > div { min-width: 0; }
-  .form2 .small, .field-error, label.f { overflow-wrap: anywhere; }
+  .srow .small, .field-error, .lbl { overflow-wrap: anywhere; }
+  .lbl .pill { font-weight: 400; }
   input, textarea, select { width: 100%; min-width: 0; box-sizing: border-box; }
-  .wide { grid-column: 1 / -1; }
+  .ctl .muted.small { margin-top: 4px; }
   .nowrap { flex-wrap: nowrap; }
   .nowrap input { flex: 1; min-width: 0; }
-  .savebar { margin-bottom: 16px; }
-  .switch { display: flex; align-items: center; gap: 10px; min-height: var(--hit, 44px); cursor: pointer; font-weight: 600; }
-  .switch input { width: 20px; height: 20px; flex: none; margin: 0; }
+  .state .field-error { margin-top: 0; }
+  .switch { display: flex; align-items: center; min-height: var(--hit); cursor: pointer; }
+  .unsaved { white-space: nowrap; }
+  .savebar { display: none; margin: 4px 0 16px; }
   @media (max-width: 760px) {
-    .form2 { grid-template-columns: minmax(0, 1fr); }
+    .savebar { display: flex; position: sticky; bottom: calc(var(--tabbar) + env(safe-area-inset-bottom)); z-index: 5; background: var(--bg);
+      padding: 10px 0; border-top: 1px solid var(--line); }
+    .savebar :global(.btn) { flex: 1; justify-content: center; }
+    .srow .lbl .help { margin-top: 2px; }
   }
 </style>

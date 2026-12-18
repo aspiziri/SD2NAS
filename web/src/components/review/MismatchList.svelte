@@ -12,9 +12,13 @@
   import Thumb from '../Thumb.svelte';
   import { toast } from '../../lib/toast.svelte.js';
   import { formatCount } from '../../lib/format.js';
-  import { leaf, bare, extOf, mismatchLine, mismatchGroups, cameraLines } from '../../lib/checks.js';
+  import { plural } from '../../lib/messages.js';
+  import { leaf, bare, extOf, mismatchLine, mismatchGroups, mismatchOff, cameraMatches } from '../../lib/checks.js';
 
-  let { findings, selected, ontoggle, actions = [], onaction = null, onopen = null } = $props();
+  // days: the check's "A dated folder covers" option, for the cameras' Status
+  // column (display only); without it the column is left out.
+  let { findings, selected, ontoggle, actions = [], onaction = null, onopen = null, days = undefined } = $props();
+  const status = $derived(Number.isInteger(days));
   const sections = $derived(mismatchGroups(findings));
   const rename = $derived(onaction ? actions.find((a) => a.id === 'rename_folder') : null);
   const shift = $derived(onaction ? actions.find((a) => a.id === 'shift_times') : null);
@@ -31,49 +35,65 @@
 
 {#each sections as sec (sec.key)}
   <section class="mmgroup" aria-labelledby="mmg-{sec.key || 'other'}">
-    <h2 id="mmg-{sec.key || 'other'}">{sec.title} <span class="muted">· {formatCount(sec.findings.length)}</span></h2>
-    <p class="muted small">{sec.note}</p>
-    <div class="rows">
-      {#each sec.findings as f (f.id)}
-        {@const on = selected.has(f.id)}
-        {@const cams = cameraLines(f)}
-        <div class="lrow mm" class:sel={on}>
+    <div class="sec">
+      <h2 id="mmg-{sec.key || 'other'}">{sec.title} <span class="count">· {formatCount(sec.findings.length)}</span></h2>
+      <span class="muted small">{sec.note}</span>
+    </div>
+    {#each sec.findings as f (f.id)}
+      {@const on = selected.has(f.id)}
+      {@const cams = f.cameras ?? []}
+      {@const off = mismatchOff(f)}
+      <div class="card flush mm" class:sel={on}>
+        <div class="card-head tick">
           <button class="lpick" onclick={() => ontoggle(f.id)} aria-pressed={on} aria-label="{on ? 'Unselect' : 'Select'} {leaf(f.folder)}">
             <span class="box" class:on>✓</span>
           </button>
-          <div class="lbody">
-            <div class="linfo">
-              <span class="lname"><b>{leaf(f.folder)}</b></span>
-              <span class="mono muted">{bare(f.folder)}/</span>
-              <div class="strip">
-                {#each f.samples ?? [] as m (m.sha256)}<Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} />{/each}
-              </div>
-              <div class="mbar" role="img" aria-label="{f.outside} of {f.total} outside the folder's date"><i style:width="{Math.round((100 * f.outside) / f.total)}%"></i></div>
-              <span class="small">{mismatchLine(f)}</span>
-              {#if cams.length}
-                <ul class="cams small" aria-label="Dated files by camera">
-                  {#each cams as line (line)}<li>{line}</li>{/each}
-                </ul>
-              {/if}
-              {#if shift && cams.length}
-                <span class="sugg small">
-                  <span class="muted">A camera's clock wrong?</span>
-                  <button class="btn" onclick={() => onaction(shift.id, f)}>{shift.title}…</button>
-                </span>
-              {/if}
-              <span class="sugg small">
-                <span class="muted">Suggested name</span><span class="mono">{f.suggest}</span>
-                {#if rename}
-                  <button class="btn" onclick={() => onaction(rename.id, f)}>{rename.title}…</button>
-                {:else}
-                  <button class="btn link" onclick={() => copy(f.suggest)}>Copy</button>
-                {/if}
-              </span>
-            </div>
-            {#if onopen}<button class="btn link rowact" onclick={() => onopen([f.id])} aria-label="Open {leaf(f.folder)} again">Open again</button>{/if}
+          <div class="t">
+            <div class="name">{leaf(f.folder)}</div>
+            <div class="line"><span class="mono">{bare(f.folder)}/</span></div>
           </div>
+          {#if off}<span class="pill warn off">{off}</span>{/if}
         </div>
-      {/each}
-    </div>
+        <div class="card-body mmbody">
+          <div class="mleft">
+            <div class="strip">
+              {#each f.samples ?? [] as m (m.sha256)}<Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} />{/each}
+            </div>
+            <span class="small">{mismatchLine(f)}</span>
+            <div class="mbar" role="img" aria-label="{f.outside} of {f.total} outside the folder's date"><i style:width="{Math.round((100 * f.outside) / f.total)}%"></i></div>
+          </div>
+          {#if cams.length}
+            <table class="cams" aria-label="Dated files by camera" class:nostatus={!status}>
+              <thead><tr><th>Camera</th><th class="num">Files</th><th>Dates in the files</th>{#if status}<th>Status</th>{/if}</tr></thead>
+              <tbody>
+                {#each cams as c, ci (ci)}
+                  {@const match = status ? cameraMatches(f, c, days) : null}
+                  <tr>
+                    <td class="cam">{c.camera || 'Unknown camera'}</td>
+                    <td class="num">{plural(c.files, 'file', 'files')}</td>
+                    <td class="mono">{c.from === c.to ? c.from : `${c.from} – ${c.to}`}</td>
+                    {#if status}<td>{#if match !== null}<span class="st" class:ok={match}>● {match ? 'Matches folder' : 'Off'}</span>{/if}</td>{/if}
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          {/if}
+        </div>
+        <div class="card-foot">
+          <span>Suggested name</span><span class="mono sugg">{f.suggest}</span>
+          {#if rename}
+            <button class="btn sm accent" onclick={() => onaction(rename.id, f)}>{rename.title}…</button>
+          {:else}
+            <button class="btn link" onclick={() => copy(f.suggest)}>Copy</button>
+          {/if}
+          <span class="spacer"></span>
+          {#if shift && cams.length}
+            <span>A camera's clock wrong?</span>
+            <button class="btn sm" onclick={() => onaction(shift.id, f)}>{shift.title}…</button>
+          {/if}
+          {#if onopen}<button class="btn link rowact" onclick={() => onopen([f.id])} aria-label="Open {leaf(f.folder)} again">Open again</button>{/if}
+        </div>
+      </div>
+    {/each}
   </section>
 {/each}

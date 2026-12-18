@@ -204,13 +204,13 @@
       {@render switcher()}
       <div class="chips">
         {#each kindChips(counts) as c (c.kind)}
-          <button class="chip" class:on={kind === c.kind} onclick={() => onkind(c.kind)}>{c.label} {c.count}</button>
+          <button class="chip" class:on={kind === c.kind} onclick={() => onkind(c.kind)}>{c.label} <span class="n">{c.count}</span></button>
         {/each}
       </div>
       <span class="spacer"></span>
       <span class="muted small only-desktop">Ctrl-click or tick files to select them</span>
       <span class="muted small only-phone">Long-press to select; drag to select more</span>
-      {#if inArchive.length}<button class="btn" onclick={() => (selected = new Set(inArchive))}>Select {inArchive.length} in archive</button>{/if}
+      {#if inArchive.length}<button class="btn link" onclick={() => (selected = new Set(inArchive))}>Select {inArchive.length} in archive</button>{/if}
     </div>
   {/if}
 </div>
@@ -221,14 +221,14 @@
 <div class="photos selectable" style="--stick: {stick}px" use:longPressSelect={press}>
   {#each sections as g (g.key)}
     <section class="month">
-      <h2>{g.label}</h2>
+      <div class="sec"><h2>{g.label}</h2></div>
       <div class="tl">
         {#each g.folders as { folder: f, files: ff } (f.id)}
           {@const hold = held.get(f.id)}
           {@const keys = hold ? [] : ff.map((x) => x.sha256)}
           {@const pick = pickState(selected, keys)}
-          <div class="pf" class:held={!!hold}>
-            <div class="head" class:all={pick.state === 'all'} class:open={menu === f.id}>
+          <div class="card flush pf" class:sel={pick.state === 'all'} class:held={!!hold}>
+            <div class="head" class:open={menu === f.id}>
               <label class="check" title={hold ? 'Waiting for its promote' : `Select every file of ${f.name}`}>
                 <input type="checkbox" checked={pick.state === 'all'} use:indeterminate={pick.state === 'some'} disabled={!!hold || keys.length === 0}
                   onchange={() => toggleFolder(keys)} aria-label="Select every file of {f.name}" />
@@ -253,14 +253,14 @@
               {/if}
             </div>
             {#if ff.length}
-              <div class="tiles">
+              <div class="card-body tiles">
                 {#each ff as x (x.sha256)}
                   <FileTile file={x} selected={selected.has(x.sha256)} selecting={selecting && !hold} onclick={(e) => onTileClick(e, x)}
                     ontoggle={hold ? null : () => toggle(x.sha256)} />
                 {/each}
               </div>
             {:else}
-              <p class="muted small empty">No files.</p>
+              <p class="card-body muted small empty">No files.</p>
             {/if}
           </div>
         {/each}
@@ -276,30 +276,32 @@
 
 <style>
   .bars { display: contents; }
-  /* A heading per month, a rule down the side, a dot per folder. */
-  .month h2 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); font-weight: 600; }
-  .month:first-child h2 { margin-top: 0; }
-  .tl { border-left: 2px solid var(--line); margin-left: 8px; padding-left: 16px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-  .pf { position: relative; min-width: 0; }
-  .pf::before { content: ''; position: absolute; left: -24px; top: 21px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); border: 2px solid var(--bg); box-sizing: content-box; }
+  /* A section title per month; each folder one card: its sticky header, then its tiles (Tidy). */
+  .month .sec { margin: 22px 0 10px; }
+  .month:first-child .sec { margin-top: 0; }
+  .tl { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .pf { position: relative; min-width: 0; margin: 0; }
   .pf.held { opacity: .75; }
   /* The header sticks under the toolbar while its folder is on screen. */
   .head { position: sticky; top: calc(env(safe-area-inset-top) + var(--stick)); z-index: 4; display: flex; align-items: center; gap: 6px; min-height: var(--row-h);
-    background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 4px 8px 4px 2px; margin-bottom: 8px; }
-  .head.all { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    background: var(--panel); border-radius: calc(var(--r) - 1px) calc(var(--r) - 1px) 0 0; padding: 6px 12px 6px 0; }
   .head.open { z-index: 5; } /* its menu over the next folder's header */
+  .head :global(.btn) { font-size: 13px; padding: 0 12px; }
   .check { display: grid; place-items: center; width: var(--hit); height: var(--hit); flex: none; cursor: pointer; }
   .title { flex: 1; min-width: 0; padding: 4px 0; }
-  .name { font-weight: 600; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+  .name { font-weight: 600; font-size: 15px; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
   .name:hover { color: var(--accent); text-decoration: underline; }
   .line { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; }
   .count { flex: none; white-space: nowrap; }
   /* Thumbnails off screen skip layout and paint (2,000-file staging areas).
-     The padding keeps the selection ring inside the box that clips it. */
-  .tiles { content-visibility: auto; contain-intrinsic-size: auto 300px; padding: 4px; margin: -4px -4px 0; }
-  .empty { margin: 0 0 0 12px; }
+     The body's padding keeps the selection ring inside the box that clips it. */
+  .tiles { content-visibility: auto; contain-intrinsic-size: auto 300px; padding: 12px 16px 16px var(--hit); }
+  .empty { margin: 0; }
+  @media (min-width: 761px) and (pointer: fine) {
+    .head :global(.btn) { min-height: 34px; }
+  }
   @media (max-width: 760px) {
-    .tl { padding-left: 12px; }
-    .pf::before { left: -20px; }
+    .tiles { padding: 8px; }
+    .head { padding-right: 8px; }
   }
 </style>

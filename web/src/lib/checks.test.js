@@ -4,6 +4,7 @@ import {
   countLabel, countClass, checkState, statusPill, runProblem, phaseSteps, progressPercent, progressLine,
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, removals, removalBytes, removalCount,
   brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, brokenOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
+  mismatchOff, folderWindow, cameraMatches,
 } from './checks.js';
 
 const last = { finished_at: '2026-12-08T03:21:00Z', found: 1 };
@@ -305,4 +306,61 @@ test('Set date: eligible photos, the selection, the prefill, cameras, a change o
   assert.equal(batchTitle({ check_id: 'set_date', files: [{ rel_path: `${bbq}/a.jpg` }] }), 'Set date · 2014-07-04 - BBQ');
   assert.match(lead(CHECKS.bad_dates, true), /^Set date… corrects/);
   assert.match(lead(CHECKS.bad_dates, false), /^Setting dates from here is off/);
+});
+
+test('mismatchOff: the folder card pill, from the numbers mismatchLine uses', () => {
+  assert.equal(mismatchOff({ from: '2015-01-01', folder_date: '2019-07-21', offset_days: 1662 }), '~5 years early');
+  assert.equal(mismatchOff({ from: '2015-07-04', folder_date: '2014-07-04', offset_days: 365 }), '~1 year late');
+  assert.equal(mismatchOff({ from: '2015-03-11', folder_date: '2014-12-31', offset_days: 70 }), '~3 months late');
+  assert.equal(mismatchOff({ from: '2014-06-20', folder_date: '2014-07-04', offset_days: 14 }), '14 days early');
+  assert.equal(mismatchOff({ from: '2021-01-02', folder_date: '2020-12', offset_days: 32 }), '~1 month late');
+  assert.equal(mismatchOff({ reason: 'utc', from: '2026-12-03', folder_date: '2026-12-04', offset_days: 1 }), '1 day early');
+});
+
+test("folderWindow: the check's window, a day folder from the day before to N days after, a month folder a day either side", () => {
+  assert.deepEqual(folderWindow('2019-07-21', 31), { from: '2019-07-20', to: '2019-08-21' });
+  assert.deepEqual(folderWindow('2019-07-21', 0), { from: '2019-07-20', to: '2019-07-21' });
+  assert.deepEqual(folderWindow('2016-02', 31), { from: '2016-01-31', to: '2016-03-01' });
+  assert.deepEqual(folderWindow('2016-12-00', undefined), { from: '2016-11-30', to: '2017-01-01' });
+  assert.deepEqual(folderWindow('2007-09-31', 1), { from: '2007-09-30', to: '2007-10-02' }); // reads as 2007-10-01
+  assert.deepEqual(folderWindow('2019-01-01', 31), { from: '2018-12-31', to: '2019-02-01' });
+  assert.equal(folderWindow('2019-07-21', undefined), null); // the option isn't known: no column
+  assert.equal(folderWindow('Misc', 31), null);
+});
+
+test('folderWindow exact: no grace day, for Off by one day (UTC) findings', () => {
+  assert.deepEqual(folderWindow('2019-07-21', 31, true), { from: '2019-07-21', to: '2019-08-21' });
+  assert.deepEqual(folderWindow('2016-02', 31, true), { from: '2016-02-01', to: '2016-02-29' });
+  assert.deepEqual(folderWindow('2016-12-00', undefined, true), { from: '2016-12-01', to: '2016-12-31' });
+});
+
+test('cameraMatches: a mismatch finding uses the check\'s window, a UTC finding its exact date', () => {
+  const mm = { reason: 'mismatch', folder_date: '2019-07-21' };
+  const utc = { reason: 'utc', folder_date: '2019-07-21' };
+  // Day folder, the day before its date: inside the check's window, so a mismatch finding counts it as matching…
+  assert.equal(cameraMatches(mm, { from: '2019-07-20', to: '2019-07-20' }, 31), true);
+  // …but in a UTC finding the day-early files are the finding.
+  assert.equal(cameraMatches(utc, { from: '2019-07-20', to: '2019-07-20' }, 31), false);
+  assert.equal(cameraMatches(mm, { from: '2019-07-19', to: '2019-07-19' }, 31), false);
+  assert.equal(cameraMatches(utc, { from: '2019-07-21', to: '2019-07-21' }, 31), true);
+  // Day folder, the last covered day and the one after.
+  for (const f of [mm, utc]) {
+    assert.equal(cameraMatches(f, { from: '2019-08-21', to: '2019-09-01' }, 31), true);
+    assert.equal(cameraMatches(f, { from: '2019-08-22', to: '2019-09-01' }, 31), false);
+    assert.equal(cameraMatches(f, { from: '2015-01-01', to: '2015-01-06' }, 31), false);
+  }
+  // The Lake-trip case: GoPro years early, iPhone the evening before the folder's date.
+  const lake = { reason: 'mismatch', folder_date: '2019-07-21' };
+  assert.equal(cameraMatches(lake, { from: '2015-01-01', to: '2015-01-06' }, 31), false);
+  assert.equal(cameraMatches(lake, { from: '2019-07-20', to: '2019-07-20' }, 31), true);
+  // Month folder: a day either side for a mismatch finding, the month only otherwise.
+  const month = { reason: 'mismatch', folder_date: '2016-08' };
+  assert.equal(cameraMatches(month, { from: '2016-09-01', to: '2016-09-01' }, 31), true);
+  assert.equal(cameraMatches(month, { from: '2016-07-31', to: '2016-07-31' }, 31), true);
+  assert.equal(cameraMatches(month, { from: '2016-09-02', to: '2016-09-06' }, 31), false);
+  assert.equal(cameraMatches(month, { from: '2016-07-30', to: '2016-07-30' }, 31), false);
+  const monthUtc = { reason: 'utc', folder_date: '2016-08' };
+  assert.equal(cameraMatches(monthUtc, { from: '2016-09-01', to: '2016-09-01' }, 31), false);
+  assert.equal(cameraMatches(monthUtc, { from: '2016-08-31', to: '2016-08-31' }, 31), true);
+  assert.equal(cameraMatches(mm, { from: '2019-07-21', to: '2019-07-21' }, undefined), null);
 });

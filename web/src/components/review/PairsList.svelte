@@ -19,18 +19,18 @@
   {@const ids = g.findings.map((f) => f.id)}
   {@const pick = pickState(selected, ids)}
   {@const possible = g.findings.filter((f) => f.possible).length}
-  <div class="group">
-    <div class="head" class:all={pick.state === 'all'}>
+  <div class="card flush group" class:sel={pick.state === 'all'}>
+    <div class="card-head tick">
       <label class="check">
         <input type="checkbox" checked={pick.state === 'all'} use:indeterminate={pick.state === 'some'}
           onchange={() => onselect(toggleAll(selected, ids))} aria-label="Select every pair in {leaf(g.folder)}" />
       </label>
-      <div class="title">
+      <div class="t">
         <div class="name">{leaf(g.folder)}</div>
-        <div class="line small muted"><span class="mono">{bare(g.folder)}/</span><span>{plural(g.findings.length, 'pair', 'pairs')}{possible ? ` · ${possible} possible` : ''}</span></div>
+        <div class="line"><span class="mono">{bare(g.folder)}/</span><span>{plural(g.findings.length, 'pair', 'pairs')}{possible ? ` · ${possible} possible` : ''}</span></div>
       </div>
     </div>
-    <div class="pairs">
+    <div class="card-body pairs">
       {#each g.findings as f (f.id)}
         {@const on = selected.has(f.id)}
         {@const kept = keep[f.id]}

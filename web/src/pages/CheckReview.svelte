@@ -14,6 +14,7 @@
   import {
     CHECKS, checkTitle, checkState, progressPercent, runProblem, groupByFolder, defaultKeep, removals, removalBytes,
     removalCount, actionToast, localDay, leadOf, handledCount, changeToast, bare, setDatePick, setDateNote, changeFindings, revertSteps,
+    FOLDER_GROUPS,
   } from '../lib/checks.js';
   import SelectionBar from '../components/SelectionBar.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -236,55 +237,92 @@
   const noun = $derived(meta?.nounFor ? meta.nounFor(items) : (meta?.noun ?? ['file', 'files']));
   const nounN = (n) => plural(n, ...noun);
   const inSession = $derived(shown.filter((f) => selected.has(f.id) && f.capture_one).length);
+
+  // Folder/date mismatch: the summary's group counts as links to their sections (MismatchList's mmg-* ids).
+  const jumps = $derived(id === 'folder_dates' && sum?.groups ? FOLDER_GROUPS.filter((x) => sum.groups[x.key] > 0) : []);
+  function jump(e, key) {
+    const el = document.getElementById(`mmg-${key}`);
+    if (!el) return; // that section isn't on this tab: let the link do nothing
+    e.preventDefault();
+    el.scrollIntoView({ block: 'start' });
+  }
+  const lead = $derived(meta ? leadOf(meta, changes, checkActions) : '');
 </script>
 
-<div class="back"><a class="btn" href="/archive/checks">← Checks</a></div>
+{#snippet crumbs()}<nav class="crumbs" aria-label="Breadcrumb"><a href="/archive">Archive</a><span aria-hidden="true">/</span><a href="/archive/checks">Checks</a></nav>{/snippet}
 {#if !meta}
-  <h1>No such check</h1>
-  <p class="sub">There is no check called <span class="mono">{id}</span>. <a href="/archive/checks">See the checks</a></p>
+  <header class="pagehead">
+    {@render crumbs()}
+    <h1>No such check</h1>
+    <p class="sub">There is no check called <span class="mono">{id}</span>. <a href="/archive/checks">See the checks</a></p>
+  </header>
 {:else}
+  <header class="pagehead">
+  {@render crumbs()}
   <div class="titlerow">
     <h1>{checkTitle(id)}</h1>
-    <button class="btn" disabled={state !== 'idle'} onclick={runNow}>{state === 'queued' ? 'Queued' : state === 'idle' ? 'Run now' : 'Running…'}</button>
+    <div class="acts">
+      <button class="btn" disabled={state !== 'idle'} onclick={runNow}>{state === 'queued' ? 'Queued' : state === 'idle' ? 'Run now' : 'Running…'}</button>
+    </div>
   </div>
   <p class="sub">
     {#if sum?.last}
-      {meta.summary ? meta.summary(sum, all) : plural(sum.open, ...meta.unit)} · last run {formatWhen(sum.last.finished_at)}
+      {#if jumps.length}
+        {plural(sum.open, 'folder', 'folders')}:{' '}{#each jumps as x, i (x.key)}{#if i}{' · '}{/if}<a class="jump" href="#mmg-{x.key}" onclick={(e) => jump(e, x.key)}>{x.title}&nbsp;{formatCount(sum.groups[x.key])}</a>{/each}
+      {:else}
+        {meta.summary ? meta.summary(sum, all) : plural(sum.open, ...meta.unit)}
+      {/if}
+      · last run {formatWhen(sum.last.finished_at)}
     {:else}
       This check hasn't run yet.
     {/if}
   </p>
+  {#if lead && meta.leadClass !== 'warn'}<p class="hint">{lead}</p>{/if}
+</header>
 
-  {#if leadOf(meta, changes, checkActions)}<div class="note {meta.leadClass ?? ''}">{leadOf(meta, changes, checkActions)}</div>{/if}
+  {#if lead && meta.leadClass === 'warn'}<div class="note warn">{lead}</div>{/if}
   {#if id === 'old_names' && sum?.last}
-    <details class="report" ontoggle={loadReport}>
-      <summary>Dry-run report: tiers, the name patterns found, and every folder</summary>
-      {#if reportError}<div class="note bad" role="alert">{reportError}</div>{/if}
-      {#if report}
-        <a class="btn" href="/api/checks/old_names/report?download=1" download>Download as text</a>
-        <pre class="mono small">{report}</pre>
-      {:else if !reportError}
-        <p class="muted small">Loading…</p>
-      {/if}
+    <details class="card flush report" ontoggle={loadReport}>
+      <summary>
+        <span class="chev" aria-hidden="true">›</span>
+        <span class="t">Dry-run report: tiers, the name patterns found, and every folder</span>
+        {#if report}<a class="btn link" href="/api/checks/old_names/report?download=1" download>Download as text</a>{/if}
+      </summary>
+      <div class="card-body">
+        {#if reportError}<div class="note bad" role="alert">{reportError}</div>{/if}
+        {#if report}
+          <pre class="mono small">{report}</pre>
+        {:else if !reportError}
+          <p class="muted small">Loading…</p>
+        {/if}
+      </div>
     </details>
   {/if}
-  {#if meta.aside}<p class="muted small">{meta.aside}</p>{/if}
   {#if running}
     <div class="note">This check is running{progressPercent(running) !== null ? ` (${progressPercent(running)}%)` : ''}. The list below is from the last run and refreshes when it finishes.</div>
   {/if}
   {#if problem}<div class="note bad">{problem}</div>{/if}
   {#if error && !gone}<div class="note bad" role="alert">{data ? "Couldn't refresh the list: " : ''}{error}</div>{/if}
 
-  <div class="chips filters" role="group" aria-label="Show">
-    <button class="chip" class:on={chip === 'open'} onclick={() => (chip = 'open')}>Open {formatCount(sum?.open ?? 0)}</button>
+  <!-- The views of the list (Tidy 2.2): tabs, with the selection prompt and Select all on the
+       same row. It stays at the top while scrolling, until the selection bar takes its place. -->
+  {@const prompting = !!data && shown.length > 0 && shownChip !== 'fixed' && count === 0}
+  <div class="tabs" class:stick={count === 0} role="group" aria-label="Show">
+    <button class="tab" class:on={chip === 'open'} aria-pressed={chip === 'open'} onclick={() => (chip = 'open')}>Open <span class="n">{formatCount(sum?.open ?? 0)}</span></button>
     {#if meta.possible}
-      <button class="chip" class:on={chip === 'possible'} onclick={() => (chip = 'possible')}>Possible {formatCount(sum?.possible ?? 0)}</button>
+      <button class="tab" class:on={chip === 'possible'} aria-pressed={chip === 'possible'} onclick={() => (chip = 'possible')}>Possible <span class="n">{formatCount(sum?.possible ?? 0)}</span></button>
     {/if}
-    <button class="chip" class:on={chip === 'dismissed'} onclick={() => (chip = 'dismissed')}>Dismissed {formatCount(sum?.dismissed ?? 0)}</button>
+    <button class="tab" class:on={chip === 'dismissed'} aria-pressed={chip === 'dismissed'} onclick={() => (chip = 'dismissed')}>Dismissed <span class="n">{formatCount(sum?.dismissed ?? 0)}</span></button>
     {#if showFixed}
-      <button class="chip" class:on={chip === 'fixed'} onclick={() => (chip = 'fixed')}>Fixed {formatCount(sum?.fixed ?? 0)}</button>
+      <button class="tab" class:on={chip === 'fixed'} aria-pressed={chip === 'fixed'} onclick={() => (chip = 'fixed')}>Fixed <span class="n">{formatCount(sum?.fixed ?? 0)}</span></button>
+    {/if}
+    {#if prompting}
+      <span class="spacer"></span>
+      <span class="prompt">{shownChip === 'dismissed' ? 'Select findings to open them again.' : canQuarantine ? 'Select findings to dismiss or quarantine them.' : 'Select findings to dismiss them.'}</span>
+      <button class="btn link" onclick={() => (selected = new Set(order))}>Select all</button>
     {/if}
   </div>
+  {#if meta.aside}<p class="muted small aside">{meta.aside}</p>{/if}
 
   {#if !data}
     {#if !error}<p class="muted">Loading…</p>{/if}
@@ -330,12 +368,6 @@
           {/if}
         {/if}
       </SelectionBar>
-    {:else}
-      <div class="toolbar row">
-        <span class="muted">{shownChip === 'dismissed' ? 'Select findings to open them again.' : canQuarantine ? 'Select findings to dismiss or quarantine them.' : 'Select findings to dismiss them.'}</span>
-        <span class="spacer"></span>
-        <button class="btn link" onclick={() => (selected = new Set(order))}>Select all</button>
-      </div>
     {/if}
 
     <div class="review">
@@ -350,7 +382,7 @@
           onopen={shownChip === 'dismissed' ? openIds : null} onsetdate={setDate ? openSetDate : null} />
       {:else if id === 'folder_dates'}
         <MismatchList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' || shownChip === 'possible' ? openAction : null}
-          onopen={shownChip === 'dismissed' ? openIds : null} />
+          onopen={shownChip === 'dismissed' ? openIds : null} days={sum?.options?.span_days} />
       {:else if id === 'old_names'}
         <NamesList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' ? openAction : null} onnever={setNever} />
       {/if}
@@ -402,7 +434,17 @@
 
 <style>
   .revert-step { overflow-wrap: anywhere; margin: 4px 0; }
-  .report { margin: 0 0 14px; }
-  .report > summary { cursor: pointer; min-height: var(--hit); display: flex; align-items: center; }
-  .report pre { white-space: pre; overflow: auto; max-height: 60vh; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 8px 0 0; }
+  .jump { color: inherit; text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 3px; white-space: nowrap; }
+  .jump:hover { color: var(--text); text-decoration-color: currentColor; }
+  .tabs.stick { position: sticky; top: env(safe-area-inset-top); z-index: 5; background: var(--bg); }
+  .aside { margin: -6px 0 14px; }
+  /* The old-names report: a one-row disclosure card. */
+  .report { margin: 14px 0 0; }
+  .report > summary { list-style: none; display: flex; align-items: center; gap: 10px; min-height: 52px; margin: 0; padding: 4px 12px 4px 16px; }
+  .report > summary::-webkit-details-marker { display: none; }
+  .report > summary .t { flex: 1; min-width: 0; }
+  .report .chev { color: var(--muted); width: 12px; transition: transform .15s; }
+  .report[open] .chev { transform: rotate(90deg); }
+  .report .card-body { padding-top: 10px; }
+  .report pre { white-space: pre; overflow: auto; max-height: 60vh; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0; }
 </style>

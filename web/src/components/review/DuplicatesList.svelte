@@ -23,15 +23,15 @@
   {@const pick = pickState(selected, ids)}
   {@const folders = pairFolders(g.folder)}
   {@const kept = keptFolder(keep, g.findings)}
-  <div class="group">
-    <div class="head" class:all={pick.state === 'all'}>
+  <div class="card flush group" class:sel={pick.state === 'all'}>
+    <div class="card-head tick head">
       <label class="check">
         <input type="checkbox" checked={pick.state === 'all'} use:indeterminate={pick.state === 'some'}
           onchange={() => onselect(toggleAll(selected, ids))} aria-label="Select every file of {folderPairLabel(g.folder)}" />
       </label>
-      <div class="title">
+      <div class="t">
         <div class="name">{folderPairLabel(g.folder)}</div>
-        <div class="line small muted">
+        <div class="line">
           <span>{plural(g.findings.length, 'file', 'files')}{folders.length === 2 ? ' in both folders' : ''} · {formatBytes(g.findings.reduce((n, f) => n + f.bytes, 0))}</span>
           {#if g.findings.some((f) => f.capture_one)}<span class="pill acc">Capture One session</span>{/if}
         </div>
@@ -46,30 +46,28 @@
         </label>
       {/if}
     </div>
-    <div class="rows">
+    <div class="card-body rows">
       {#each g.findings as f (f.id)}
         {@const on = selected.has(f.id)}
         {@const first = f.members[0]}
-        <div class="lrow dup" class:sel={on}>
+        <div class="card-row dupgrid" class:sel={on}>
           <button class="lpick" onclick={() => ontoggle(f.id)} aria-pressed={on} aria-label="{on ? 'Unselect' : 'Select'} {fileName(first.rel_path)}">
             <span class="box" class:on>✓</span>
           </button>
-          <div class="lbody">
-            <span class="lthumb"><Thumb sha={first.sha256} kind={first.kind} label={ext(first.rel_path)} /></span>
-            <div class="linfo">
-              <span class="lname">{fileName(first.rel_path)} <span class="muted small">· {formatBytes(first.size)}</span></span>
-              <div class="copies" role="radiogroup" aria-label="Which copy of {fileName(first.rel_path)} to keep">
-                {#each f.members as m (m.rel_path)}
-                  {@const keeps = keep[f.id] === m.rel_path}
-                  <label class="copy">
-                    <input type="radio" name="keep-{f.id}" checked={keeps} onchange={() => onkeep(f.id, m.rel_path)} />
-                    <span class="pill {keeps ? 'ok' : 'bad'}">{keeps ? 'Keep' : 'Remove'}</span>
-                    <span class="p mono">{dirOf(m.rel_path)}</span>
-                  </label>
-                {/each}
-              </div>
-              {#if f.capture_one}<span class="muted small">In a Capture One session: Capture One will show removed copies as offline.</span>{/if}
+          <span class="rthumb"><Thumb sha={first.sha256} kind={first.kind} label={ext(first.rel_path)} /></span>
+          <span class="file"><span class="lname">{fileName(first.rel_path)}</span><span class="muted small">{formatBytes(first.size)}</span></span>
+          <div class="copycol">
+            <div class="copies" role="radiogroup" aria-label="Which copy of {fileName(first.rel_path)} to keep">
+              {#each f.members as m (m.rel_path)}
+                {@const keeps = keep[f.id] === m.rel_path}
+                <label class="copy">
+                  <input type="radio" name="keep-{f.id}" checked={keeps} onchange={() => onkeep(f.id, m.rel_path)} />
+                  <span class="pill {keeps ? 'ok' : 'bad'}">{keeps ? 'Keep' : 'Remove'}</span>
+                  <span class="p mono">{dirOf(m.rel_path)}</span>
+                </label>
+              {/each}
             </div>
+            {#if f.capture_one}<span class="muted small">In a Capture One session: Capture One will show removed copies as offline.</span>{/if}
           </div>
         </div>
       {/each}

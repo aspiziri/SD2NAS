@@ -32,57 +32,73 @@
   });
 </script>
 
-<div class="card">
-  {#if running}
-    <div class="row">
-      <h2 style="margin:0">{cardName(running)}</h2>
-      <span class="muted small mono">{running.card_path}</span>
+{#if running}
+  <div class="sec"><h2>Importing now</h2></div>
+  <div class="card flush">
+    <div class="card-head">
+      <div class="t">
+        <div class="name">{cardName(running)} <span class="pill live">live</span></div>
+        <div class="line"><span class="mono">{running.card_path}</span>{#if running.card_size}<span>· {formatBytes(running.card_size)}</span>{/if}</div>
+      </div>
     </div>
-    <div class="phases">
-      {#each steps as s (s.key)}
-        <span class="phase {s.state}">{s.state === 'done' ? '✓' : s.state === 'current' ? '●' : '○'} {s.label}</span>
-      {/each}
-    </div>
-    <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={pct}><i style:width="{pct}%"></i></div>
-    <div class="small muted">
-      {#if p?.phase === 'classifying'}
-        {formatCount(p.files_done)} / {formatCount(p.files_total)} files checked
-      {:else if p?.phase === 'copying'}
-        {formatCount(p.files_done)} / {formatCount(p.files_total)} new files copied · {formatBytes(p.bytes_done)} of {formatBytes(p.bytes_total)}
-        {#if estimate}<br>{formatBytes(estimate.rate)}/s · {formatTimeLeft(estimate.seconds)}{/if}
-      {:else if p?.phase === 'scanning'}
-        Reading the card's file list…
-      {:else}
-        Finishing…
+    <div class="card-body">
+      <div class="phases">
+        {#each steps as s (s.key)}
+          <span class="phase {s.state}">{s.state === 'done' ? '✓' : s.state === 'current' ? '●' : '○'} {s.label}</span>
+        {/each}
+      </div>
+      <div class="bar thin" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={pct}><i style:width="{pct}%"></i></div>
+      <div class="small muted">
+        {#if p?.phase === 'classifying'}
+          {formatCount(p.files_done)} / {formatCount(p.files_total)} files checked
+        {:else if p?.phase === 'copying'}
+          <div class="prog">
+            <span>{formatCount(p.files_done)} / {formatCount(p.files_total)} new files copied · {formatBytes(p.bytes_done)} of {formatBytes(p.bytes_total)}</span>
+            {#if estimate}<span class="eta">{formatBytes(estimate.rate)}/s · {formatTimeLeft(estimate.seconds)}</span>{/if}
+          </div>
+        {:else if p?.phase === 'scanning'}
+          Reading the card's file list…
+        {:else}
+          Finishing…
+        {/if}
+        {#if detail}<div class="detail">{detail}</div>{/if}
+        {#if p?.waiting_folder}<div class="detail">{waitingText(p.waiting_folder, p.waiting_holder)}</div>{/if}
+      </div>
+      {#if queued.length}
+        <p class="small muted">Waiting: {queued.map(cardName).join(', ')}</p>
       {/if}
-      {#if detail}<br><span class="detail">{detail}</span>{/if}
-      {#if p?.waiting_folder}<br><span class="detail">{waitingText(p.waiting_folder, p.waiting_holder)}</span>{/if}
+      {#if !live.connected}<p class="small muted">Reconnecting to live updates…</p>{/if}
     </div>
     {#if p}
-      <div class="stats" style="margin-top:12px">
-        <div class="stat acc"><b>{formatCount(p.counts.new)}</b>new</div>
-        <div class="stat"><b>{formatCount(knownCount(p.counts))}</b>already known</div>
-        {#if p.counts.failed}<div class="stat bad"><b>{formatCount(p.counts.failed)}</b>failed</div>{/if}
-        {#if p.counts.unsupported}<div class="stat warn"><b>{formatCount(p.counts.unsupported)}</b>not imported</div>{/if}
+      <div class="figs foot">
+        <div class="fig acc"><b>{formatCount(p.counts.new)}</b>new</div>
+        <div class="fig"><b>{formatCount(knownCount(p.counts))}</b>already known</div>
+        {#if p.counts.failed}<div class="fig bad"><b>{formatCount(p.counts.failed)}</b>failed</div>{/if}
+        {#if p.counts.unsupported}<div class="fig warn"><b>{formatCount(p.counts.unsupported)}</b>not imported</div>{/if}
       </div>
     {/if}
-  {:else}
-    <div class="waiting">
-      <h2 style="margin:0 0 4px">No card importing</h2>
-      <p class="muted" style="margin:0">Insert an SD card into the NAS. Unassigned Devices mounts it and the import starts on its own.</p>
-    </div>
-  {/if}
+  </div>
+{:else}
+  <div class="waiting">
+    <h2 style="margin:0 0 4px">No card importing</h2>
+    <p class="muted" style="margin:0">Insert an SD card into the NAS. Unassigned Devices mounts it and the import starts on its own.</p>
+  </div>
   {#if queued.length}
     <p class="small muted">Waiting: {queued.map(cardName).join(', ')}</p>
   {/if}
-  {#if last && !running}
+  {#if last}
     <div class="note {levelClass(last.level)}">
       <b>Last import:</b> {last.message} <a href="/ingest/{last.id}">Details</a>
     </div>
   {/if}
   {#if !live.connected}<p class="small muted">Reconnecting to live updates…</p>{/if}
-</div>
+{/if}
 
 <style>
   .detail { overflow-wrap: anywhere; }
+  .phases { margin-top: 0; }
+  .bar.thin { height: 6px; }
+  .prog { display: flex; flex-wrap: wrap; gap: 2px 16px; }
+  .eta { margin-left: auto; }
+  .foot { border-top: 1px solid var(--line-soft); }
 </style>

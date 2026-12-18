@@ -1,7 +1,8 @@
 <script>
   // A modal on the native <dialog>. Escape and a click on the backdrop
-  // close it, except while busy (a request is running).
-  let { open = false, title, onclose, busy = false, danger = false, children, actions } = $props();
+  // close it, except while busy (a request is running). sub: an optional
+  // line under the title naming what the dialog acts on.
+  let { open = false, title, sub = '', onclose, busy = false, danger = false, children, actions } = $props();
   let el;
   const id = `dlg-${Math.random().toString(36).slice(2)}`;
 
@@ -31,8 +32,11 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog bind:this={el} {oncancel} onclose={onnativeclose} onclick={onbackdrop} aria-labelledby={id} class:danger>
   <div class="box">
-    <h2 {id}>{title}</h2>
-    {@render children?.()}
+    <div class="dh">
+      <h2 {id}>{title}</h2>
+      {#if sub}<p class="dsub">{sub}</p>{/if}
+    </div>
+    <div class="db">{@render children?.()}</div>
     <div class="actions">{@render actions?.()}</div>
   </div>
 </dialog>
@@ -41,14 +45,24 @@
   dialog { padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text);
     width: min(520px, calc(100% - 32px)); max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
   dialog::backdrop { background: rgba(5, 9, 15, .65); }
-  .box { padding: 20px; overflow: auto; }
-  h2 { margin: 0 0 12px; }
+  /* Tidy 2.12: header, scrolling body, footer bar with the actions. */
+  dialog[open] { display: flex; flex-direction: column; }
+  .box { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: auto; }
+  .dh { padding: 18px 20px 4px; }
+  h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
   .danger h2 { color: var(--bad); }
-  .actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 18px; }
+  .dsub { margin: 4px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+  .db { padding: 12px 20px 16px; }
+  .db > :global(:first-child) { margin-top: 0; }
+  .db > :global(:last-child) { margin-bottom: 0; }
+  .actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; padding: 12px 20px; border-top: 1px solid var(--line-soft); background: #19232f;
+    position: sticky; bottom: 0; margin-top: auto; }
+  .actions:empty { display: none; }
   @media (max-width: 760px) {
     dialog { width: 100%; max-width: none; margin: auto 0 0; border-radius: 14px 14px 0 0; border-bottom: 0; }
-    .box { padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }
-    .actions { flex-direction: column-reverse; }
+    .dh { padding: 18px 16px 4px; }
+    .db { padding: 12px 16px 16px; }
+    .actions { flex-direction: column-reverse; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
     .actions :global(.btn) { justify-content: center; width: 100%; }
   }
 </style>

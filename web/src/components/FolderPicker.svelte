@@ -175,9 +175,9 @@
       </button>
     {/if}
     {#if folders === null && error}
-      <p class="hint warn">Couldn't list {w.list}, so this can't show or check them: {error}</p>
+      <p class="phint warn">Couldn't list {w.list}, so this can't show or check them: {error}</p>
     {:else if folders === null}
-      <p class="hint">Loading {w.list}…</p>
+      <p class="phint">Loading {w.list}…</p>
     {:else if chooser.rows.length}
       <h3>{value.trim() ? `Existing folders · ${chooser.rows.length}` : 'Existing folders, newest first'}</h3>
       {#each chooser.rows as f (f.name)}
@@ -188,11 +188,11 @@
         </button>
       {/each}
     {:else if value.trim()}
-      <p class="hint">No {w.one} contains “{value.trim()}”.</p>
+      <p class="phint">No {w.one} contains “{value.trim()}”.</p>
     {:else if where === 'archive'}
-      <p class="hint">The archive has no folders yet. Type a name to create the first one.</p>
+      <p class="phint">The archive has no folders yet. Type a name to create the first one.</p>
     {:else}
-      <p class="hint">{w.none}{allowNew ? ` ${w.first}` : ''}</p>
+      <p class="phint">{w.none}{allowNew ? ` ${w.first}` : ''}</p>
     {/if}
   </div>
 </dialog>
@@ -273,6 +273,6 @@
   .plus { display: grid; place-items: center; width: 24px; height: 24px; flex: none; border-radius: 50%; background: rgba(79, 156, 249, .15);
     font-size: 18px; line-height: 1; }
   h3 { margin: 0; padding: 16px 16px 6px; font-size: 12px; font-weight: 500; color: var(--muted); }
-  .hint { margin: 0; padding: 16px; color: var(--muted); font-size: 13px; line-height: 1.4; }
-  .hint.warn { color: var(--warn); }
+  .phint { margin: 0; padding: 16px; color: var(--muted); font-size: 13px; line-height: 1.4; }
+  .phint.warn { color: var(--warn); }
 </style>

@@ -83,6 +83,15 @@
 
   let ctl = null; // the in-flight request; starting another aborts it
 
+  // reserve tells a Details row how wide its in-row action is (--act-w), so the
+  // summary text wraps short of it; 0 while the action is hidden (narrow rows).
+  function reserve(node) {
+    const row = node.parentElement;
+    const ro = new ResizeObserver(() => row.style.setProperty('--act-w', `${node.offsetWidth}px`));
+    ro.observe(node);
+    return { destroy: () => { ro.disconnect(); row.style.removeProperty('--act-w'); } };
+  }
+
   // load keeps the last good data on screen if a refetch fails.
   async function load() {
     if (!isId(id)) {
@@ -138,17 +147,37 @@
 </script>
 
 {#snippet fileList(items, row)}
-  <ul>
+  <ul class="inset flist">
     {#each items.slice(0, MAX) as item, i (i)}<li>{@render row(item)}</li>{/each}
     {#if items.length > MAX}<li>…and {formatCount(items.length - MAX)} more</li>{/if}
   </ul>
 {/snippet}
 {#snippet pathRow(f)}<span class="mono">{f.card_path}</span>{/snippet}
 {#snippet errorRow(f)}<span class="mono">{f.card_path}</span>: {f.error}{/snippet}
-{#snippet missingRow(f)}<span class="mono">{f.card_path}</span> → <span class="mono">{f.rel_path}</span>{/snippet}
+{#snippet missingRow(f)}<span class="mono">{f.card_path}</span> <span class="arrow">→</span> <span class="mono">{f.rel_path}</span>{/snippet}
 {#snippet clockRow(w)}<span class="mono">{w.card_path}</span>: {w.detail}{/snippet}
+{#snippet chev()}<span class="chev" aria-hidden="true">›</span>{/snippet}
+{#snippet reimportSeen()}
+  <button class="btn sm" disabled={importing} onclick={() => { dialogError = ''; dialog = 'reimport'; }}>Re-import these anyway</button>
+{/snippet}
+{#snippet waitLine()}<p class="muted small">Wait for the running import to finish.</p>{/snippet}
+{#snippet reimportMissing()}
+  <button class="btn sm" disabled={importing} onclick={() => { dialogError = ''; dialog = 'reimportMissing'; }}>Re-import {plural(toRequest, 'missing file', 'missing files')}…</button>
+{/snippet}
 
-<p><a href="/ingest" class="btn">← Card ingest</a></p>
+<header class="pagehead">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="/ingest">Card ingest</a></nav>
+  {#if ingest}
+    <div class="titlerow">
+      <h1>{cardName(ingest)}</h1>
+      {#if ingest.forgotten_at}<span class="pill">Forgotten {formatWhen(ingest.forgotten_at)}</span>{/if}
+    </div>
+    <p class="sub">
+      {formatWhen(ingest.started_at)} · <span class="mono">{ingest.card_path}</span>{#if ingest.card_size}{' '}· {formatBytes(ingest.card_size)} of photos and videos{/if}
+    </p>
+    {#if !live_ && levelClass(ingest.level) === 'ok'}<p class="hint">{ingest.message}</p>{/if}
+  {/if}
+</header>
 
 {#if error && !ingest}
   <div class="note bad">{error}</div>
@@ -157,86 +186,105 @@
 {:else}
   {@const c = ingest.counts}
   {#if error}<div class="note bad" role="alert">Couldn't refresh this import: {error}</div>{/if}
-  <h1>{cardName(ingest)}</h1>
-  {#if ingest.forgotten_at}<span class="pill">Forgotten {formatWhen(ingest.forgotten_at)}</span>{/if}
-  <p class="sub">
-    {formatWhen(ingest.started_at)} · <span class="mono">{ingest.card_path}</span>{#if ingest.card_size}{' '}· {formatBytes(ingest.card_size)} of photos and videos{/if}
-  </p>
   {#if live_}
     <LiveIngest />
-  {:else}
+  {:else if levelClass(ingest.level) !== 'ok'}
     <div class="note {levelClass(ingest.level)}">{ingest.message}</div>
   {/if}
-  <div class="stats">
-    <div class="stat ok"><b>{formatCount(c.new)}</b>new → staging</div>
-    <div class="stat"><b>{formatCount(c.in_archive)}</b>already in the archive</div>
-    <div class="stat"><b>{formatCount(c.in_staging)}</b>already in staging</div>
-    <div class="stat warn"><b>{formatCount(c.seen_before)}</b>imported before, since removed</div>
-    {#if c.missing}<div class="stat bad"><b>{formatCount(c.missing)}</b>archive copies missing</div>{/if}
-    {#if c.failed}<div class="stat bad"><b>{formatCount(c.failed)}</b>failed</div>{/if}
-    {#if c.unsupported}<div class="stat warn"><b>{formatCount(c.unsupported)}</b>not imported</div>{/if}
+  <div class="card flush">
+    <div class="figs">
+      <div class="fig ok"><b>{formatCount(c.new)}</b>new → staging</div>
+      <div class="fig"><b>{formatCount(c.in_archive)}</b>already in the archive</div>
+      <div class="fig"><b>{formatCount(c.in_staging)}</b>already in staging</div>
+      <div class="fig warn"><b>{formatCount(c.seen_before)}</b>imported before, since removed</div>
+      {#if c.missing}<div class="fig bad"><b>{formatCount(c.missing)}</b>archive copies missing</div>{/if}
+      {#if c.failed}<div class="fig bad"><b>{formatCount(c.failed)}</b>failed</div>{/if}
+      {#if c.unsupported}<div class="fig warn"><b>{formatCount(c.unsupported)}</b>not imported</div>{/if}
+    </div>
   </div>
 
-  {#if groups.length}
-    <details>
-      <summary>Where the {formatCount(c.in_archive + c.in_staging)} known files already are</summary>
-      <ul>
-        {#each groups as g (g.folder)}<li>{formatCount(g.count)} → <span class="mono">{g.folder}</span></li>{/each}
-      </ul>
-    </details>
-  {/if}
-  {#if seenBefore.length}
-    <details>
-      <summary>{formatCount(seenBefore.length)} files were imported before but are no longer kept</summary>
-      <p class="muted small" style="margin:8px 0">They were culled or discarded after an earlier import, so they're skipped and deleted shots don't come back.</p>
-      {#if forget?.reimportable}
-        <button class="btn" disabled={importing} onclick={() => { dialogError = ''; dialog = 'reimport'; }}>Re-import these anyway</button>
-        {#if importing}<span class="muted small">Wait for the running import to finish.</span>{/if}
+  {#if groups.length || seenBefore.length || missing.length || failed.length || unsupported.length || clock.length}
+    <div class="sec"><h2>Details</h2></div>
+    <div class="card flush dcard">
+      {#if groups.length}
+        <details>
+          <summary>{@render chev()}<span class="t">Where the {formatCount(c.in_archive + c.in_staging)} known files already are</span></summary>
+          <div class="dbody">
+            <ul class="inset flist">
+              {#each groups as g (g.folder)}<li>{formatCount(g.count)} <span class="arrow">→</span> <span class="mono">{g.folder}</span></li>{/each}
+            </ul>
+          </div>
+        </details>
       {/if}
-      {@render fileList(seenBefore, pathRow)}
-    </details>
-  {/if}
-  {#if missing.length}
-    <details open>
-      <summary>{missingCopies(missing.length)}</summary>
-      <p class="muted small" style="margin:8px 0">SD2NAS knows these files, but their copies in the archive are gone, so the card isn't safe to format. Keep it until you've found or restored them; the Archive index page lists the missing files.</p>
-      {#if forget && forget.restore_requested > 0}
-        <p class="small" style="margin:8px 0">{plural(forget.restore_requested, 'file', 'files')} will be imported again the next time you insert the card.</p>
+      <!-- A row's action sits beside its summary, not inside it (no button nested in the summary's
+           toggle): at the right of the row when the row is wide enough, else at the top of the opened
+           row (phones, narrow windows). The summary leaves room for the action's measured width. -->
+      {#if seenBefore.length}
+        {@const act = !!forget?.reimportable}
+        <div class="drow" class:act>
+          <details>
+            <summary>{@render chev()}<span class="t">{formatCount(seenBefore.length)} files were imported before but are no longer kept</span></summary>
+            <div class="dbody">
+              {#if act && importing}{@render waitLine()}{/if}
+              {#if act}<div class="ract inbody">{@render reimportSeen()}</div>{/if}
+              <p class="muted small">They were culled or discarded after an earlier import, so they're skipped and deleted shots don't come back.</p>
+              {@render fileList(seenBefore, pathRow)}
+            </div>
+          </details>
+          {#if act}<div class="ract inrow" use:reserve>{@render reimportSeen()}</div>{/if}
+        </div>
       {/if}
-      {#if forget && toRequest > 0}
-        <button class="btn" disabled={importing} onclick={() => { dialogError = ''; dialog = 'reimportMissing'; }}>Re-import {plural(toRequest, 'missing file', 'missing files')}…</button>
-        {#if importing}<span class="muted small">Wait for the running import to finish.</span>{/if}
+      {#if missing.length}
+        {@const act = !!forget && toRequest > 0}
+        <div class="drow" class:act>
+          <details open>
+            <summary>{@render chev()}<span class="t bad">{missingCopies(missing.length)}</span></summary>
+            <div class="dbody">
+              {#if act && importing}{@render waitLine()}{/if}
+              {#if act}<div class="ract inbody">{@render reimportMissing()}</div>{/if}
+              <p class="muted small">SD2NAS knows these files, but their copies in the archive are gone, so the card isn't safe to format. Keep it until you've found or restored them; the Archive index page lists the missing files.</p>
+              {#if forget && forget.restore_requested > 0}
+                <p class="small">{plural(forget.restore_requested, 'file', 'files')} will be imported again the next time you insert the card.</p>
+              {/if}
+              {@render fileList(missing, missingRow)}
+            </div>
+          </details>
+          {#if act}<div class="ract inrow" use:reserve>{@render reimportMissing()}</div>{/if}
+        </div>
       {/if}
-      {@render fileList(missing, missingRow)}
-    </details>
-  {/if}
-  {#if failed.length}
-    <details open>
-      <summary>{formatCount(failed.length)} files failed</summary>
-      {@render fileList(failed, errorRow)}
-    </details>
-  {/if}
-  {#if unsupported.length}
-    <details open>
-      <summary>{formatCount(unsupported.length)} files not imported (format not supported)</summary>
-      {@render fileList(unsupported, pathRow)}
-    </details>
-  {/if}
-  {#if clock.length}
-    <details open>
-      <summary>{formatCount(clock.length)} suspicious capture times</summary>
-      {@render fileList(clock, clockRow)}
-    </details>
+      {#if failed.length}
+        <details open>
+          <summary>{@render chev()}<span class="t">{formatCount(failed.length)} files failed</span></summary>
+          <div class="dbody">{@render fileList(failed, errorRow)}</div>
+        </details>
+      {/if}
+      {#if unsupported.length}
+        <details open>
+          <summary>{@render chev()}<span class="t">{formatCount(unsupported.length)} files not imported (format not supported)</span></summary>
+          <div class="dbody">{@render fileList(unsupported, pathRow)}</div>
+        </details>
+      {/if}
+      {#if clock.length}
+        <details open>
+          <summary>{@render chev()}<span class="t">{formatCount(clock.length)} suspicious capture times</span></summary>
+          <div class="dbody">{@render fileList(clock, clockRow)}</div>
+        </details>
+      {/if}
+    </div>
   {/if}
 {/if}
 
 {#if ingest}
   {#if forget && !forget.forgotten}
-    <div class="card forget">
-      <h2>Forget this import</h2>
-      <p class="muted small" style="margin:0 0 10px">SD2NAS forgets the files this import brought in or skipped as culled, so inserting the same card imports them again (to retest a card, say). Files already in the archive stay known, and the import stays in this history.</p>
-      <button class="btn danger" disabled={importing} onclick={() => { dialogError = ''; deleteFiles = false; dialog = 'forget'; }}>Forget this import…</button>
-      {#if importing}<span class="muted small">Wait for the running import to finish.</span>{/if}
+    <div class="sec"><h2>Forget this import</h2></div>
+    <div class="card flush forget">
+      <div class="card-head">
+        <p class="muted small t">SD2NAS forgets the files this import brought in or skipped as culled, so inserting the same card imports them again (to retest a card, say). Files already in the archive stay known, and the import stays in this history.</p>
+        <div class="acts">
+          {#if importing}<span class="muted small">Wait for the running import to finish.</span>{/if}
+          <button class="btn danger" disabled={importing} onclick={() => { dialogError = ''; deleteFiles = false; dialog = 'forget'; }}>Forget this import…</button>
+        </div>
+      </div>
     </div>
   {/if}
 {/if}
@@ -288,5 +336,39 @@
 <style>
   .list { margin: 0 0 10px; padding-left: 18px; }
   .toggle { display: flex; gap: 10px; align-items: center; min-height: 44px; cursor: pointer; }
-  .forget { margin-top: 16px; }
+  .titlerow h1 { flex: 0 1 auto; }
+  /* The Details card: one disclosure per row, its list in an inset. */
+  .dcard details { background: none; border-radius: 0; padding: 0; margin: 0; border-top: 1px solid var(--line-soft); }
+  .dcard > details:first-child, .dcard > .drow:first-child > details { border-top: 0; }
+  /* A row with an action: the action is the summary's sibling, laid over the right of the row. */
+  /* A row with an action: the action is the summary's sibling, laid over the right of the row, and the
+     summary keeps clear of its measured width (--act-w, set by reserve). Where the row is too narrow
+     for both, the action moves to the top of the opened row instead: one copy shows at any width. */
+  .drow { position: relative; container: drow / inline-size; }
+  .drow.act summary { padding-right: calc(var(--act-w, 0px) + 24px); }
+  .ract { display: flex; align-items: center; gap: 10px; }
+  .ract.inrow { position: absolute; top: 0; right: 12px; height: 52px; }
+  .ract.inbody { display: none; }
+  @container drow (max-width: 540px) {
+    .drow.act summary { padding-right: 12px; }
+    .ract.inrow { display: none; }
+    .ract.inbody { display: flex; margin: 0 0 10px; }
+  }
+  .dcard summary { list-style: none; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 52px; margin: 0; padding: 4px 12px 4px 16px; }
+  .dcard summary::-webkit-details-marker { display: none; }
+  .dcard summary .t { flex: 1; min-width: 0; }
+  .dcard .t.bad { color: var(--bad); }
+  .chev { color: var(--muted); width: 12px; flex: none; transition: transform .15s; }
+  details[open] > summary .chev { transform: rotate(90deg); }
+  .dbody { padding: 0 16px 14px 38px; }
+  .dbody p { margin: 0 0 8px; }
+  .flist { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow: auto; }
+  .flist li { padding: 6px 12px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .flist .mono { color: var(--text); }
+  .forget .card-head { padding-top: 12px; padding-bottom: 12px; }
+  .forget .t { margin: 0; }
+  @media (max-width: 760px) {
+    .dbody { padding-left: 16px; }
+    .ract.inbody .btn { flex: 1 0 100%; justify-content: center; }
+  }
 </style>
