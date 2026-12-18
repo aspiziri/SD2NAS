@@ -266,7 +266,7 @@ func TestSetDateWritePlan(t *testing.T) {
 // in step order; a change that shifts has none.
 func TestSetDateWriteAt(t *testing.T) {
 	cs := catalog.Changeset{ID: 7, Input: `{"ids":[1,2,3],"date":"2007-09-25T12:00:00"}`,
-		Steps: []catalog.ChangeStep{{Seq: 1}, {Seq: 2}, {Seq: 3}}}
+		Steps: []catalog.ChangeStep{{Seq: 1, Op: catalog.OpRewrite}, {Seq: 2, Op: catalog.OpRewrite}, {Seq: 3, Op: catalog.OpRewrite}}}
 	for i, st := range cs.Steps {
 		at, ok, err := writeAt(cs, st)
 		if want := time.Date(2007, 9, 25, 12, 0, i, 0, time.UTC); err != nil || !ok || !at.Equal(want) {
@@ -280,24 +280,56 @@ func TestSetDateWriteAt(t *testing.T) {
 	if _, ok, err := writeAt(shift, cs.Steps[0]); ok || err != nil {
 		t.Errorf("a shift: %v, %v", ok, err)
 	}
+	// A step that isn't a photo's rewrite (a rename) would put every later
+	// photo a second off: no photo of that change gets a time.
+	renamed := cs
+	renamed.Steps = []catalog.ChangeStep{{Seq: 1, Op: catalog.OpRewrite}, {Seq: 2, Op: catalog.OpRename}, {Seq: 3, Op: catalog.OpRewrite}}
+	for _, st := range renamed.Steps {
+		if _, _, err := writeAt(renamed, st); err == nil || !strings.Contains(err.Error(), "step 2 isn't a rewrite") {
+			t.Errorf("step %d of a change with a rename: %v", st.Seq, err)
+		}
+	}
 }
 
-// writeArgs writes DateTimeOriginal and CreateDate, and leaves alone a
-// photo that already holds a date in either (one the header reader couldn't read).
+// writeArgs writes DateTimeOriginal and CreateDate over nothing but a
+// placeholder, and leaves alone a photo that holds a date already, in any
+// format, in either of them or in the XMP or IPTC dates Immich falls back
+// on, naming the date it kept.
 func TestSetDateWriteArgs(t *testing.T) {
 	at := time.Date(2007, 9, 25, 12, 0, 0, 0, time.UTC)
-	args, err := writeArgs(at, archiveops.Tags{"EXIF:IFD0:Make": {Group0: "EXIF", Value: "Canon"},
-		"EXIF:ExifIFD:DateTimeOriginal": {Group0: "EXIF", Group2: "Time", Value: "0000:00:00 00:00:00"}})
-	if err != nil {
-		t.Fatal(err)
+	tag := func(g0, v string) archiveops.Tag { return archiveops.Tag{Group0: g0, Group2: "Time", Value: v} }
+	for _, blank := range []string{"0000:00:00 00:00:00", "    :  :     :  :  ", "", "  "} {
+		args, err := writeArgs(at, archiveops.Tags{"EXIF:IFD0:Make": {Group0: "EXIF", Value: "Canon"},
+			"EXIF:ExifIFD:DateTimeOriginal": tag("EXIF", blank), "XMP:XMP-xmp:CreateDate": tag("XMP", blank)})
+		if err != nil {
+			t.Fatalf("placeholder %q: %v", blank, err)
+		}
+		if got := strings.Join(args, " "); !strings.Contains(got, "-api NoMandatory=1") ||
+			!strings.HasSuffix(got, "-ExifIFD:DateTimeOriginal=2007:09:25 12:00:00 -ExifIFD:CreateDate=2007:09:25 12:00:00") {
+			t.Errorf("args: %q", got)
+		}
 	}
-	if got := strings.Join(args, " "); !strings.Contains(got, "-api NoMandatory=1") ||
-		!strings.HasSuffix(got, "-ExifIFD:DateTimeOriginal=2007:09:25 12:00:00 -ExifIFD:CreateDate=2007:09:25 12:00:00") {
-		t.Errorf("args: %q", got)
+	for name, c := range map[string]struct {
+		tags archiveops.Tags
+		says string
+	}{
+		"EXIF":                  {archiveops.Tags{"EXIF:ExifIFD:CreateDate": tag("EXIF", "2007:09:25 14:03:00")}, "inside it already (ExifIFD:CreateDate 2007:09:25 14:03:00)"},
+		"EXIF, another format":  {archiveops.Tags{"EXIF:ExifIFD:DateTimeOriginal": tag("EXIF", "2007-09-25 14:03:00")}, "(ExifIFD:DateTimeOriginal 2007-09-25 14:03:00)"},
+		"EXIF, no seconds":      {archiveops.Tags{"EXIF:ExifIFD:DateTimeOriginal": tag("EXIF", "2007:09:25 14:03")}, "(ExifIFD:DateTimeOriginal 2007:09:25 14:03)"},
+		"XMP-exif":              {archiveops.Tags{"XMP:XMP-exif:DateTimeOriginal": tag("XMP", "2007:09:25 14:03:00")}, "in its XMP or IPTC (XMP-exif:DateTimeOriginal 2007:09:25 14:03:00)"},
+		"XMP-xmp":               {archiveops.Tags{"XMP:XMP-xmp:CreateDate": tag("XMP", "2007:09:25 14:03:00")}, "(XMP-xmp:CreateDate 2007:09:25 14:03:00)"},
+		"XMP-photoshop":         {archiveops.Tags{"XMP:XMP-photoshop:DateCreated": tag("XMP", "2007:09:25")}, "(XMP-photoshop:DateCreated 2007:09:25)"},
+		"IPTC":                  {archiveops.Tags{"IPTC:IPTC:DateCreated": tag("IPTC", "2007:09:25")}, "(IPTC:DateCreated 2007:09:25)"},
+		"a second IPTC block":   {archiveops.Tags{"IPTC:IPTC2:DateCreated": tag("IPTC", "2007:09:25")}, "(IPTC2:DateCreated 2007:09:25)"},
+		"EXIF named before XMP": {archiveops.Tags{"XMP:XMP-xmp:CreateDate": tag("XMP", "2001:01:01 00:00:00"), "EXIF:ExifIFD:CreateDate": tag("EXIF", "2007:09:25 14:03")}, "inside it already (ExifIFD:CreateDate 2007:09:25 14:03)"},
+	} {
+		if _, err := writeArgs(at, c.tags); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v; want it kept, saying %q", name, err, c.says)
+		}
 	}
-	_, err = writeArgs(at, archiveops.Tags{"EXIF:ExifIFD:CreateDate": {Group0: "EXIF", Group2: "Time", Value: "2007:09:25 14:03:00"}})
-	if err == nil || !strings.Contains(err.Error(), "ExifIFD:CreateDate 2007:09:25 14:03:00") {
-		t.Errorf("a date already there: %v", err)
+	// Other XMP dates (when it was edited, say) aren't capture dates: written as usual.
+	if _, err := writeArgs(at, archiveops.Tags{"XMP:XMP-xmp:ModifyDate": tag("XMP", "2020:01:01 10:00:00")}); err != nil {
+		t.Errorf("an XMP ModifyDate: %v", err)
 	}
 }
 
@@ -326,6 +358,13 @@ func TestSetDateWriteDiffs(t *testing.T) {
 		if !strings.Contains(got, s) {
 			t.Errorf("bad copy: %q; want %q", got, s)
 		}
+	}
+	// A written tag that held a date before was written over, whatever its
+	// format: refused even though it now reads the new date. A placeholder may go.
+	over := map[string]any{"EXIF:ExifIFD:DateTimeOriginal": "2007-09-25 14:03:00", "EXIF:ExifIFD:CreateDate": "0000:00:00 00:00:00"}
+	if got := writeDiffs(over, map[string]any{"EXIF:ExifIFD:DateTimeOriginal": want, "EXIF:ExifIFD:CreateDate": want}, want, false); len(got) != 1 ||
+		got[0] != "ExifIFD:DateTimeOriginal held a date (2007-09-25 14:03:00), which was written over" {
+		t.Errorf("a date written over: %v", got)
 	}
 }
 
@@ -493,7 +532,7 @@ func TestSetDateVerifyWriteHEIC(t *testing.T) {
 			}
 			cb, _ := os.ReadFile(cp)
 			newSHA := shaOf(cb)
-			cs := catalog.Changeset{ID: 1, Input: string(dateIn([]int64{1}, at.Format(catalog.CaptureLayout))), Steps: []catalog.ChangeStep{{Seq: 1}}}
+			cs := catalog.Changeset{ID: 1, Input: string(dateIn([]int64{1}, at.Format(catalog.CaptureLayout))), Steps: []catalog.ChangeStep{{Seq: 1, Op: catalog.OpRewrite}}}
 			req := archiveops.VerifyRequest{Changeset: cs, Step: catalog.ChangeStep{Seq: 1, From: rel, To: rel, SHA256: oldSHA}, Original: abs, Copy: cp,
 				NewSHA256: newSHA, Before: before.Values(), After: readTags(t, cp).Values(), Tags: before}
 			pic := encode(t, scene(10, 10), 90)
@@ -506,5 +545,17 @@ func TestSetDateVerifyWriteHEIC(t *testing.T) {
 				t.Errorf("verify: %+v", v)
 			}
 		})
+	}
+}
+
+// verify is a second guard: a copy made from an original that held a date
+// (writeArgs should have left it alone) is refused, naming the date.
+func TestSetDateVerifyRefusesAKeptDate(t *testing.T) {
+	cs := catalog.Changeset{ID: 1, Input: string(dateIn([]int64{1}, "2007-09-25T12:00:00")), Steps: []catalog.ChangeStep{{Seq: 1, Op: catalog.OpRewrite}}}
+	req := archiveops.VerifyRequest{Changeset: cs, Step: catalog.ChangeStep{Seq: 1, Op: catalog.OpRewrite},
+		Tags: archiveops.Tags{"XMP:XMP-exif:DateTimeOriginal": {Group0: "XMP", Group2: "Time", Value: "2007:09:25 14:03:00"}}}
+	v, err := shiftDeps{}.setDateVerify(t.Context(), req)
+	if err != nil || v.Why != "The copy with its new date was not used: it had a date already (XMP-exif:DateTimeOriginal 2007:09:25 14:03:00)." {
+		t.Errorf("verify: %+v, %v", v, err)
 	}
 }

@@ -322,41 +322,78 @@ func TestSetDateWritesADate(t *testing.T) {
 	}
 }
 
-// A photo whose date SD2NAS couldn't read but exiftool can is left as it
-// is: Set date writes a date only where there is none.
+// A photo with a date SD2NAS couldn't read is left as it is, against the
+// real exiftool: a date in either tag Set date writes, in a format
+// SD2NAS's reader doesn't parse (dashes, no seconds), or only in the XMP or
+// IPTC dates Immich falls back on. Each photo is listed as having no date,
+// its step is skipped with the date it kept named, and its bytes are
+// untouched. A camera's unset clock (0000:00:00 00:00:00) is no date: it
+// is written over.
 func TestSetDateKeepsADateItCantRead(t *testing.T) {
 	e := newShiftEnv(t)
 	ctx := t.Context()
-	rel := "Archive/2007-09-25 - Maggies Birthday/IMG_4040.JPG"
-	// exiftool reads a CreateDate; SD2NAS reads DateTimeOriginal or ModifyDate only.
-	src := filepath.Join(t.TempDir(), "gopro.JPG")
-	if err := os.WriteFile(src, fixture(t, "gopro.JPG"), 0o644); err != nil {
-		t.Fatal(err)
+	const folder = "Archive/2007-09-25 - Maggies Birthday/"
+	// Each photo's exiftool arguments, after every EXIF date is removed.
+	cases := map[string]struct {
+		args []string
+		says string // "" = written
+	}{
+		"dashes.JPG":      {[]string{"-DateTimeOriginal#=2007-09-25 14:03:00"}, "It has a date inside it already (ExifIFD:DateTimeOriginal 2007-09-25 14:03:00)"},
+		"noseconds.JPG":   {[]string{"-DateTimeOriginal#=2007:09:25 14:03"}, "It has a date inside it already (ExifIFD:DateTimeOriginal 2007:09:25 14:03)"},
+		"createdate.JPG":  {[]string{"-CreateDate=2007:09:25 14:03:00"}, "It has a date inside it already (ExifIFD:CreateDate 2007:09:25 14:03:00)"},
+		"xmp.JPG":         {[]string{"-XMP-exif:DateTimeOriginal=2007:09:25 14:03:00"}, "It has a date in its XMP or IPTC (XMP-exif:DateTimeOriginal 2007:09:25 14:03:00), which Immich shows"},
+		"iptc.JPG":        {[]string{"-IPTC:DateCreated=2007:09:25", "-IPTC:TimeCreated=14:03:00"}, "It has a date in its XMP or IPTC (IPTC:DateCreated 2007:09:25)"},
+		"placeholder.JPG": {[]string{"-DateTimeOriginal#=0000:00:00 00:00:00"}, ""},
 	}
-	if out, err := exec.Command("exiftool", "-q", "-overwrite_original", "-DateTimeOriginal=", "-ModifyDate=", "-CreateDate=2007:09:25 14:03:00", src).CombinedOutput(); err != nil {
-		t.Fatalf("exiftool: %v: %s", err, out)
+	files := map[string][]byte{}
+	for name, c := range cases {
+		src := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(src, fixture(t, "gopro.JPG"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		args := append(append([]string{"-q", "-overwrite_original", "-AllDates=", "-Comment=" + name}, c.args...), src)
+		if out, err := exec.Command("exiftool", args...).CombinedOutput(); err != nil {
+			t.Fatalf("exiftool: %v: %s", err, out)
+		}
+		b, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = b
+		e.put(folder+name, b)
 	}
-	b, err := os.ReadFile(src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.put(rel, b)
 	e.index()
 	open := e.badDates(catalog.FindingOpen)
-	f, ok := open["IMG_4040.JPG"]
-	if !ok {
-		t.Fatalf("open findings: %+v", open)
+	for name, c := range cases {
+		f, ok := open[name]
+		if !ok || f.Reason != "none" {
+			t.Errorf("%s: %+v; want it listed with no date", name, f)
+			continue
+		}
+		input, _ := json.Marshal(checks.SetDateInput{IDs: []int64{f.ID}, Date: "2007-09-25T12:00:00"})
+		cs, err := e.ops.Preview(ctx, checks.ActionSetDate, f.ID, input)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		res, err := e.ops.Apply(ctx, cs.ID)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		b, _ := os.ReadFile(e.abs(folder + name))
+		if c.says == "" {
+			if res.Done != 1 || tags(t, e.abs(folder+name))["ExifIFD:DateTimeOriginal"] != "2007:09:25 12:00:00" {
+				t.Errorf("%s: %+v; want the placeholder written over", name, res)
+			}
+			continue
+		}
+		if res.Done != 0 || len(res.Skipped) != 1 || !strings.HasPrefix(res.Skipped[0].Reason, c.says) {
+			t.Errorf("%s: %+v; want it skipped saying %q", name, res, c.says)
+		}
+		if shaOf(b) != shaOf(files[name]) {
+			t.Errorf("%s changed", name)
+		}
 	}
-	input, _ := json.Marshal(checks.SetDateInput{IDs: []int64{f.ID}, Date: "2007-09-25T12:00:00"})
-	cs, err := e.ops.Preview(ctx, checks.ActionSetDate, f.ID, input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := e.ops.Apply(ctx, cs.ID)
-	if err != nil || res.Done != 0 || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Reason, "doesn't overwrite") {
-		t.Fatalf("apply: %+v, %v", res, err)
-	}
-	if tt := tags(t, e.abs(rel)); tt["ExifIFD:CreateDate"] != "2007:09:25 14:03:00" {
-		t.Errorf("CreateDate is %v", tt["ExifIFD:CreateDate"])
+	if fixed := e.datesIn(catalog.FindingFixed); len(fixed) != 1 {
+		t.Errorf("fixed: %+v; want the placeholder's alone", fixed)
 	}
 }

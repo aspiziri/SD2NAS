@@ -319,6 +319,39 @@ const exifLayout = "2006:01:02 15:04:05"
 // own would be, and SD2NAS reads capture times as wall clocks.
 var writtenTags = []string{"EXIF:ExifIFD:DateTimeOriginal", "EXIF:ExifIFD:CreateDate"}
 
+// fallbackDates are the XMP date tags (family 1 group and name) Immich and
+// exiftool read a capture date from when the EXIF block has none; IPTC's
+// DateCreated counts too, in any IPTC block. SD2NAS's header reader reads
+// none of them, so a photo dated only there is listed as having no date,
+// and a date written into its EXIF would replace the one Immich shows.
+var fallbackDates = map[string]bool{"XMP-exif:DateTimeOriginal": true, "XMP-xmp:CreateDate": true, "XMP-photoshop:DateCreated": true}
+
+// placeholder reports whether a date tag's value holds no date: empty or
+// blank, or a camera's unset clock ("0000:00:00 00:00:00", or its blank
+// form "    :  :     :  :  "). Anything else, whatever its format, is a
+// date someone or something wrote, and is kept.
+func placeholder(v any) bool {
+	s, ok := v.(string)
+	return ok && strings.Trim(s, " 0:\x00") == ""
+}
+
+// keptDate names the date already in a photo that Set date must not write
+// over or hide ("" = none), as "Group1:Name value", and whether it is one
+// of writtenTags (exif) or a date Immich falls back on (fallbackDates,
+// IPTC's DateCreated). The EXIF ones are named first.
+func keptDate(before archiveops.Tags) (kept string, exif bool) {
+	for _, k := range slices.Sorted(maps.Keys(before)) {
+		t := before[k]
+		g1, name := splitKey(k)
+		written := slices.Contains(writtenTags, k)
+		fallback := t.Group0 == "XMP" && fallbackDates[g1+":"+name] || t.Group0 == "IPTC" && name == "DateCreated"
+		if (written || fallback) && !placeholder(t.Value) {
+			return shown(k) + " " + value(t.Value), written
+		}
+	}
+	return "", false
+}
+
 // planWrite plans a date written into each selected photo with no date:
 // in.Date into the first in name order, each next one a second later, so
 // they keep their order. Every one of them must fall on the same day and
@@ -363,7 +396,9 @@ func (d shiftDeps) planWrite(ctx context.Context, folder string, ff []setDateFil
 
 // writeAt is the capture time a Set date that writes dates gives step st
 // of changeset cs (ok false: cs shifts instead): its input's Date, plus a
-// second for each step before st (planWrite's order).
+// second for each step before st (planWrite's order). That count holds only
+// while every step is one photo's rewrite, so a change with any other step
+// is an error: its rewrites are skipped, never given the wrong second.
 func writeAt(cs catalog.Changeset, st catalog.ChangeStep) (at time.Time, ok bool, err error) {
 	var in SetDateInput
 	if err := json.Unmarshal([]byte(cs.Input), &in); err != nil {
@@ -374,6 +409,9 @@ func writeAt(cs catalog.Changeset, st catalog.ChangeStep) (at time.Time, ok bool
 	}
 	if at, err = time.Parse(catalog.CaptureLayout, in.Date); err != nil {
 		return time.Time{}, false, fmt.Errorf("changeset %d: %w", cs.ID, err)
+	}
+	if j := slices.IndexFunc(cs.Steps, func(s catalog.ChangeStep) bool { return s.Op != catalog.OpRewrite }); j >= 0 {
+		return time.Time{}, false, fmt.Errorf("changeset %d writes dates, but its step %d isn't a rewrite, so each photo's time can't be worked out", cs.ID, cs.Steps[j].Seq)
 	}
 	i := slices.IndexFunc(cs.Steps, func(s catalog.ChangeStep) bool { return s.Seq == st.Seq })
 	if i < 0 {
@@ -396,18 +434,19 @@ func (d shiftDeps) setDateArgs(cs catalog.Changeset, st catalog.ChangeStep, befo
 }
 
 // writeArgs are exiftool's arguments that write capture time at into a
-// photo with no date (writtenTags). A photo that holds a date in one of
-// them already (one SD2NAS's reader couldn't read) is left alone: nothing
-// is overwritten. NoMandatory keeps exiftool from adding the tags it
-// otherwise puts in a new EXIF block (resolution, ExifVersion, …), so the
-// copy differs from its original by the date alone.
+// photo with no date (writtenTags). A photo that holds a date already is
+// left alone, and the reason names it (keptDate): one in writtenTags that
+// SD2NAS's reader couldn't read (another format, no seconds), or one in
+// XMP or IPTC that Immich shows. Only a placeholder is written over.
+// NoMandatory keeps exiftool from adding the tags it otherwise puts in a
+// new EXIF block (resolution, ExifVersion, …), so the copy differs from
+// its original by the date alone.
 func writeArgs(at time.Time, before archiveops.Tags) ([]string, error) {
-	for _, k := range writtenTags {
-		if t, ok := before[k]; ok {
-			if v, ok := parseDate(t.Value); ok && v.date && v.time {
-				return nil, fmt.Errorf("it has a date inside it already (%s %s), which SD2NAS doesn't overwrite", shown(k), value(t.Value))
-			}
+	if kept, exif := keptDate(before); kept != "" {
+		if exif {
+			return nil, fmt.Errorf("it has a date inside it already (%s), which SD2NAS keeps rather than write over", kept)
 		}
+		return nil, fmt.Errorf("it has a date in its XMP or IPTC (%s), which Immich shows, so SD2NAS keeps it", kept)
 	}
 	v := at.Format(exifLayout)
 	out := []string{"-q", "-P", "-api", "LargeFileSupport=1", "-api", "NoMandatory=1"}
@@ -432,8 +471,9 @@ func (d shiftDeps) setDateVerify(ctx context.Context, req archiveops.VerifyReque
 
 // verifyWrite checks a copy with a date written into it before it takes
 // its original's place:
-//   - every tag exiftool reads is the same, except writtenTags, which now
-//     read at (writeDiffs);
+//   - the original held no date writeArgs keeps (keptDate), and every tag
+//     exiftool reads is the same, except writtenTags, which held no date
+//     and now read at (writeDiffs);
 //   - the header pass finds nothing wrong with the copy, and reads the
 //     same camera, size and Software, and at as its EXIF capture time;
 //   - its picture hash (dHash) is the same.
@@ -441,6 +481,9 @@ func (d shiftDeps) verifyWrite(ctx context.Context, req archiveops.VerifyRequest
 	const not = "The copy with its new date was not used: "
 	refuse := func(format string, args ...any) (archiveops.Verified, error) {
 		return archiveops.Verified{Why: not + fmt.Sprintf(format, args...)}, nil
+	}
+	if kept, _ := keptDate(req.Tags); kept != "" {
+		return refuse("it had a date already (%s).", kept)
 	}
 	if diffs := writeDiffs(req.Before, req.After, at.Format(exifLayout), media.IsHEIF(req.Step.From)); len(diffs) > 0 {
 		return archiveops.Verified{Why: not + listCapped(diffs, maxShown), Detail: not + listAll(diffs)}, nil
@@ -490,7 +533,8 @@ func (d shiftDeps) verifyWrite(ctx context.Context, req archiveops.VerifyRequest
 }
 
 // writeDiffs is what is wrong with after when it isn't before with
-// writtenTags reading want, one finding per tag. Not compared: exiftool's
+// writtenTags reading want, one finding per tag; a written tag that held
+// anything but a placeholder before was written over, and is named. Not compared: exiftool's
 // own group, Composite tags (worked out from the others, which are),
 // layout pointers (derived), the byte order of an EXIF block the copy
 // gained, and, in a HEIF file, the size of its media data, where its
@@ -515,6 +559,8 @@ func writeDiffs(before, after map[string]any, want string, heif bool) []string {
 		b, inB := before[k]
 		a, inA := after[k]
 		switch {
+		case slices.Contains(writtenTags, k) && inB && !placeholder(b):
+			problems = append(problems, fmt.Sprintf("%s held a date (%s), which was written over", shown(k), value(b)))
 		case slices.Contains(writtenTags, k) && !inA:
 			problems = append(problems, shown(k)+" wasn't written")
 		case slices.Contains(writtenTags, k):
