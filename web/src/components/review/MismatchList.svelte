@@ -7,13 +7,14 @@
   // check's dialog (onaction); otherwise the name can be copied. Shift
   // times… (MYPR-588) corrects one camera's clock: shown for any folder
   // with dated files, since a trip shot on one camera with a reset clock
-  // needs it as much as a mixed one.
+  // needs it as much as a mixed one. On the Dismissed tab (MYPR-606) each
+  // folder's Open again (onopen) brings it back.
   import Thumb from '../Thumb.svelte';
   import { toast } from '../../lib/toast.svelte.js';
   import { formatCount } from '../../lib/format.js';
   import { leaf, bare, extOf, mismatchLine, mismatchGroups, cameraLines } from '../../lib/checks.js';
 
-  let { findings, selected, ontoggle, actions = [], onaction = null } = $props();
+  let { findings, selected, ontoggle, actions = [], onaction = null, onopen = null } = $props();
   const sections = $derived(mismatchGroups(findings));
   const rename = $derived(onaction ? actions.find((a) => a.id === 'rename_folder') : null);
   const shift = $derived(onaction ? actions.find((a) => a.id === 'shift_times') : null);
@@ -69,6 +70,7 @@
                 {/if}
               </span>
             </div>
+            {#if onopen}<button class="btn link rowact" onclick={() => onopen([f.id])} aria-label="Open {leaf(f.folder)} again">Open again</button>{/if}
           </div>
         </div>
       {/each}
