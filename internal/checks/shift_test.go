@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"image"
@@ -678,10 +679,340 @@ func TestValue(t *testing.T) {
 		}
 	}
 	long := []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"}
-	if got := listCapped(long, 10); got != "a; b; c; d; e; f; g; h; i; j; and 2 more (SD2NAS's log lists them all)." {
+	if got := listCapped(long, 10); got != "a; b; c; d; e; f; g; h; i; j; and 2 more (SD2NAS's log lists them all: on Unraid, Docker → SD2NAS → Logs)." {
 		t.Errorf("listCapped: %q", got)
 	}
 	if got := listCapped(long[:3], 10); got != "a; b; c." {
 		t.Errorf("listCapped short: %q", got)
+	}
+}
+
+// mp4Box is a box of an MP4 held in memory: where it starts, its size and
+// header size, and its type.
+type mp4Box struct {
+	off, size, head int
+	typ             string
+}
+
+// boxesOf lists the boxes of b[from:to] (32-bit and 64-bit sizes).
+func boxesOf(t *testing.T, b []byte, from, to int) []mp4Box {
+	t.Helper()
+	var out []mp4Box
+	for off := from; off < to; {
+		n, head := int(binary.BigEndian.Uint32(b[off:])), 8
+		if n == 1 {
+			n, head = int(binary.BigEndian.Uint64(b[off+8:])), 16
+		}
+		if n < head || off+n > to {
+			t.Fatalf("box at %d: bad size %d", off, n)
+		}
+		out = append(out, mp4Box{off: off, size: n, head: head, typ: string(b[off+4 : off+8])})
+		off += n
+	}
+	return out
+}
+
+// patchChunks rewrites, in place, every chunk offset (stco, co64) of the
+// moov box: f is given the track and chunk (from 0) and the
+// offset, and returns the new one.
+func patchChunks(t *testing.T, b []byte, moov mp4Box, f func(track, chunk int, off uint64) uint64) {
+	t.Helper()
+	track := -1
+	var walk func(from, to int)
+	walk = func(from, to int) {
+		for _, x := range boxesOf(t, b, from, to) {
+			switch x.typ {
+			case "trak":
+				track++
+				walk(x.off+x.head, x.off+x.size)
+			case "mdia", "minf", "stbl":
+				walk(x.off+x.head, x.off+x.size)
+			case "stco", "co64":
+				p := x.off + x.head + 4 // version and flags
+				n := int(binary.BigEndian.Uint32(b[p:]))
+				for c := range n {
+					if x.typ == "stco" {
+						at := p + 4 + 4*c
+						binary.BigEndian.PutUint32(b[at:], uint32(f(track, c, uint64(binary.BigEndian.Uint32(b[at:])))))
+					} else {
+						at := p + 4 + 8*c
+						binary.BigEndian.PutUint64(b[at:], f(track, c, binary.BigEndian.Uint64(b[at:])))
+					}
+				}
+			}
+		}
+	}
+	walk(moov.off+moov.head, moov.off+moov.size)
+}
+
+// relaid builds an MP4 from src (one mdat), with the same samples and
+// chunk offsets that still point at them: its ftyp, then its media data,
+// split into one mdat box per part at cuts (offsets into the payload),
+// and its moov after the media data, as a GoPro writes it, or before it
+// (moovFirst), as exiftool rewrites it. Any other top-level box is dropped.
+func relaid(t *testing.T, src []byte, moovFirst bool, cuts ...int) []byte {
+	t.Helper()
+	var ftyp, moov, mdat mp4Box
+	for _, x := range boxesOf(t, src, 0, len(src)) {
+		switch x.typ {
+		case "ftyp":
+			ftyp = x
+		case "moov":
+			moov = x
+		case "mdat":
+			mdat = x
+		}
+	}
+	data := src[mdat.off+mdat.head : mdat.off+mdat.size]
+	bounds := append(append([]int{0}, cuts...), len(data))
+	var out []byte
+	out = append(out, src[ftyp.off:ftyp.off+ftyp.size]...)
+	if moovFirst {
+		out = append(out, src[moov.off:moov.off+moov.size]...)
+	}
+	var starts []int // each part's payload start in out
+	for i := range len(bounds) - 1 {
+		part := data[bounds[i]:bounds[i+1]]
+		out = binary.BigEndian.AppendUint32(out, uint32(8+len(part)))
+		out = append(out, "mdat"...)
+		starts = append(starts, len(out))
+		out = append(out, part...)
+	}
+	at := ftyp.size
+	if !moovFirst {
+		at = len(out)
+		out = append(out, src[moov.off:moov.off+moov.size]...)
+	}
+	patchChunks(t, out, mp4Box{off: at, size: moov.size, head: moov.head}, func(_, _ int, off uint64) uint64 {
+		into := int(off) - (mdat.off + mdat.head)
+		i := len(bounds) - 2
+		for into < bounds[i] {
+			i--
+		}
+		return uint64(starts[i] + into - bounds[i])
+	})
+	return out
+}
+
+// moovOf is the moov box of b.
+func moovOf(t *testing.T, b []byte) mp4Box {
+	t.Helper()
+	for _, x := range boxesOf(t, b, 0, len(b)) {
+		if x.typ == "moov" {
+			return x
+		}
+	}
+	t.Fatal("no moov")
+	return mp4Box{}
+}
+
+// A copy whose media data moved (exiftool puts moov ahead of a GoPro
+// clip's mdat, MYPR-601) is fine only when every chunk offset moved with
+// it, to the same place in the same mdat payload.
+func TestChunksMoved(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "testdata", "shift", "gopro.MP4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write := func(name string, b []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	gopro := write("gopro.MP4", relaid(t, src, false))
+	l, err := readLayout(gopro)
+	if err != nil || len(l.mdats) != 1 || l.mdats[0].start != 40 || len(l.tracks) != 2 || len(l.tracks[0]) == 0 {
+		t.Fatalf("the GoPro-shaped original: %+v, %v", l, err)
+	}
+	if l.tracks[0][0] != 40 {
+		t.Fatalf("its first chunk is at %d, not at the start of its mdat", l.tracks[0][0])
+	}
+	good := relaid(t, src, true)
+	// The media data at the same chunk offsets as the original's: they didn't move with it.
+	stale := slices.Clone(good)
+	patchChunks(t, stale, moovOf(t, stale), func(tr, c int, _ uint64) uint64 { return l.tracks[tr][c] })
+	oneOff := slices.Clone(good)
+	patchChunks(t, oneOff, moovOf(t, oneOff), func(tr, c int, off uint64) uint64 {
+		if tr == 1 && c == 3 {
+			return off + 1
+		}
+		return off
+	})
+	// A fragment's offsets into the media data aren't chunk offsets.
+	frag := append(slices.Clone(good), 0, 0, 0, 8, 'm', 'o', 'o', 'f')
+	// Split at a chunk of the first track, past the middle.
+	cut := 0
+	for _, off := range l.tracks[0] {
+		if into := int(off) - 40; into > int(l.mdats[0].size)/2 {
+			cut = into
+			break
+		}
+	}
+	// An original whose first chunk isn't in its media data (it points into ftyp).
+	outside := relaid(t, src, false)
+	patchChunks(t, outside, moovOf(t, outside), func(tr, c int, off uint64) uint64 {
+		if tr == 0 && c == 0 {
+			return 2
+		}
+		return off
+	})
+	for name, c := range map[string]struct {
+		orig, cp []byte
+		want     string // "" = fine; else a part of the reason
+	}{
+		"moved with it":                 {relaid(t, src, false), good, ""},
+		"two mdats, moved with them":    {relaid(t, src, false, cut), relaid(t, src, true, cut), ""},
+		"unchanged layout":              {relaid(t, src, true), good, ""},
+		"offsets didn't move":           {relaid(t, src, false), stale, "its chunk offsets didn't move with its video data (chunk 1 of track 1 is at 40, not "},
+		"one chunk off by one":          {relaid(t, src, false), oneOff, "chunk 4 of track 2 is at"},
+		"split differently":             {relaid(t, src, false, cut), relaid(t, src, true, cut+8), "mdat box 1 is now"},
+		"split into more mdats":         {relaid(t, src, false), relaid(t, src, true, cut), "now in 2 mdat boxes, not 1"},
+		"fragmented":                    {relaid(t, src, false), frag, "can't check the offsets of its moof box"},
+		"a chunk outside its mdat":      {outside, good, "chunk 1 of track 1 (at 2) wasn't in its video data to begin with"},
+		"the copy's boxes don't add up": {relaid(t, src, false), good[:len(good)-1], "chunk offsets can't be read"},
+	} {
+		got := chunksMoved(write(strings.ReplaceAll(name, " ", "-")+".orig.MP4", c.orig), write(strings.ReplaceAll(name, " ", "-")+".MP4", c.cp))
+		if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+	// The samples are the same bytes whatever the layout: mdatHash compares them.
+	h1, err1 := mdatHash(gopro)
+	h2, err2 := mdatHash(write("good.MP4", good))
+	h3, err3 := mdatHash(write("split.MP4", relaid(t, src, true, cut)))
+	if err := errors.Join(err1, err2, err3); err != nil || h1 != h2 || h1 != h3 {
+		t.Errorf("mdatHash: %s %s %s, %v", h1, h2, h3, err)
+	}
+}
+
+// compareLayouts counts mdats, tracks and each track's chunks before it
+// compares a single chunk, so a copy with fewer chunks is refused, never a
+// panic, and one with more is refused, never accepted with its extra
+// chunks unchecked.
+func TestCompareLayouts(t *testing.T) {
+	// The original: its media data at 40 (ftyp, mdat, moov); the copy's at
+	// 2510 (ftyp, moov, mdat).
+	orig := func() mediaLayout {
+		return mediaLayout{mdats: []payload{{start: 40, size: 1000}}, tracks: [][]uint64{{40, 400, 800}, {300, 700}}}
+	}
+	moved := func(over func(l *mediaLayout)) mediaLayout {
+		l := mediaLayout{mdats: []payload{{start: 2510, size: 1000}}, tracks: [][]uint64{{2510, 2870, 3270}, {2770, 3170}}}
+		if over != nil {
+			over(&l)
+		}
+		return l
+	}
+	for name, c := range map[string]struct {
+		lo, lc mediaLayout
+		want   string // "" = fine; else the reason
+	}{
+		"moved with it": {orig(), moved(nil), ""},
+		"two mdats, the gap between them changed": {
+			mediaLayout{mdats: []payload{{start: 40, size: 500}, {start: 548, size: 500}}, tracks: [][]uint64{{40, 548}, {300, 900}}},
+			mediaLayout{mdats: []payload{{start: 2510, size: 500}, {start: 3030, size: 500}}, tracks: [][]uint64{{2510, 3030}, {2770, 3382}}}, ""},
+		"a track fewer": {orig(), moved(func(l *mediaLayout) { l.tracks = l.tracks[:1] }),
+			"its video data moved, and it now has 1 track, not 2"},
+		"a track more": {orig(), moved(func(l *mediaLayout) { l.tracks = append(l.tracks, []uint64{2600}) }),
+			"its video data moved, and it now has 3 tracks, not 2"},
+		"fewer chunks": {orig(), moved(func(l *mediaLayout) { l.tracks[1] = l.tracks[1][:1] }),
+			"its video data moved, and track 2 now has 1 chunk, not 2"},
+		"more chunks": {orig(), moved(func(l *mediaLayout) { l.tracks[1] = append(l.tracks[1], 3400) }),
+			"its video data moved, and track 2 now has 3 chunks, not 2"},
+		// Counted before any chunk is compared: track 1's stale offsets
+		// don't hide track 2's missing chunk.
+		"fewer chunks after a wrong one": {orig(), moved(func(l *mediaLayout) { l.tracks[0][0] = 40; l.tracks[1] = nil }),
+			"its video data moved, and track 2 now has 0 chunks, not 2"},
+		"no chunks": {mediaLayout{mdats: orig().mdats, tracks: [][]uint64{{}, nil}}, moved(func(l *mediaLayout) { l.tracks = [][]uint64{{}, nil} }),
+			"its video data moved, and it has no chunk offsets to check"},
+		"no tracks": {mediaLayout{mdats: orig().mdats}, moved(func(l *mediaLayout) { l.tracks = nil }),
+			"its video data moved, and it has no chunk offsets to check"},
+		"an offset didn't move": {orig(), moved(func(l *mediaLayout) { l.tracks[1][1] = 700 }),
+			"its chunk offsets didn't move with its video data (chunk 2 of track 2 is at 700, not 3170)"},
+		"a chunk outside its mdat": {mediaLayout{mdats: orig().mdats, tracks: [][]uint64{{40, 400, 800}, {300, 1040}}}, moved(nil),
+			"its video data moved, and chunk 2 of track 2 (at 1040) wasn't in its video data to begin with"},
+		"an mdat more": {orig(), moved(func(l *mediaLayout) { l.mdats = append(l.mdats, payload{start: 4000, size: 8}) }),
+			"its video data moved, and is now in 2 mdat boxes, not 1"},
+		"an mdat of another size": {orig(), moved(func(l *mediaLayout) { l.mdats[0].size = 999 }),
+			"its video data moved, and mdat box 1 is now 999 bytes, not 1000"},
+		"fragmented": {orig(), moved(func(l *mediaLayout) { l.other = "moof" }),
+			"its video data moved, and SD2NAS can't check the offsets of its moof box"},
+		"a HEIF item list": {mediaLayout{mdats: orig().mdats, tracks: orig().tracks, other: "meta"}, moved(nil),
+			"its video data moved, and SD2NAS can't check the offsets of its meta box"},
+	} {
+		if got := compareLayouts(c.lo, c.lc); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// Shift times on GoPro clips (ftyp, mdat, then moov): exiftool puts the
+// moov ahead of the media data, so MediaDataOffset changes; the copy is
+// used when every chunk offset moved with it, and refused when they didn't
+// (MYPR-601: every clip of a folder was refused).
+func TestShiftVerifyAcceptsMovedVideoData(t *testing.T) {
+	needExiftool(t)
+	src, err := os.ReadFile(filepath.Join("..", "..", "testdata", "shift", "gopro.MP4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := readLayout(filepath.Join("..", "..", "testdata", "shift", "gopro.MP4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := int(l.tracks[0][len(l.tracks[0])/2]) - int(l.mdats[0].start)
+	for name, cuts := range map[string][]int{"one mdat": nil, "two mdats": {cut}} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			rel := "Archive/2019-07-21 - Fall City Tubing/Video/GOPR1397.MP4"
+			oldSHA := e.archive(rel, relaid(t, src, false, cuts...), 0)
+			orig := filepath.Join(e.photos, rel)
+			d := shiftDeps{db: e.db, photos: e.photos, now: func() time.Time { return e.now }}
+			const secs = 1663 * 86400
+			cs := catalog.Changeset{ID: 13, Input: string(shiftIn("", secs, "", ""))}
+			st := catalog.ChangeStep{Seq: 1, From: rel, To: rel, SHA256: oldSHA}
+			before := readTags(t, orig)
+			args, err := d.args(cs, st, before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cp := filepath.Join(t.TempDir(), "copy.MP4")
+			if out, err := exec.Command("exiftool", append(args, "-o", cp, orig)...).CombinedOutput(); err != nil {
+				t.Fatalf("exiftool: %v %s", err, out)
+			}
+			verify := func() archiveops.Verified {
+				t.Helper()
+				b, _ := os.ReadFile(cp)
+				v, err := d.verify(t.Context(), archiveops.VerifyRequest{Changeset: cs, Step: st, Original: orig, Copy: cp,
+					NewSHA256: shaOf(b), Before: before.Values(), After: readTags(t, cp).Values(), Tags: before})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v
+			}
+			if moved := movedMediaData(before.Values(), readTags(t, cp).Values()); len(moved) == 0 {
+				t.Fatal("exiftool left the media data where it was: this test no longer covers a moved mdat")
+			}
+			if v := verify(); v.Why != "" {
+				t.Fatalf("a copy whose chunk offsets moved with its media data: %+v", v)
+			}
+			// The same copy with the original's chunk offsets: the media data
+			// moved and they didn't.
+			lo, err := readLayout(orig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := os.ReadFile(cp)
+			patchChunks(t, b, moovOf(t, b), func(tr, c int, _ uint64) uint64 { return lo.tracks[tr][c] })
+			if err := os.WriteFile(cp, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			v := verify()
+			if !strings.Contains(v.Why, "MediaDataOffset changed from") || !strings.Contains(v.Why, "its chunk offsets didn't move with its video data") {
+				t.Errorf("a copy whose chunk offsets didn't move: %+v", v)
+			}
+		})
 	}
 }

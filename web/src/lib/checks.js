@@ -495,13 +495,14 @@ export function renamedPath(folder, name) {
 // skippedLine words the files a change left as they were: their reasons
 // when there are one or two, else how many with one example (the owner's
 // 60 refused Casio files each had a reason with its own numbers), since
-// SD2NAS's log lists every file with its reason.
+// SD2NAS's log lists every file with its reason; the line says where that
+// log is (MYPR-601: the owner didn't know).
 export function skippedLine(skipped) {
   const list = skipped ?? [];
   if (list.length <= 2) return [...new Set(list.map((s) => s.reason))].join(' ');
   const first = list[0];
   const name = first.from ? `${leaf(first.from)}: ` : '';
-  return `${list.length} files were left as they were, for example ${name}${first.reason} SD2NAS's log lists each file with its reason.`;
+  return `${list.length} files were left as they were, for example ${name}${first.reason} SD2NAS's log lists each file with its reason (on Unraid: Docker → SD2NAS → Logs).`;
 }
 
 export function changeToast(verb, res) {

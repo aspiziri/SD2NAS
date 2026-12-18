@@ -1107,7 +1107,7 @@ func TestShiftTimesRefusalIsShort(t *testing.T) {
 	}
 	for _, s := range res.Skipped {
 		if len(s.Reason) > 800 || !strings.Contains(s.Reason, "IFD1:ThumbnailImage differs (was 4.5 KB of binary data, now ") ||
-			!regexp.MustCompile(`; and \d+ more \(SD2NAS's log lists them all\)\.$`).MatchString(s.Reason) {
+			!regexp.MustCompile(`; and \d+ more \(SD2NAS's log lists them all: on Unraid, Docker → SD2NAS → Logs\)\.$`).MatchString(s.Reason) {
 			t.Errorf("%s: a %d-byte reason: %s", s.From, len(s.Reason), s.Reason)
 		}
 	}
