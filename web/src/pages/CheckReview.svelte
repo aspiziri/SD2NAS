@@ -360,7 +360,7 @@
           <button class="btn" disabled={working} onclick={() => setState('undismiss', 'Opened again')}>Open again</button>
         {:else}
           {#if setDate}
-            <button class="btn" disabled={working || !datePick.ok} onclick={() => openSetDate(datePick.picked)}>{setDate.title}…</button>
+            <button class="btn" disabled={working || !datePick.ok} title={datePick.why || null} onclick={() => openSetDate(datePick.picked)}>{setDate.title}…</button>
           {/if}
           <button class="btn" disabled={working} onclick={() => setState('dismiss', 'Dismissed')}>Dismiss</button>
           {#if canQuarantine}

@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -71,17 +74,21 @@ func TestSetDatePlan(t *testing.T) {
 			t.Errorf("%s: no finding", f.RelPath)
 		}
 	}
-	if left["2000-01-01 00.03.12.jpg"] != "" || left["DSC0001.ARW"] != "RAW files are never rewritten." || left["nodate.jpg"] != whyNoDate {
+	if left["2000-01-01 00.03.12.jpg"] != "" || left["DSC0001.ARW"] != "RAW files are never rewritten." || left["nodate.jpg"] != "" {
 		t.Errorf("left: %v", left)
 	}
-	if f := in.Files[1]; f.Camera != "Canon EOS 80D" || f.Capture != "2000-01-01T00:03:12" || f.Reason != dateReset {
+	if f := in.Files[0]; f.Camera != "Canon EOS 80D" || f.Capture != "2000-01-01T00:03:12" || f.Reason != dateReset || f.NoDate {
 		t.Errorf("earliest dated photo first: %+v", in.Files)
+	}
+	if f := in.Files[3]; path.Base(f.RelPath) != "nodate.jpg" || !f.NoDate || f.Capture != "" || f.Reason != dateNone {
+		t.Errorf("the photo with no date last, with no capture time: %+v", in.Files)
 	}
 
 	// Bulk: every photo that can be set moves by the anchor's shift, each
-	// step fixing its own finding; the RAW and the undated photo are left alone.
+	// step fixing its own finding; the RAW is left alone.
+	dated := []int64{anchor.ID, ff["2000-01-01 00.05.00.jpg"].ID, ff["DSC0001.ARW"].ID}
 	secs := int64(time.Date(2014, 7, 4, 0, 3, 12, 0, time.UTC).Sub(time.Date(2000, 1, 1, 0, 3, 12, 0, time.UTC)) / time.Second)
-	plan, err := d.planSetDate(ctx, archiveops.PlanRequest{Finding: fin, Input: setDateIn(ids, secs, anchor.Members[0].RelPath, "2014-07-04T00:03:12")})
+	plan, err := d.planSetDate(ctx, archiveops.PlanRequest{Finding: fin, Input: setDateIn(dated, secs, anchor.Members[0].RelPath, "2014-07-04T00:03:12")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +108,7 @@ func TestSetDatePlan(t *testing.T) {
 			t.Errorf("step %s -> %s, finding %d; want %s, finding %d", s.From, s.To, s.Finding, w.to, w.finding)
 		}
 	}
-	if len(plan.Left) != 2 {
+	if len(plan.Left) != 1 {
 		t.Errorf("left: %+v", plan.Left)
 	}
 	if want := "Set the capture dates of 2 photos in 2014-07-04 - BBQ by " + FormatShift(secs); plan.Title != want {
@@ -124,12 +131,15 @@ func TestSetDatePlan(t *testing.T) {
 		want error
 		says string
 	}{
-		"spans folders":   {archiveops.PlanRequest{Finding: fin, Input: setDateIn([]int64{anchor.ID, other}, secs, "", "")}, archiveops.ErrBadRequest, "one folder at a time"},
+		"spans folders": {archiveops.PlanRequest{Finding: fin, Input: setDateIn([]int64{anchor.ID, other}, secs, "", "")}, archiveops.ErrBadRequest, "one folder at a time"},
+		"dated and not": {archiveops.PlanRequest{Finding: fin, Input: setDateIn(ids, secs, "", "")}, archiveops.ErrBadRequest, "apart from photos that have one"},
+		"a date, not a shift": {archiveops.PlanRequest{Finding: fin, Input: dateIn(dated, "2014-07-04T12:00:00")},
+			archiveops.ErrBadRequest, "give how far off it is"},
 		"not the finding": {archiveops.PlanRequest{Finding: fin, Input: setDateIn([]int64{ff["2000-01-01 00.05.00.jpg"].ID}, secs, "", "")}, archiveops.ErrBadRequest, "isn't in the selection"},
-		"zero":            {archiveops.PlanRequest{Finding: fin, Input: setDateIn(ids, 0, "", "")}, archiveops.ErrBadRequest, "already reads"},
-		"wrong anchor":    {archiveops.PlanRequest{Finding: fin, Input: setDateIn(ids, secs+60, anchor.Members[0].RelPath, "2014-07-04T00:03:12")}, archiveops.ErrBadRequest, "doesn't match"},
-		"RAW anchor":      {archiveops.PlanRequest{Finding: fin, Input: setDateIn(ids, secs, raw.Members[0].RelPath, "2014-07-04T00:04:00")}, archiveops.ErrBadRequest, "can't be set here"},
-		"before 1970":     {archiveops.PlanRequest{Finding: fin, Input: setDateIn(ids, -40*365*86400, "", "")}, archiveops.ErrBadRequest, "between 1970 and 2099"},
+		"zero":            {archiveops.PlanRequest{Finding: fin, Input: setDateIn(dated, 0, "", "")}, archiveops.ErrBadRequest, "already reads"},
+		"wrong anchor":    {archiveops.PlanRequest{Finding: fin, Input: setDateIn(dated, secs+60, anchor.Members[0].RelPath, "2014-07-04T00:03:12")}, archiveops.ErrBadRequest, "doesn't match"},
+		"RAW anchor":      {archiveops.PlanRequest{Finding: fin, Input: setDateIn(dated, secs, raw.Members[0].RelPath, "2014-07-04T00:04:00")}, archiveops.ErrBadRequest, "can't be set here"},
+		"before 1970":     {archiveops.PlanRequest{Finding: fin, Input: setDateIn(dated, -40*365*86400, "", "")}, archiveops.ErrBadRequest, "between 1970 and 2099"},
 		"only a RAW": {archiveops.PlanRequest{Finding: catalog.Finding{ID: raw.ID, Folder: raw.Folder}, Input: setDateIn(nil, secs, "", "")},
 			archiveops.ErrRefused, "This photo's date can't be set here. RAW files are never rewritten."},
 	} {
@@ -143,8 +153,218 @@ func TestSetDatePlan(t *testing.T) {
 	if _, err := e.db.SetFindingState(ctx, CheckBadDates, []int64{ff["2000-01-01 00.05.00.jpg"].ID}, []string{catalog.FindingOpen}, catalog.FindingDismissed, e.now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.planSetDate(ctx, archiveops.PlanRequest{Finding: fin, Input: setDateIn(ids, secs, "", "")}); !errors.Is(err, archiveops.ErrRefused) {
+	if _, err := d.planSetDate(ctx, archiveops.PlanRequest{Finding: fin, Input: setDateIn(dated, secs, "", "")}); !errors.Is(err, archiveops.ErrRefused) {
 		t.Errorf("a dismissed photo: %v", err)
+	}
+}
+
+func dateIn(ids []int64, date string) json.RawMessage {
+	b, _ := json.Marshal(SetDateInput{IDs: ids, Date: date})
+	return b
+}
+
+// Photos with no date get one written (MYPR-611): the date the owner gives
+// goes into the first in name order, each next one a second later, every
+// step fixing its own finding and keeping the file's name; a RAW with no
+// date is still left alone.
+func TestSetDateWritePlan(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	const folder = "Archive/2007-09-25 - Maggies Birthday"
+	for _, name := range []string{"2_IMG_4036.JPG", "2_IMG_4035.JPG", "IMG_4037.CR2"} {
+		sha := e.archive(folder+"/"+name, []byte("no date: "+name), 0)
+		if err := e.db.PutAssetMeta(ctx, catalog.AssetMeta{SHA256: sha, Reader: headerReader, ReadAt: e.now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.run(CheckBadDates)
+	ff := map[string]Finding{}
+	var ids []int64
+	for _, f := range e.findings(CheckBadDates, catalog.FindingOpen) {
+		ff[path.Base(f.Members[0].RelPath)] = f
+		ids = append(ids, f.ID)
+	}
+	if len(ff) != 3 {
+		t.Fatalf("findings: %+v", ff)
+	}
+	d := shiftDeps{db: e.db, photos: e.photos, now: func() time.Time { return e.now }}
+	first := ff["2_IMG_4036.JPG"] // the dialog may open on any of them
+	fin := catalog.Finding{ID: first.ID, Key: first.Key, Folder: first.Folder}
+
+	got, err := d.inspectSetDate(ctx, archiveops.PlanRequest{Finding: fin, Input: dateIn(ids, "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := got.(SetDateInspect)
+	if in.FolderDate != "2007-09-25" || len(in.Files) != 3 {
+		t.Fatalf("inspect: %+v", in)
+	}
+	for i, want := range []string{"2_IMG_4035.JPG", "2_IMG_4036.JPG", "IMG_4037.CR2"} {
+		if f := in.Files[i]; path.Base(f.RelPath) != want || !f.NoDate || f.Capture != "" {
+			t.Errorf("file %d: %+v; want %s, by name, with no date", i, f, want)
+		}
+	}
+
+	plan, err := d.planSetDate(ctx, archiveops.PlanRequest{Finding: fin, Input: dateIn(ids, "2007-09-25T12:00:00")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct {
+		name, note string
+		finding    int64
+	}{
+		{"2_IMG_4035.JPG", "No date → 2007-09-25 12:00:00", ff["2_IMG_4035.JPG"].ID},
+		{"2_IMG_4036.JPG", "No date → 2007-09-25 12:00:01", ff["2_IMG_4036.JPG"].ID},
+	}
+	if len(plan.Steps) != len(want) {
+		t.Fatalf("steps: %+v", plan.Steps)
+	}
+	for i, s := range plan.Steps {
+		w := want[i]
+		if s.Op != catalog.OpRewrite || path.Base(s.From) != w.name || s.To != s.From || s.Note != w.note || s.Finding != w.finding {
+			t.Errorf("step %d: %+v; want %s kept, %q, finding %d", i, s, w.name, w.note, w.finding)
+		}
+	}
+	if len(plan.Left) != 1 || path.Base(plan.Left[0].Path) != "IMG_4037.CR2" || plan.Left[0].Reason != "RAW files are never rewritten." {
+		t.Errorf("left: %+v", plan.Left)
+	}
+	if plan.Title != "Set the capture dates of 2 photos in 2007-09-25 - Maggies Birthday to 2007-09-25 12:00:00, a second apart" {
+		t.Errorf("title %q", plan.Title)
+	}
+
+	one, err := d.planSetDate(ctx, archiveops.PlanRequest{Finding: fin, Input: dateIn(nil, "2007-09-25T18:30:00")})
+	if err != nil || len(one.Steps) != 1 || one.Steps[0].Finding != first.ID || one.Steps[0].Note != "No date → 2007-09-25 18:30:00" {
+		t.Fatalf("one photo: %+v, %v", one, err)
+	}
+	if one.Title != "Set the capture date of 2_IMG_4036.JPG to 2007-09-25 18:30:00" {
+		t.Errorf("title %q", one.Title)
+	}
+
+	for name, c := range map[string]struct {
+		input json.RawMessage
+		says  string
+	}{
+		"no date given":  {dateIn(ids, ""), "Give the date and time it was taken."},
+		"not a date":     {dateIn(ids, "2007-09-25"), "as a date and a time"},
+		"before 1970":    {dateIn(ids, "1969-12-31T12:00:00"), "between 1970 and 2099"},
+		"next day":       {dateIn(ids, "2007-09-25T23:59:59"), "the next day"},
+		"a shift":        {setDateIn(ids, 60, "", ""), "a date, not a shift"},
+		"a date and one": {[]byte(`{"ids":[` + fmt.Sprint(first.ID) + `],"date":"2007-09-25T12:00:00","seconds":60}`), "a date, not a shift"},
+	} {
+		_, err := d.planSetDate(ctx, archiveops.PlanRequest{Finding: fin, Input: c.input})
+		if !errors.Is(err, archiveops.ErrBadRequest) || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v; want a bad request saying %q", name, err, c.says)
+		}
+	}
+	// The last photo at 23:59:59 on its own is fine: nothing runs past midnight.
+	if _, err := d.planSetDate(ctx, archiveops.PlanRequest{Finding: fin, Input: dateIn(nil, "2007-09-25T23:59:59")}); err != nil {
+		t.Errorf("one photo at 23:59:59: %v", err)
+	}
+}
+
+// writeAt gives each step of a change that writes dates its own second,
+// in step order; a change that shifts has none.
+func TestSetDateWriteAt(t *testing.T) {
+	cs := catalog.Changeset{ID: 7, Input: `{"ids":[1,2,3],"date":"2007-09-25T12:00:00"}`,
+		Steps: []catalog.ChangeStep{{Seq: 1, Op: catalog.OpRewrite}, {Seq: 2, Op: catalog.OpRewrite}, {Seq: 3, Op: catalog.OpRewrite}}}
+	for i, st := range cs.Steps {
+		at, ok, err := writeAt(cs, st)
+		if want := time.Date(2007, 9, 25, 12, 0, i, 0, time.UTC); err != nil || !ok || !at.Equal(want) {
+			t.Errorf("step %d: %v, %v, %v; want %v", st.Seq, at, ok, err, want)
+		}
+	}
+	if _, _, err := writeAt(cs, catalog.ChangeStep{Seq: 9}); err == nil {
+		t.Error("a step the change hasn't: no error")
+	}
+	shift := catalog.Changeset{Input: `{"ids":[1],"seconds":60}`, Steps: cs.Steps}
+	if _, ok, err := writeAt(shift, cs.Steps[0]); ok || err != nil {
+		t.Errorf("a shift: %v, %v", ok, err)
+	}
+	// A step that isn't a photo's rewrite (a rename) would put every later
+	// photo a second off: no photo of that change gets a time.
+	renamed := cs
+	renamed.Steps = []catalog.ChangeStep{{Seq: 1, Op: catalog.OpRewrite}, {Seq: 2, Op: catalog.OpRename}, {Seq: 3, Op: catalog.OpRewrite}}
+	for _, st := range renamed.Steps {
+		if _, _, err := writeAt(renamed, st); err == nil || !strings.Contains(err.Error(), "step 2 isn't a rewrite") {
+			t.Errorf("step %d of a change with a rename: %v", st.Seq, err)
+		}
+	}
+}
+
+// writeArgs writes DateTimeOriginal and CreateDate over nothing but a
+// placeholder, and leaves alone a photo that holds a date already, in any
+// format, in either of them or in the XMP or IPTC dates Immich falls back
+// on, naming the date it kept.
+func TestSetDateWriteArgs(t *testing.T) {
+	at := time.Date(2007, 9, 25, 12, 0, 0, 0, time.UTC)
+	tag := func(g0, v string) archiveops.Tag { return archiveops.Tag{Group0: g0, Group2: "Time", Value: v} }
+	for _, blank := range []string{"0000:00:00 00:00:00", "    :  :     :  :  ", "", "  "} {
+		args, err := writeArgs(at, archiveops.Tags{"EXIF:IFD0:Make": {Group0: "EXIF", Value: "Canon"},
+			"EXIF:ExifIFD:DateTimeOriginal": tag("EXIF", blank), "XMP:XMP-xmp:CreateDate": tag("XMP", blank)})
+		if err != nil {
+			t.Fatalf("placeholder %q: %v", blank, err)
+		}
+		if got := strings.Join(args, " "); !strings.Contains(got, "-api NoMandatory=1") ||
+			!strings.HasSuffix(got, "-ExifIFD:DateTimeOriginal=2007:09:25 12:00:00 -ExifIFD:CreateDate=2007:09:25 12:00:00") {
+			t.Errorf("args: %q", got)
+		}
+	}
+	for name, c := range map[string]struct {
+		tags archiveops.Tags
+		says string
+	}{
+		"EXIF":                  {archiveops.Tags{"EXIF:ExifIFD:CreateDate": tag("EXIF", "2007:09:25 14:03:00")}, "inside it already (ExifIFD:CreateDate 2007:09:25 14:03:00)"},
+		"EXIF, another format":  {archiveops.Tags{"EXIF:ExifIFD:DateTimeOriginal": tag("EXIF", "2007-09-25 14:03:00")}, "(ExifIFD:DateTimeOriginal 2007-09-25 14:03:00)"},
+		"EXIF, no seconds":      {archiveops.Tags{"EXIF:ExifIFD:DateTimeOriginal": tag("EXIF", "2007:09:25 14:03")}, "(ExifIFD:DateTimeOriginal 2007:09:25 14:03)"},
+		"XMP-exif":              {archiveops.Tags{"XMP:XMP-exif:DateTimeOriginal": tag("XMP", "2007:09:25 14:03:00")}, "in its XMP or IPTC (XMP-exif:DateTimeOriginal 2007:09:25 14:03:00)"},
+		"XMP-xmp":               {archiveops.Tags{"XMP:XMP-xmp:CreateDate": tag("XMP", "2007:09:25 14:03:00")}, "(XMP-xmp:CreateDate 2007:09:25 14:03:00)"},
+		"XMP-photoshop":         {archiveops.Tags{"XMP:XMP-photoshop:DateCreated": tag("XMP", "2007:09:25")}, "(XMP-photoshop:DateCreated 2007:09:25)"},
+		"IPTC":                  {archiveops.Tags{"IPTC:IPTC:DateCreated": tag("IPTC", "2007:09:25")}, "(IPTC:DateCreated 2007:09:25)"},
+		"a second IPTC block":   {archiveops.Tags{"IPTC:IPTC2:DateCreated": tag("IPTC", "2007:09:25")}, "(IPTC2:DateCreated 2007:09:25)"},
+		"EXIF named before XMP": {archiveops.Tags{"XMP:XMP-xmp:CreateDate": tag("XMP", "2001:01:01 00:00:00"), "EXIF:ExifIFD:CreateDate": tag("EXIF", "2007:09:25 14:03")}, "inside it already (ExifIFD:CreateDate 2007:09:25 14:03)"},
+	} {
+		if _, err := writeArgs(at, c.tags); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v; want it kept, saying %q", name, err, c.says)
+		}
+	}
+	// Other XMP dates (when it was edited, say) aren't capture dates: written as usual.
+	if _, err := writeArgs(at, archiveops.Tags{"XMP:XMP-xmp:ModifyDate": tag("XMP", "2020:01:01 10:00:00")}); err != nil {
+		t.Errorf("an XMP ModifyDate: %v", err)
+	}
+}
+
+// writeDiffs accepts a copy that differs from its original by the written
+// dates alone (and what exiftool must add or move for them), and names
+// anything else.
+func TestSetDateWriteDiffs(t *testing.T) {
+	const want = "2007:09:25 12:00:00"
+	before := map[string]any{"EXIF:IFD0:Make": "Canon", "File:File:ImageWidth": json.Number("640"),
+		"QuickTime:QuickTime:MediaDataSize": json.Number("676"), "EXIF:IFD1:ThumbnailOffset": json.Number("406")}
+	ok := map[string]any{"EXIF:IFD0:Make": "Canon", "File:File:ImageWidth": json.Number("640"),
+		"QuickTime:QuickTime:MediaDataSize": json.Number("782"), "EXIF:IFD1:ThumbnailOffset": json.Number("470"),
+		"EXIF:ExifIFD:DateTimeOriginal": want, "EXIF:ExifIFD:CreateDate": want, "File:File:ExifByteOrder": "MM",
+		"Composite:Composite:SubSecDateTimeOriginal": want, "ExifTool:ExifTool:Warning": "anything"}
+	if got := writeDiffs(before, ok, want, true); len(got) != 0 {
+		t.Errorf("a good HEIC copy: %v", got)
+	}
+	if got := writeDiffs(before, ok, want, false); len(got) != 1 || !strings.Contains(got[0], "MediaDataSize changed") {
+		t.Errorf("a JPEG's media data size changed: %v", got)
+	}
+	bad := map[string]any{"File:File:ImageWidth": json.Number("640"), "QuickTime:QuickTime:MediaDataSize": json.Number("676"),
+		"EXIF:ExifIFD:DateTimeOriginal": "2007:09:25 12:00:01", "EXIF:IFD0:Software": "exiftool"}
+	got := strings.Join(writeDiffs(before, bad, want, true), "; ")
+	for _, s := range []string{"IFD0:Make is gone", "IFD0:Software was added", "ExifIFD:DateTimeOriginal reads 2007:09:25 12:00:01, not " + want,
+		"ExifIFD:CreateDate wasn't written"} {
+		if !strings.Contains(got, s) {
+			t.Errorf("bad copy: %q; want %q", got, s)
+		}
+	}
+	// A written tag that held a date before was written over, whatever its
+	// format: refused even though it now reads the new date. A placeholder may go.
+	over := map[string]any{"EXIF:ExifIFD:DateTimeOriginal": "2007-09-25 14:03:00", "EXIF:ExifIFD:CreateDate": "0000:00:00 00:00:00"}
+	if got := writeDiffs(over, map[string]any{"EXIF:ExifIFD:DateTimeOriginal": want, "EXIF:ExifIFD:CreateDate": want}, want, false); len(got) != 1 ||
+		got[0] != "ExifIFD:DateTimeOriginal held a date (2007-09-25 14:03:00), which was written over" {
+		t.Errorf("a date written over: %v", got)
 	}
 }
 
@@ -181,7 +401,7 @@ func TestSetDateLeavesAMovedPhoto(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if files := got.(SetDateInspect).Files; len(files) != 1 || files[0].Left != whyMoved || files[0].Kind != media.KindImage {
+	if files := got.(SetDateInspect).Files; len(files) != 1 || files[0].Left != whyMoved || files[0].Kind != media.KindImage || files[0].Capture != "" || files[0].NoDate {
 		t.Errorf("a moved photo: %+v", files)
 	}
 }
@@ -267,5 +487,75 @@ func TestFixedFindingsOfABulkChangeStayFlat(t *testing.T) {
 	}
 	if perFinding[400] > 1.2*perFinding[10] {
 		t.Errorf("a finding takes %.0f bytes in a change of 400, %.0f in one of 10: the response grows faster than the change", perFinding[400], perFinding[10])
+	}
+}
+
+// A HEIC with no date gets one through the real exiftool: its EXIF item
+// (kept in the media data, which grows) gains the date and nothing else,
+// whether it had an EXIF item without dates or none at all, and the
+// header pass reads the new date. The picture check is a fake here: the
+// end-to-end tests cover JPEGs with the real renderer.
+func TestSetDateVerifyWriteHEIC(t *testing.T) {
+	needExiftool(t)
+	src, err := os.ReadFile(filepath.Join("..", "..", "testdata", "heic", "20261204_032517000_iOS.heic"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2007, 9, 25, 12, 0, 0, 0, time.UTC)
+	for name, strip := range map[string][]string{"no dates": {"-AllDates="}, "no EXIF": {"-EXIF:all="}} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			ctx := t.Context()
+			orig := filepath.Join(t.TempDir(), "IMG_0002.HEIC")
+			if err := os.WriteFile(orig, src, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command("exiftool", append(append([]string{"-q", "-overwrite_original"}, strip...), orig)...).CombinedOutput(); err != nil {
+				t.Fatalf("exiftool: %v %s", err, out)
+			}
+			b, _ := os.ReadFile(orig)
+			rel := "Archive/2007-09-25 - Maggies Birthday/IMG_0002.HEIC"
+			oldSHA := e.archive(rel, b, 0)
+			abs := filepath.Join(e.photos, rel)
+			var m catalog.AssetMeta
+			if readMeta(abs, media.KindImage, &m); m.CaptureSource == string(media.SourceExif) {
+				t.Fatalf("the original reads a date: %+v", m)
+			}
+			before := readTags(t, abs)
+			args, err := writeArgs(at, before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cp := filepath.Join(t.TempDir(), "copy.HEIC")
+			if out, err := exec.Command("exiftool", append(args, "-o", cp, abs)...).CombinedOutput(); err != nil {
+				t.Fatalf("exiftool: %v %s", err, out)
+			}
+			cb, _ := os.ReadFile(cp)
+			newSHA := shaOf(cb)
+			cs := catalog.Changeset{ID: 1, Input: string(dateIn([]int64{1}, at.Format(catalog.CaptureLayout))), Steps: []catalog.ChangeStep{{Seq: 1, Op: catalog.OpRewrite}}}
+			req := archiveops.VerifyRequest{Changeset: cs, Step: catalog.ChangeStep{Seq: 1, From: rel, To: rel, SHA256: oldSHA}, Original: abs, Copy: cp,
+				NewSHA256: newSHA, Before: before.Values(), After: readTags(t, cp).Values(), Tags: before}
+			pic := encode(t, scene(10, 10), 90)
+			d := shiftDeps{db: e.db, now: func() time.Time { return e.now }, thumbs: &fakeThumbs{dir: t.TempDir(), pics: map[string][]byte{oldSHA: pic, newSHA: pic}}}
+			v, err := d.setDateVerify(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Why != "" || v.Meta.CaptureSource != string(media.SourceExif) || wallSeconds(v.Meta.CaptureTime) != wallSeconds(at) || v.Meta.DHash == "" {
+				t.Errorf("verify: %+v", v)
+			}
+		})
+	}
+}
+
+// verify is a second guard: a copy made from an original that held a date
+// (writeArgs should have left it alone) is refused, naming the date.
+func TestSetDateVerifyRefusesAKeptDate(t *testing.T) {
+	cs := catalog.Changeset{ID: 1, Input: string(dateIn([]int64{1}, "2007-09-25T12:00:00")), Steps: []catalog.ChangeStep{{Seq: 1, Op: catalog.OpRewrite}}}
+	req := archiveops.VerifyRequest{Changeset: cs, Step: catalog.ChangeStep{Seq: 1, Op: catalog.OpRewrite},
+		Tags: archiveops.Tags{"XMP:XMP-exif:DateTimeOriginal": {Group0: "XMP", Group2: "Time", Value: "2007:09:25 14:03:00"}}}
+	v, err := shiftDeps{}.setDateVerify(t.Context(), req)
+	if err != nil || v.Why != "The copy with its new date was not used: it had a date already (XMP-exif:DateTimeOriginal 2007:09:25 14:03:00)." {
+		t.Errorf("verify: %+v, %v", v, err)
 	}
 }
