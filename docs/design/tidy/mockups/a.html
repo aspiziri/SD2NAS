@@ -1,0 +1,117 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>A · Tidy</title>
+<link rel="stylesheet" href="shared.css">
+<style>
+/* Direction A: same layout, clear hierarchy. One container per folder,
+   columns that line up, one quiet header band. */
+h1 { font-size: 20px; margin: 0; }
+.titlerow { display: flex; align-items: center; gap: 12px; }
+.titlerow h1 { flex: 1; }
+.meta { color: var(--muted); margin: 2px 0 0; }
+.hint { display: flex; gap: 8px; align-items: flex-start; color: var(--muted); font-size: 13px; margin: 12px 0 0; max-width: 820px; }
+.hint .ic { margin-top: 2px; color: var(--accent); }
+.tabs { display: flex; align-items: flex-end; gap: 24px; border-bottom: 1px solid var(--line); margin: 18px 0 16px; }
+.tab { padding: 10px 0 11px; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; display: flex; gap: 8px; align-items: center; }
+.tab.on { color: var(--text); border-color: var(--accent); font-weight: 600; }
+.tab .n { font-size: 12px; font-weight: 400; background: var(--panel2); color: var(--muted); border-radius: 99px; padding: 0 7px; }
+.tabs .spacer { flex: 1; }
+.tabs .btn { margin-bottom: 4px; }
+.jump { display: flex; gap: 6px 18px; flex-wrap: wrap; font-size: 13px; margin: -4px 0 18px; color: var(--muted); }
+.jump a b { font-weight: 400; color: var(--muted); margin-left: 4px; }
+
+/* Bad dates: one card per folder */
+.fg { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); margin-bottom: 12px; overflow: hidden; }
+.fh { display: flex; align-items: center; min-height: var(--row-h); padding-right: 8px; }
+.fh .t { flex: 1; min-width: 0; padding: 8px 0; }
+.fh .name { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 6px; }
+.fh .name .ic { color: var(--muted); }
+.fh .sub { font-size: 12px; color: var(--muted); }
+.fr { display: grid; grid-template-columns: var(--hit) 60px minmax(0, 1fr) 200px 170px 96px; align-items: center; min-height: 52px; border-top: 1px solid var(--line-soft); padding-right: 8px; }
+.fr .pick { height: 100%; }
+.fr .fn { padding-left: 12px; }
+.fr .date { color: var(--muted); }
+.fr .act { text-align: right; }
+.cols { display: grid; grid-template-columns: var(--hit) 60px minmax(0, 1fr) 200px 170px 96px; font-size: 12px; color: var(--faint); padding: 0 8px 6px 0; }
+.cols span:nth-child(3) { padding-left: 12px; }
+.more { border-top: 1px solid var(--line-soft); padding: 10px 0 10px 56px; font-size: 13px; }
+
+/* Mismatch */
+.sec { margin: 0 0 10px; display: flex; align-items: baseline; gap: 10px; }
+.sec h2 { font-size: 16px; margin: 0; }
+.sec .muted { font-size: 13px; }
+.mc { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); margin-bottom: 12px; display: flex; }
+.mc .pick { align-self: flex-start; height: 56px; }
+.mb { flex: 1; min-width: 0; }
+.mtop { display: flex; align-items: flex-start; gap: 12px; padding: 12px 16px 0 0; }
+.mtop .t { flex: 1; }
+.mtop .name { font-weight: 600; font-size: 15px; }
+.mgrid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 28px; align-items: start; padding: 12px 16px 14px 0; }
+.strip { display: grid; grid-template-columns: repeat(5, 64px); gap: 4px; }
+.stat { font-size: 13px; margin-top: 10px; }
+.stat b { font-weight: 600; }
+.mbar { height: 6px; background: var(--panel2); border-radius: 99px; overflow: hidden; margin-top: 6px; width: 332px; }
+.mbar i { display: block; height: 100%; background: var(--warn); }
+table.cams { border-collapse: collapse; width: 100%; font-size: 13px; table-layout: fixed; }
+.cams th { text-align: left; font-weight: 500; font-size: 12px; color: var(--faint); padding: 0 12px 6px 0; }
+.cams td { padding: 6px 12px 6px 0; border-top: 1px solid var(--line-soft); }
+.cams td.n { text-align: right; font-variant-numeric: tabular-nums; }
+.cams .st { width: 120px; }
+.ok { color: var(--ok); } .wr { color: var(--warn); }
+.mfoot { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--line-soft); padding: 10px 16px 10px 0; flex-wrap: wrap; }
+.mfoot .lbl { color: var(--muted); font-size: 13px; }
+.mfoot .sugg { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+.mfoot .spacer { flex: 1; }
+.btn.sm.accent { border-color: var(--accent); }
+.selbar { display: flex; align-items: center; gap: 10px; background: var(--panel2); border: 1px solid var(--accent); border-radius: var(--r); padding: 6px 8px 6px 14px; margin-bottom: 14px; }
+.selbar .spacer { flex: 1; }
+</style></head>
+<body><script src="shared.js"></script><script>
+const header = (d, sumTabs, jump = '') => `
+  <div class="crumbs"><a>Archive</a><span class="sep">/</span><a>Checks</a></div>
+  <div class="titlerow"><h1>${d.title}</h1><button class="btn">Run now</button></div>
+  <p class="meta">${d.meta} · Last run ${d.run}</p>
+  <p class="hint">${ICON.info}<span>${d.lead}</span></p>
+  <div class="tabs">${sumTabs}<span class="spacer"></span><span class="muted" style="font-size:12px;margin-bottom:12px">Select findings to dismiss them.</span><button class="btn quiet sm">Select all</button></div>${jump}`;
+
+if (page === 'dates') {
+  const tabs = `<a class="tab on">Open <span class="n">${DATES.open}</span></a><a class="tab">Dismissed <span class="n">${DATES.dismissed}</span></a>`;
+  const groups = DATES.groups.map((g) => {
+    const shown = g.files;
+    return `<section class="fg">
+      <div class="fh"><span class="pick"><span class="sq ${g.name.includes('July') ? 'some' : ''}"></span></span>
+        <div class="t"><div class="name">${g.name}${ICON.chev}</div><div class="sub"><span class="mono">${g.path}</span> · ${g.count} ${g.count === 1 ? 'photo' : 'photos'}</div></div>
+        <button class="btn quiet sm">Dismiss folder</button></div>
+      ${shown.map((f, i) => `<div class="fr"><span class="pick"><span class="box ${g.name.includes('July') && i === 0 ? 'on' : ''}">✓</span></span>
+        ${th('d', dthumb(f.t), 60, 40)}
+        <span class="fn">${f.f}</span>
+        <span class="date ${f.d ? 'mono' : ''}">${f.d ?? '—'}</span>
+        <span>${reason(f.r)}</span>
+        <span class="act">${f.d ? '<button class="btn quiet sm">Set date…</button>' : ''}</span></div>`).join('')}
+      
+    </section>`;
+  }).join('');
+  shell('Mockup A · Tidy', 'Same layout, clearer hierarchy', header(DATES, tabs) +
+    `<div class="selbar"><b>1 selected</b><span class="muted small">· 2008-07-04 - Fourth of July</span><a class="small">Select all</a><a class="small">Clear</a><span class="spacer"></span><button class="btn sm">Set date…</button><button class="btn sm">Dismiss</button></div><div class="cols"><span></span><span></span><span>File</span><span>Date in the file</span><span>Problem</span><span></span></div>` + groups);
+} else {
+  const tabs = `<a class="tab on">Open <span class="n">${MM.open}</span></a><a class="tab">Dismissed <span class="n">${MM.dismissed}</span></a><a class="tab">Fixed <span class="n">${MM.fixed}</span></a>`;
+  const jump = `<div class="jump">${MM.sections.map((s) => `<a>${s.title}<b>${s.n}</b></a>`).join('')}</div>`;
+  const s = MM.sections[0];
+  const cards = MM.folders.slice(0, 4).map((f) => `<article class="mc">
+    <span class="pick"><span class="box">✓</span></span>
+    <div class="mb">
+      <div class="mtop"><div class="t"><div class="name">${f.name}</div><div class="mono muted">${f.name}/</div></div><span class="pill warn">${f.off}</span></div>
+      <div class="mgrid">
+        <div><div class="strip">${strip(f.strip)}</div>
+          <div class="stat"><b>${f.out} of ${f.total}</b> photos off the folder's date<br><span class="mono muted">${f.from} – ${f.to}</span></div>
+          <div class="mbar"><i style="width:${Math.round(100 * f.out / f.total)}%"></i></div></div>
+        <table class="cams"><colgroup><col><col style="width:60px"><col style="width:220px"><col style="width:140px"></colgroup><tr><th>Camera</th><th style="text-align:right">Files</th><th style="padding-left:16px">Dates in the files</th><th></th></tr>
+          ${f.cams.map((c) => `<tr><td>${c[0]}</td><td class="n">${c[1]}</td><td class="mono" style="padding-left:16px">${c[2] === c[3] ? c[2] : c[2] + ' – ' + c[3]}</td>
+            <td class="st small ${c[4] ? 'ok' : 'wr'}">${c[4] ? '● Matches folder' : '● Off'}</td></tr>`).join('')}</table>
+      </div>
+      <div class="mfoot"><span class="lbl">Suggested name</span><span class="mono sugg">${f.suggest}</span><button class="btn sm accent">Rename folder…</button>
+        <span class="spacer"></span><span class="lbl">One camera's clock wrong?</span><button class="btn sm">Shift times…</button></div>
+    </div></article>`).join('');
+  shell('Mockup A · Tidy', 'Same layout, clearer hierarchy', header(MM, tabs, jump) +
+    `<div class="sec"><h2>${s.title} · ${s.n}</h2><span class="muted">${s.note}</span></div>` + cards);
+}
+</script></body></html>

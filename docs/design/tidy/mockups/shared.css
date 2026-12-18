@@ -1,0 +1,64 @@
+/* The app's existing tokens (web/src/app.css), unchanged, plus the few
+   new ones these mockups propose. */
+:root {
+  --bg: #141c27; --nav: #0f151e; --panel: #1b2636; --panel2: #223047; --line: #2e3d55;
+  --text: #e6edf6; --muted: #8d9bb0; --accent: #4f9cf9; --accent2: #3a7fd6;
+  --ok: #3fbf7f; --warn: #e8b04a; --bad: #e5636b; --r: 10px; --hit: 44px; --row-h: 56px;
+  --hover-line: #41567a;
+  /* proposed */
+  --line-soft: #253247;   /* dividers inside a card: quieter than a card's own border */
+  --faint: #7f8ea5;       /* third text tier: column headers, axis labels (4.6:1 on --panel) */
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.tnum { font-variant-numeric: tabular-nums; }
+a { color: var(--accent); text-decoration: none; }
+
+.app { display: grid; grid-template-columns: 215px minmax(0, 1fr); min-height: 100vh; }
+nav.side { position: sticky; top: 0; height: 100vh; background: var(--nav); border-right: 1px solid var(--line); padding: 18px 12px; display: flex; flex-direction: column; gap: 4px; }
+.brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 15px; padding: 0 8px 16px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.ntab { display: flex; align-items: center; gap: 12px; padding: 0 12px; min-height: 44px; border-radius: 8px; color: var(--muted); }
+.ntab.on { background: var(--panel2); color: var(--text); }
+.ntab .pill { margin-left: auto; }
+.ntab svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.mocktag { margin-top: auto; font-size: 11px; color: var(--faint); border-top: 1px solid var(--line); padding: 12px 8px 0; line-height: 1.5; }
+.mocktag b { color: var(--muted); display: block; font-size: 12px; }
+main { padding: 22px 28px 60px; max-width: 1240px; width: 100%; }
+
+.btn { background: var(--panel2); color: var(--text); border: 1px solid var(--line); padding: 7px 13px; border-radius: 8px; font: inherit; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; min-height: var(--hit); cursor: pointer; }
+.btn.sm { min-height: 34px; padding: 5px 11px; font-size: 13px; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.quiet { background: none; border-color: transparent; color: var(--accent); }
+.btn.outline { background: none; border-color: var(--line); }
+.pill { display: inline-block; border-radius: 999px; font-size: 11px; padding: 1px 8px; background: var(--panel2); color: var(--muted); white-space: nowrap; }
+.pill.warn { background: rgba(232,176,74,.15); color: var(--warn); }
+.pill.bad { background: rgba(229,99,107,.15); color: var(--bad); }
+.pill.ok { background: rgba(63,191,127,.15); color: var(--ok); }
+.th { display: block; flex: none; border-radius: 4px; background-repeat: no-repeat; background-color: var(--panel2); } /* placeholder when s1.png / s2.png aren't present */
+.box { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--muted); display: grid; place-items: center; font-size: 11px; font-weight: 700; color: transparent; flex: none; }
+.box.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.sq { width: 18px; height: 18px; border-radius: 4px; border: 2px solid var(--muted); flex: none; display: grid; place-items: center; }
+.sq.some::after { content: ""; width: 8px; height: 2px; background: var(--text); }
+.sq.on { background: var(--accent); border-color: var(--accent); }
+.pick { width: var(--hit); display: grid; place-items: center; flex: none; align-self: stretch; }
+.crumbs { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; margin-bottom: 10px; }
+.crumbs a { color: var(--muted); }
+.crumbs .sep { color: var(--faint); }
+.ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+/* Phone: the app's existing bottom tab bar (Nav.svelte). */
+@media (max-width: 760px) {
+  .app { display: block; }
+  nav.side { position: fixed; top: auto; bottom: 0; left: 0; right: 0; height: auto; z-index: 10; flex-direction: row; justify-content: space-around; gap: 0; padding: 6px 8px; border-right: 0; border-top: 1px solid var(--line); }
+  .brand, .mocktag { display: none; }
+  .ntab { flex: 1 1 0; flex-direction: column; gap: 2px; padding: 6px 4px; min-height: 52px; font-size: 11px; justify-content: center; position: relative; }
+  .ntab.on { background: none; color: var(--accent); }
+  .ntab .pill { position: absolute; top: 2px; left: calc(50% + 8px); margin: 0; }
+  main { padding: 16px 16px 96px; }
+}
