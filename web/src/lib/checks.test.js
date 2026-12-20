@@ -400,6 +400,9 @@ test('reviewPhotos: the thumbnails a list shows, in its order', () => {
   assert.equal(got[0].sha256, 'x');
   assert.equal(got[1].key, photoKey(dups[2], dups[2].members[0]));
   assert.deepEqual(reviewPhotos('bad_dates', dups).map((x) => x.rel_path), ['Archive/a/1.jpg', 'Archive/a/3.jpg', 'Archive/c/2.jpg']);
+  // Bad capture dates leaves out the folders folded away; other checks don't fold.
+  assert.deepEqual(reviewPhotos('bad_dates', dups, new Set(['Archive/a⇄Archive/b'])).map((x) => x.rel_path), ['Archive/c/2.jpg']);
+  assert.equal(reviewPhotos('duplicates', dups, new Set(['Archive/a⇄Archive/b'])).length, 3);
   assert.deepEqual(reviewPhotos('broken', dups).map((x) => x.rel_path), ['Archive/a/1.jpg', 'Archive/c/2.jpg', 'Archive/a/3.jpg']);
   // HEIC/JPG pairs show both twins.
   const pairs = [{ id: 9, folder: 'Archive/p', members: [m('Archive/p/i.heic'), m('Archive/p/i.jpg')] }];

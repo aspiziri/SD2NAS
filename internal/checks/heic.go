@@ -204,6 +204,19 @@ func captureText(m catalog.AssetMeta) string {
 	return m.CaptureTime.Format(catalog.CaptureLayout)
 }
 
+// captureOf is a's capture time for a finding's member, for the viewer
+// (MYPR-616): what the header pass read, else what the catalog recorded at
+// import; "" for neither.
+func (r *run) captureOf(a catalog.Asset) string {
+	if s := captureText(r.metas[a.SHA256]); s != "" {
+		return s
+	}
+	if a.CaptureTime.IsZero() {
+		return ""
+	}
+	return a.CaptureTime.Format(catalog.CaptureLayout)
+}
+
 // distance is how many bits the two pictures' dHash differ by.
 func (r *run) distance(a, b catalog.Asset) (int, error) {
 	ha, err := r.dhash(a)

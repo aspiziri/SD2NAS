@@ -253,13 +253,14 @@
   // list's photos as they were when it opened: a refresh doesn't move it.
   // As on the Folder page, Back closes it.
   let viewing = $state([]); // reviewPhotos when the viewer opened
+  let folded = $state(new Set()); // Bad capture dates: the folders folded away (DatesList)
   let open = $state(-1); // index into viewing; -1 = none
   onMount(() => {
     if (history.state?.lightbox) history.back();
   });
   function view(f, m) {
     if (open >= 0) return;
-    const photos = reviewPhotos(id, shown);
+    const photos = reviewPhotos(id, shown, folded);
     const i = photos.findIndex((x) => x.key === photoKey(f, m));
     if (i < 0) return;
     viewing = photos;
@@ -407,7 +408,7 @@
         <BrokenList findings={shown} {selected} ontoggle={toggle} onview={view} />
       {:else if id === 'bad_dates'}
         <DatesList {groups} {selected} ontoggle={toggle} onselect={setSelected} ondismiss={shownChip === 'dismissed' ? null : dismissIds}
-          onopen={shownChip === 'dismissed' ? openIds : null} onsetdate={setDate ? openSetDate : null} onview={view} />
+          onopen={shownChip === 'dismissed' ? openIds : null} onsetdate={setDate ? openSetDate : null} onview={view} bind:folded />
       {:else if id === 'folder_dates'}
         <MismatchList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' || shownChip === 'possible' ? openAction : null}
           onopen={shownChip === 'dismissed' ? openIds : null} days={sum?.options?.span_days} onview={view} />
@@ -419,7 +420,7 @@
   {/if}
 
   {#if open >= 0 && open < viewing.length}
-    <Lightbox files={viewing} bind:index={open} onclose={hide} where={(x) => dirOf(x.rel_path)} />
+    <Lightbox files={viewing} bind:index={open} onclose={hide} where={(x) => dirOf(x.rel_path)} undated="" />
   {/if}
 
   {#if ActionDialog}

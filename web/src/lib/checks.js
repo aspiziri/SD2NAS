@@ -489,16 +489,19 @@ export function mismatchGroups(findings) {
 // them, as the full-screen viewer (Lightbox) steps through them (MYPR-616):
 // each a finding's member with its name, and key (photoKey) to find it again.
 // Duplicates show one thumbnail per file, its copies being the same photo.
+// folded: the Bad capture dates folders folded away, whose photos aren't shown.
 export const photoKey = (f, m) => `${f.id}/${m.rel_path}`;
-export function reviewPhotos(id, findings) {
+export function reviewPhotos(id, findings, folded = new Set()) {
   let shown; // [finding, its members shown]
   switch (id) {
     case 'heic_jpg':
       shown = groupByFolder(findings).flatMap((g) => g.findings.map((f) => [f, f.members]));
       break;
     case 'duplicates':
-    case 'bad_dates':
       shown = groupByFolder(findings).flatMap((g) => g.findings.map((f) => [f, f.members.slice(0, 1)]));
+      break;
+    case 'bad_dates':
+      shown = groupByFolder(findings).filter((g) => !folded.has(g.folder)).flatMap((g) => g.findings.map((f) => [f, f.members.slice(0, 1)]));
       break;
     case 'broken':
       shown = findings.map((f) => [f, f.members.slice(0, 1)]);

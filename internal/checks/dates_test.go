@@ -122,6 +122,15 @@ func TestFolderDates(t *testing.T) {
 	if phone.Key != "Archive/2020-12 - Phone" || phone.Outside != 5 || phone.Total != 9 || phone.Suggest != "2021-01 - Phone" {
 		t.Fatalf("Phone = %+v", phone)
 	}
+	// Each sample carries its capture time, for the viewer (MYPR-616).
+	for _, m := range bbq.Samples {
+		if m.Capture != "2015-07-04T12:00:00" && m.Capture != "2015-07-05T12:00:00" {
+			t.Fatalf("BBQ sample %s capture = %q", m.RelPath, m.Capture)
+		}
+	}
+	if bbq.Samples[0].Capture != "2015-07-04T12:00:00" {
+		t.Fatalf("BBQ first sample = %+v", bbq.Samples[0])
+	}
 	if bbq.Reason != folderMismatch || bbq.OffsetDays != 365 || bbq.Group != groupYear || phone.OffsetDays != 34 || phone.Group != groupMonth {
 		t.Fatalf("offsets: BBQ %s %d %s, Phone %d %s", bbq.Reason, bbq.OffsetDays, bbq.Group, phone.OffsetDays, phone.Group)
 	}

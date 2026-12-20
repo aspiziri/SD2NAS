@@ -138,7 +138,7 @@ func namesFinding(fn folderNames, groups []nameGroup) Finding {
 		if x.kind == media.KindVideo { // named from its header, which the plan reads
 			continue
 		}
-		f.Samples = append(f.Samples, Member{SHA256: x.sha, RelPath: x.rel, Size: x.size, Kind: x.kind, NewName: path.Base(s.to)})
+		f.Samples = append(f.Samples, Member{SHA256: x.sha, RelPath: x.rel, Size: x.size, Kind: x.kind, NewName: path.Base(s.to), Capture: captureText(x.meta)})
 		if len(f.Samples) == maxExamples {
 			break
 		}

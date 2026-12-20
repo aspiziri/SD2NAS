@@ -2,6 +2,7 @@ package checks
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aspiziri/SD2NAS/internal/catalog"
+	"github.com/aspiziri/SD2NAS/internal/media"
 )
 
 func TestDuplicatesQuarantineAndRestoreACopy(t *testing.T) {
@@ -78,6 +80,74 @@ func TestDuplicatesQuarantineAndRestoreACopy(t *testing.T) {
 	// The next run finds the pair again, open.
 	if sum := e.run(CheckDuplicates); sum.Open != 1 || sum.Resolved != 0 {
 		t.Fatalf("summary after the next run = %+v", sum)
+	}
+}
+
+// TestDuplicatesCarryCaptureTimes: each copy carries the file's capture time
+// for the viewer (MYPR-616), from the header pass another check ran, else
+// from the catalog (an imported file); none before either.
+func TestDuplicatesCarryCaptureTimes(t *testing.T) {
+	e := newEnv(t)
+	pic := testJPEG(t) // EXIF 2017:06:18 10:00:00
+	sha := e.archive("Archive/2017-06-18 - Park/IMG_1.JPG", pic, 0)
+	e.copyOf(sha, "Archive/2017-06 - misc/IMG_1.JPG", pic)
+	imported := []byte("an imported file")
+	e.copyOf(e.imported("Archive/2016-05-04/IMG_2.JPG", imported, time.Date(2016, 5, 4, 3, 2, 1, 0, time.Local)),
+		"Archive/2016-05 - misc/IMG_2.JPG", imported)
+
+	captures := func() map[string]string {
+		t.Helper()
+		e.run(CheckDuplicates)
+		out := map[string]string{}
+		for _, f := range e.findings(CheckDuplicates, catalog.FindingOpen) {
+			for _, m := range f.Members {
+				out[m.RelPath] = m.Capture
+			}
+		}
+		return out
+	}
+	want := map[string]string{
+		"Archive/2017-06-18 - Park/IMG_1.JPG": "", "Archive/2017-06 - misc/IMG_1.JPG": "",
+		"Archive/2016-05-04/IMG_2.JPG": "2016-05-04T03:02:01", "Archive/2016-05 - misc/IMG_2.JPG": "2016-05-04T03:02:01",
+	}
+	if got := captures(); !maps.Equal(got, want) {
+		t.Fatalf("before a header pass: %v; want %v", got, want)
+	}
+	e.run(CheckBroken) // reads the headers
+	want["Archive/2017-06-18 - Park/IMG_1.JPG"], want["Archive/2017-06 - misc/IMG_1.JPG"] = "2017-06-18T10:00:00", "2017-06-18T10:00:00"
+	if got := captures(); !maps.Equal(got, want) {
+		t.Fatalf("after a header pass: %v; want %v", got, want)
+	}
+}
+
+// imported archives content at rel as a file SD2NAS imported, with the
+// capture time the import recorded in the catalog.
+func (e *env) imported(rel string, content []byte, at time.Time) string {
+	e.t.Helper()
+	e.write(rel, content)
+	a := catalog.Asset{SHA256: shaOf(content), Size: int64(len(content)), Kind: media.KindImage, CaptureTime: at, State: catalog.StateArchived,
+		RelPath: rel, Mtime: e.mtime(rel), UpdatedAt: e.now}
+	if err := e.db.IndexAsset(e.t.Context(), a, "", e.now); err != nil {
+		e.t.Fatal(err)
+	}
+	return a.SHA256
+}
+
+// TestBrokenFileCarriesItsImportedCaptureTime: the header pass reads no
+// metadata from a broken file, so the viewer gets the capture time its
+// import recorded, if any (MYPR-616).
+func TestBrokenFileCarriesItsImportedCaptureTime(t *testing.T) {
+	e := newEnv(t)
+	pic := testJPEG(t)
+	cut := e.imported("Archive/a/cut.jpg", pic[:len(pic)-2], time.Date(2017, 6, 18, 10, 0, 0, 0, time.Local))
+	empty := e.archive("Archive/a/empty.jpg", []byte{}, 0)
+	e.run(CheckBroken)
+	got := map[string]string{}
+	for _, f := range e.findings(CheckBroken, catalog.FindingOpen) {
+		got[f.Key] = f.Members[0].Capture
+	}
+	if want := map[string]string{cut: "2017-06-18T10:00:00", empty: ""}; !maps.Equal(got, want) {
+		t.Fatalf("captures = %v; want %v", got, want)
 	}
 }
 
