@@ -485,6 +485,36 @@ export function mismatchGroups(findings) {
   return sections.filter((sec) => sec.findings.length);
 }
 
+// reviewPhotos is every thumbnail a check's list shows, in the order it shows
+// them, as the full-screen viewer (Lightbox) steps through them (MYPR-616):
+// each a finding's member with its name, and key (photoKey) to find it again.
+// Duplicates show one thumbnail per file, its copies being the same photo.
+export const photoKey = (f, m) => `${f.id}/${m.rel_path}`;
+export function reviewPhotos(id, findings) {
+  let shown; // [finding, its members shown]
+  switch (id) {
+    case 'heic_jpg':
+      shown = groupByFolder(findings).flatMap((g) => g.findings.map((f) => [f, f.members]));
+      break;
+    case 'duplicates':
+    case 'bad_dates':
+      shown = groupByFolder(findings).flatMap((g) => g.findings.map((f) => [f, f.members.slice(0, 1)]));
+      break;
+    case 'broken':
+      shown = findings.map((f) => [f, f.members.slice(0, 1)]);
+      break;
+    case 'folder_dates':
+      shown = mismatchGroups(findings).flatMap((sec) => sec.findings.map((f) => [f, f.samples ?? []]));
+      break;
+    case 'old_names':
+      shown = findings.map((f) => [f, f.samples ?? []]);
+      break;
+    default:
+      return [];
+  }
+  return shown.flatMap(([f, ms]) => ms.map((m) => ({ ...m, name: fileName(m.rel_path), key: photoKey(f, m) })));
+}
+
 // leadOf is a check's note above its findings; a lead may depend on whether changes are on,
 // and whether the check offers actions.
 export const leadOf = (meta, changes, actions = []) =>

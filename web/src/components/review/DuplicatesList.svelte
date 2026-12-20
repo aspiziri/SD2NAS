@@ -8,7 +8,7 @@
   import { pickState, toggleAll } from '../../lib/selection.js';
   import { folderPairLabel, pairFolders, keptFolder, keepIn, leaf, dirOf, fileName } from '../../lib/checks.js';
 
-  let { groups, selected, keep, ontoggle, onselect, onkeep, onkeeps } = $props();
+  let { groups, selected, keep, ontoggle, onselect, onkeep, onkeeps, onview = null } = $props(); // onview(finding, member): show it full screen
 
   const ext = (p) => (p.split('.').at(-1) ?? '').toUpperCase();
 
@@ -54,7 +54,7 @@
           <button class="lpick" onclick={() => ontoggle(f.id)} aria-pressed={on} aria-label="{on ? 'Unselect' : 'Select'} {fileName(first.rel_path)}">
             <span class="box" class:on>✓</span>
           </button>
-          <span class="rthumb"><Thumb sha={first.sha256} kind={first.kind} label={ext(first.rel_path)} /></span>
+          <span class="rthumb"><Thumb sha={first.sha256} kind={first.kind} label={ext(first.rel_path)} name={fileName(first.rel_path)} onview={onview && (() => onview(f, first))} /></span>
           <span class="file"><span class="lname">{fileName(first.rel_path)}</span><span class="muted small">{formatBytes(first.size)}</span></span>
           <div class="copycol">
             <div class="copies" role="radiogroup" aria-label="Which copy of {fileName(first.rel_path)} to keep">

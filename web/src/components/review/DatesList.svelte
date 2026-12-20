@@ -11,7 +11,7 @@
   import { pickState, toggleAll } from '../../lib/selection.js';
   import { leaf, bare, fileName, extOf, dateReason, captureLabel, setDateEligible } from '../../lib/checks.js';
 
-  let { groups, selected, ontoggle, onselect, ondismiss = null, onopen = null, onsetdate = null } = $props();
+  let { groups, selected, ontoggle, onselect, ondismiss = null, onopen = null, onsetdate = null, onview = null } = $props(); // onview(finding, member): show it full screen
 
   const uid = $props.id();
   let folded = $state(new Set());
@@ -61,7 +61,7 @@
           <button class="lpick" onclick={() => ontoggle(f.id)} aria-pressed={on} aria-label="{on ? 'Unselect' : 'Select'} {fileName(m.rel_path)}">
             <span class="box" class:on>✓</span>
           </button>
-          <span class="rthumb"><Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} /></span>
+          <span class="rthumb"><Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} name={fileName(m.rel_path)} onview={onview && (() => onview(f, m))} /></span>
           <span class="lname">{fileName(m.rel_path)}</span>
           <!-- No date: the pill says so; the column shows a dash rather than repeating it. -->
           <span class="when" class:mono={!!m.capture_time}>{m.capture_time ? captureLabel(m) : '—'}</span>

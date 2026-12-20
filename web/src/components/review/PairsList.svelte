@@ -5,9 +5,9 @@
   import { formatBytes } from '../../lib/format.js';
   import { plural } from '../../lib/messages.js';
   import { pickState, toggleAll } from '../../lib/selection.js';
-  import { leaf, bare, stem, extOf, swapped, dims } from '../../lib/checks.js';
+  import { leaf, bare, stem, extOf, swapped, dims, fileName } from '../../lib/checks.js';
 
-  let { groups, selected, keep, ontoggle, onselect, onkeep } = $props();
+  let { groups, selected, keep, ontoggle, onselect, onkeep, onview = null } = $props(); // onview(finding, member): show it full screen
 
   function indeterminate(node, on) {
     node.indeterminate = on;
@@ -48,7 +48,7 @@
             {#each f.members as m (m.rel_path)}
               {@const keeps = m.rel_path === kept}
               <figure>
-                <Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} />
+                <Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} name={fileName(m.rel_path)} onview={onview && (() => onview(f, m))} />
                 <span class="verdict" class:rm={!keeps}>{keeps ? 'Keep' : 'Remove'}</span>
                 <figcaption title={m.rel_path}>{extOf(m.rel_path)} · {formatBytes(m.size)}{m.note ? ` · ${m.note}` : ''}</figcaption>
               </figure>
