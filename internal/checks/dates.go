@@ -199,10 +199,12 @@ type datedFile struct {
 	date   string // the folder date (day cutoff applied), YYYY-MM-DD
 	day    string // the wall-clock calendar date, YYYY-MM-DD
 	utc    string // the UTC calendar date, YYYY-MM-DD
+	at     string // the capture wall clock, catalog.CaptureLayout
 }
 
 func datedOf(a catalog.Asset, t time.Time, dayStartsAt time.Duration) datedFile {
-	return datedFile{a: a, date: media.FolderDate(t, dayStartsAt), day: t.Format(dateLayout), utc: t.UTC().Format(dateLayout)}
+	return datedFile{a: a, date: media.FolderDate(t, dayStartsAt), day: t.Format(dateLayout), utc: t.UTC().Format(dateLayout),
+		at: t.Format(catalog.CaptureLayout)}
 }
 
 const dateLayout = "2006-01-02"
@@ -264,7 +266,7 @@ func folderFinding(df datedFolder, reason string, off, all []datedFile) Finding 
 	step := max(1, len(off)/5)
 	for i := 0; i < len(off) && len(f.Samples) < 5; i += step {
 		a := off[i].a
-		f.Samples = append(f.Samples, Member{SHA256: a.SHA256, RelPath: a.RelPath, Size: a.Size, Kind: a.Kind})
+		f.Samples = append(f.Samples, Member{SHA256: a.SHA256, RelPath: a.RelPath, Size: a.Size, Kind: a.Kind, Capture: off[i].at})
 	}
 	return f
 }

@@ -3,7 +3,8 @@
   // and why it looks wrong. Dismiss folder dismisses a whole group; on the
   // Dismissed tab (MYPR-606) Open folder again and each photo's Open again
   // bring them back. A folder's name folds its photos away (MYPR-607) so a long
-  // one can be skipped; that's this list's state only, gone on a reload.
+  // one can be skipped; that's the page's state only (folded, bound so the
+  // full-screen viewer skips them too), gone on a reload.
   // With archive changes on, each photo whose date can be set has Set date…
   // (onsetdate, MYPR-608); photos with no date and RAW files have none.
   import Thumb from '../Thumb.svelte';
@@ -11,10 +12,10 @@
   import { pickState, toggleAll } from '../../lib/selection.js';
   import { leaf, bare, fileName, extOf, dateReason, captureLabel, setDateEligible } from '../../lib/checks.js';
 
-  let { groups, selected, ontoggle, onselect, ondismiss = null, onopen = null, onsetdate = null } = $props();
+  // onview(finding, member): show it full screen. folded: the folders folded away.
+  let { groups, selected, ontoggle, onselect, ondismiss = null, onopen = null, onsetdate = null, onview = null, folded = $bindable(new Set()) } = $props();
 
   const uid = $props.id();
-  let folded = $state(new Set());
   function fold(folder) {
     const next = new Set(folded);
     if (!next.delete(folder)) next.add(folder);
@@ -61,7 +62,7 @@
           <button class="lpick" onclick={() => ontoggle(f.id)} aria-pressed={on} aria-label="{on ? 'Unselect' : 'Select'} {fileName(m.rel_path)}">
             <span class="box" class:on>✓</span>
           </button>
-          <span class="rthumb"><Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} /></span>
+          <span class="rthumb"><Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} name={fileName(m.rel_path)} onview={onview && (() => onview(f, m))} /></span>
           <span class="lname">{fileName(m.rel_path)}</span>
           <!-- No date: the pill says so; the column shows a dash rather than repeating it. -->
           <span class="when" class:mono={!!m.capture_time}>{m.capture_time ? captureLabel(m) : '—'}</span>

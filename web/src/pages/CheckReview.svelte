@@ -4,7 +4,7 @@
   // (components/review/*). A check's actions (MYPR-586: the findings list
   // them while archive changes are on) open their dialog from ACTION_DIALOGS;
   // the Fixed tab and Revert are the same for every check.
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { api } from '../lib/api.js';
   import { live } from '../lib/live.svelte.js';
   import { formatBytes, formatCount, formatWhen } from '../lib/format.js';
@@ -14,10 +14,11 @@
   import {
     CHECKS, checkTitle, checkState, progressPercent, runProblem, groupByFolder, defaultKeep, removals, removalBytes,
     removalCount, actionToast, localDay, leadOf, handledCount, changeToast, bare, setDatePick, setDateNote, changeFindings, revertSteps,
-    FOLDER_GROUPS,
+    FOLDER_GROUPS, reviewPhotos, photoKey, dirOf,
   } from '../lib/checks.js';
   import SelectionBar from '../components/SelectionBar.svelte';
   import Dialog from '../components/Dialog.svelte';
+  import Lightbox from '../components/Lightbox.svelte';
   import DuplicatesList from '../components/review/DuplicatesList.svelte';
   import BrokenList from '../components/review/BrokenList.svelte';
   import PairsList from '../components/review/PairsList.svelte';
@@ -247,7 +248,35 @@
     el.scrollIntoView({ block: 'start' });
   }
   const lead = $derived(meta ? leadOf(meta, changes, checkActions) : '');
+
+  // A thumbnail shows its photo full screen (MYPR-616), stepping through the
+  // list's photos as they were when it opened: a refresh doesn't move it.
+  // As on the Folder page, Back closes it.
+  let viewing = $state([]); // reviewPhotos when the viewer opened
+  let folded = $state(new Set()); // Bad capture dates: the folders folded away (DatesList)
+  let open = $state(-1); // index into viewing; -1 = none
+  onMount(() => {
+    if (history.state?.lightbox) history.back();
+  });
+  function view(f, m) {
+    if (open >= 0) return;
+    const photos = reviewPhotos(id, shown, folded);
+    const i = photos.findIndex((x) => x.key === photoKey(f, m));
+    if (i < 0) return;
+    viewing = photos;
+    open = i;
+    history.pushState({ lightbox: true }, '');
+  }
+  function hide() {
+    open = -1; // at once: never a frame of another photo while Back runs
+    if (history.state?.lightbox) history.back();
+  }
+  function onpopstate() {
+    if (!history.state?.lightbox) open = -1;
+  }
 </script>
+
+<svelte:window {onpopstate} />
 
 {#snippet crumbs()}<nav class="crumbs" aria-label="Breadcrumb"><a href="/archive">Archive</a><span aria-hidden="true">/</span><a href="/archive/checks">Checks</a></nav>{/snippet}
 {#if !meta}
@@ -372,22 +401,26 @@
 
     <div class="review">
       {#if id === 'heic_jpg'}
-        <PairsList {groups} {selected} {keep} ontoggle={toggle} onselect={setSelected} onkeep={setKeep} />
+        <PairsList {groups} {selected} {keep} ontoggle={toggle} onselect={setSelected} onkeep={setKeep} onview={view} />
       {:else if id === 'duplicates'}
-        <DuplicatesList {groups} {selected} {keep} ontoggle={toggle} onselect={setSelected} onkeep={setKeep} onkeeps={setKeeps} />
+        <DuplicatesList {groups} {selected} {keep} ontoggle={toggle} onselect={setSelected} onkeep={setKeep} onkeeps={setKeeps} onview={view} />
       {:else if id === 'broken'}
-        <BrokenList findings={shown} {selected} ontoggle={toggle} />
+        <BrokenList findings={shown} {selected} ontoggle={toggle} onview={view} />
       {:else if id === 'bad_dates'}
         <DatesList {groups} {selected} ontoggle={toggle} onselect={setSelected} ondismiss={shownChip === 'dismissed' ? null : dismissIds}
-          onopen={shownChip === 'dismissed' ? openIds : null} onsetdate={setDate ? openSetDate : null} />
+          onopen={shownChip === 'dismissed' ? openIds : null} onsetdate={setDate ? openSetDate : null} onview={view} bind:folded />
       {:else if id === 'folder_dates'}
         <MismatchList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' || shownChip === 'possible' ? openAction : null}
-          onopen={shownChip === 'dismissed' ? openIds : null} days={sum?.options?.span_days} />
+          onopen={shownChip === 'dismissed' ? openIds : null} days={sum?.options?.span_days} onview={view} />
       {:else if id === 'old_names'}
-        <NamesList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' ? openAction : null} onnever={setNever} />
+        <NamesList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' ? openAction : null} onnever={setNever} onview={view} />
       {/if}
     </div>
     {#if data.total > all.length}<p class="muted">Showing the first {formatCount(all.length)} of {formatCount(data.total)}. Handle these and the rest appear.</p>{/if}
+  {/if}
+
+  {#if open >= 0 && open < viewing.length}
+    <Lightbox files={viewing} bind:index={open} onclose={hide} where={(x) => dirOf(x.rel_path)} undated="" />
   {/if}
 
   {#if ActionDialog}

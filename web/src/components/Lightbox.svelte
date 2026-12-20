@@ -3,7 +3,10 @@
   import { formatBytes, formatCapture, formatClock, extLabel } from '../lib/format.js';
   import { classifyGesture } from '../lib/gesture.js';
 
-  let { files, index = $bindable(), onclose, where = null } = $props(); // where(file): the folder it is in, when files span several
+  // where(file): the folder it is in, when files span several. undated: what
+  // stands for a missing capture time; "" leaves it out (the archive checks,
+  // whose findings may not carry one, MYPR-616).
+  let { files, index = $bindable(), onclose, where = null, undated = 'No capture time' } = $props();
 
   const file = $derived(files[index]);
   let loaded = $state(false);
@@ -192,7 +195,7 @@
       <div class="fname">{file.name}</div>
       {#if where}<div class="meta">In {where(file)}</div>{/if}
       <div class="meta">
-        {file.capture_time ? formatCapture(file.capture_time) : 'No capture time'}{file.tz_offset ? ` (UTC${file.tz_offset})` : ''} · {formatBytes(file.size)} · {extLabel(file)}
+        {#if file.capture_time || undated}{file.capture_time ? formatCapture(file.capture_time) : undated}{file.tz_offset ? ` (UTC${file.tz_offset})` : ''}{' · '}{/if}{formatBytes(file.size)} · {extLabel(file)}
       </div>
       {#each file.clock_warnings ?? [] as w}<div class="warn">⚠ {w}</div>{/each}
     </div>

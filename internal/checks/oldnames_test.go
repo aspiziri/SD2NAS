@@ -172,7 +172,7 @@ func TestOldNamesTiers(t *testing.T) {
 		t.Errorf("hike patterns: %+v", h.Patterns)
 	}
 	f := findingOf(t, ff, hike)
-	if len(f.Samples) == 0 || f.Samples[0].NewName != "2023-05-01 10.00.00-1.JPG" {
+	if len(f.Samples) == 0 || f.Samples[0].NewName != "2023-05-01 10.00.00-1.JPG" || f.Samples[0].Capture != "2023-05-01T10:00:00" {
 		t.Errorf("examples: %+v", f.Samples)
 	}
 }

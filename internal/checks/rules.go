@@ -45,6 +45,13 @@ func runDuplicates(r *run) ([]Finding, error) {
 	if err != nil {
 		return nil, err
 	}
+	// No header pass of its own: the dates the other checks' passes read,
+	// for the viewer (MYPR-616).
+	if r.metas == nil {
+		if r.metas, err = db.AssetMetas(r.dbctx); err != nil {
+			return nil, err
+		}
+	}
 	r.res.Checked = counts.Files
 	r.phase(PhaseChecking, len(shas))
 	sessions := sessionCache{s: r.s, known: map[string]bool{}}
@@ -59,9 +66,10 @@ func runDuplicates(r *run) ([]Finding, error) {
 		}
 		r.step(a.RelPath)
 		f := Finding{Key: sha, Reason: "copies"}
-		f.Members = append(f.Members, Member{SHA256: sha, RelPath: a.RelPath, Size: a.Size, Kind: a.Kind, Keep: true})
+		capture := r.captureOf(a)
+		f.Members = append(f.Members, Member{SHA256: sha, RelPath: a.RelPath, Size: a.Size, Kind: a.Kind, Keep: true, Capture: capture})
 		for _, c := range bySHA[sha] {
-			f.Members = append(f.Members, Member{SHA256: sha, RelPath: c.RelPath, Size: c.Size, Kind: a.Kind})
+			f.Members = append(f.Members, Member{SHA256: sha, RelPath: c.RelPath, Size: c.Size, Kind: a.Kind, Capture: capture})
 			f.Bytes += c.Size
 		}
 		var folders []string
@@ -128,7 +136,7 @@ func runBroken(r *run) ([]Finding, error) {
 		}
 		f := Finding{Key: a.SHA256, Folder: sessionFolder(a.RelPath), Reason: m.Problem, Detail: m.Detail,
 			ExpectedSize: m.ExpectedSize, Bytes: a.Size,
-			Members: []Member{{SHA256: a.SHA256, RelPath: a.RelPath, Size: a.Size, Kind: a.Kind}}}
+			Members: []Member{{SHA256: a.SHA256, RelPath: a.RelPath, Size: a.Size, Kind: a.Kind, Capture: r.captureOf(a)}}}
 		if a.FirstIngest != 0 {
 			ref, ok := ingests[a.FirstIngest]
 			if !ok {

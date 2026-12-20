@@ -8,7 +8,7 @@
   import Thumb from '../Thumb.svelte';
   import { leaf, bare, fileName, extOf, namesLine, namesDecideLine, namesSkipLine, namesUnindexedLine } from '../../lib/checks.js';
 
-  let { findings, selected, ontoggle, actions = [], onaction = null, onnever = null } = $props();
+  let { findings, selected, ontoggle, actions = [], onaction = null, onnever = null, onview = null } = $props(); // onview(finding, member): show it full screen
   const renameFiles = $derived(onaction ? actions.find((a) => a.id === 'rename_files') : null);
   const renameAnyway = $derived(onaction ? actions.find((a) => a.id === 'rename_files_anyway') : null);
 </script>
@@ -54,7 +54,7 @@
         <ul class="examples inset" aria-label="Example renames">
           {#each f.samples as m (m.rel_path)}
             <li>
-              <Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} />
+              <Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} name={fileName(m.rel_path)} onview={onview && (() => onview(f, m))} />
               <span class="mono small ex"><span class="muted">{fileName(m.rel_path)}</span> <span class="arrow" aria-label="becomes">→</span> {m.new_name}</span>
             </li>
           {/each}

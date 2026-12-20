@@ -13,11 +13,11 @@
   import { toast } from '../../lib/toast.svelte.js';
   import { formatCount } from '../../lib/format.js';
   import { plural } from '../../lib/messages.js';
-  import { leaf, bare, extOf, mismatchLine, mismatchGroups, mismatchOff, cameraMatches } from '../../lib/checks.js';
+  import { leaf, bare, extOf, fileName, mismatchLine, mismatchGroups, mismatchOff, cameraMatches } from '../../lib/checks.js';
 
   // days: the check's "A dated folder covers" option, for the cameras' Status
   // column (display only); without it the column is left out.
-  let { findings, selected, ontoggle, actions = [], onaction = null, onopen = null, days = undefined } = $props();
+  let { findings, selected, ontoggle, actions = [], onaction = null, onopen = null, days = undefined, onview = null } = $props(); // onview(finding, member): show it full screen
   const status = $derived(Number.isInteger(days));
   const sections = $derived(mismatchGroups(findings));
   const rename = $derived(onaction ? actions.find((a) => a.id === 'rename_folder') : null);
@@ -57,7 +57,7 @@
         <div class="card-body mmbody">
           <div class="mleft">
             <div class="strip">
-              {#each f.samples ?? [] as m (m.sha256)}<Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} />{/each}
+              {#each f.samples ?? [] as m (m.sha256)}<Thumb sha={m.sha256} kind={m.kind} label={extOf(m.rel_path)} name={fileName(m.rel_path)} onview={onview && (() => onview(f, m))} />{/each}
             </div>
             <span class="small">{mismatchLine(f)}</span>
             <div class="mbar" role="img" aria-label="{f.outside} of {f.total} outside the folder's date"><i style:width="{Math.round((100 * f.outside) / f.total)}%"></i></div>

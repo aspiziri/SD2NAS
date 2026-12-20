@@ -4,7 +4,7 @@ import {
   countLabel, countClass, checkState, statusPill, runProblem, phaseSteps, progressPercent, progressLine,
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, removals, removalBytes, removalCount,
   brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, brokenOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
-  mismatchOff, folderWindow, cameraMatches,
+  mismatchOff, folderWindow, cameraMatches, reviewPhotos, photoKey,
 } from './checks.js';
 
 const last = { finished_at: '2026-12-08T03:21:00Z', found: 1 };
@@ -384,4 +384,39 @@ test('cameraMatches: a mismatch finding uses the check\'s window, a UTC finding 
   assert.equal(cameraMatches(monthUtc, { from: '2016-09-01', to: '2016-09-01' }, 31), false);
   assert.equal(cameraMatches(monthUtc, { from: '2016-08-31', to: '2016-08-31' }, 31), true);
   assert.equal(cameraMatches(mm, { from: '2019-07-21', to: '2019-07-21' }, undefined), null);
+});
+
+test('reviewPhotos: the thumbnails a list shows, in its order', () => {
+  const m = (rel, sha = rel) => ({ sha256: sha, rel_path: rel, kind: 'jpg', size: 1 });
+  // Grouped by folder in first-seen order; duplicates show only a file's first copy.
+  const dups = [
+    { id: 1, folder: 'Archive/a⇄Archive/b', members: [m('Archive/a/1.jpg', 'x'), m('Archive/b/1.jpg', 'x')] },
+    { id: 2, folder: 'Archive/c⇄Archive/d', members: [m('Archive/c/2.jpg', 'y'), m('Archive/d/2.jpg', 'y')] },
+    { id: 3, folder: 'Archive/a⇄Archive/b', members: [m('Archive/a/3.jpg', 'z'), m('Archive/b/3.jpg', 'z')] },
+  ];
+  const got = reviewPhotos('duplicates', dups);
+  assert.deepEqual(got.map((x) => x.rel_path), ['Archive/a/1.jpg', 'Archive/a/3.jpg', 'Archive/c/2.jpg']);
+  assert.equal(got[0].name, '1.jpg'); // what the Lightbox titles it
+  assert.equal(got[0].sha256, 'x');
+  assert.equal(got[1].key, photoKey(dups[2], dups[2].members[0]));
+  assert.deepEqual(reviewPhotos('bad_dates', dups).map((x) => x.rel_path), ['Archive/a/1.jpg', 'Archive/a/3.jpg', 'Archive/c/2.jpg']);
+  // Bad capture dates leaves out the folders folded away; other checks don't fold.
+  assert.deepEqual(reviewPhotos('bad_dates', dups, new Set(['Archive/a⇄Archive/b'])).map((x) => x.rel_path), ['Archive/c/2.jpg']);
+  assert.equal(reviewPhotos('duplicates', dups, new Set(['Archive/a⇄Archive/b'])).length, 3);
+  assert.deepEqual(reviewPhotos('broken', dups).map((x) => x.rel_path), ['Archive/a/1.jpg', 'Archive/c/2.jpg', 'Archive/a/3.jpg']);
+  // HEIC/JPG pairs show both twins.
+  const pairs = [{ id: 9, folder: 'Archive/p', members: [m('Archive/p/i.heic'), m('Archive/p/i.jpg')] }];
+  assert.deepEqual(reviewPhotos('heic_jpg', pairs).map((x) => x.name), ['i.heic', 'i.jpg']);
+  // Folder/date mismatch: its sections' order (wrong year first), each folder's samples.
+  const mm = [
+    { id: 4, folder: 'Archive/u', group: 'utc', offset_days: 1, samples: [m('Archive/u/a.jpg')] },
+    { id: 5, folder: 'Archive/y', group: 'year', offset_days: 400, samples: [m('Archive/y/b.jpg'), m('Archive/y/c.jpg')] },
+    { id: 6, folder: 'Archive/n', group: 'year', offset_days: 500 },
+  ];
+  assert.deepEqual(reviewPhotos('folder_dates', mm).map((x) => x.name), ['b.jpg', 'c.jpg', 'a.jpg']);
+  assert.deepEqual(reviewPhotos('old_names', mm).map((x) => x.name), ['a.jpg', 'b.jpg', 'c.jpg']);
+  // The same file in two findings is two photos, found again apart.
+  const twice = [{ id: 7, folder: 'Archive/q', samples: [m('Archive/q/s.jpg')] }, { id: 8, folder: 'Archive/r', samples: [m('Archive/q/s.jpg')] }];
+  assert.notEqual(reviewPhotos('old_names', twice)[0].key, reviewPhotos('old_names', twice)[1].key);
+  assert.deepEqual(reviewPhotos('nope', dups), []);
 });
