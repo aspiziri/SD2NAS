@@ -96,6 +96,20 @@ test('duplicates: copy lines name the files when the names differ', () => {
   assert.deepEqual(copyLines(dup(4, 'Archive', ['Archive/top.jpg', 'Archive/a/top.jpg'])).map((l) => [l.dir, l.name]), [['', ''], ['a/', '']]);
 });
 
+test('duplicates: keeping a folder with two copies keeps the one already chosen there', () => {
+  // a.jpg (suggested) and a_1.jpg sit in Lake, a third copy in misc.
+  const f = dup(1, 'Archive/Lake\nArchive/misc', ['Archive/Lake/a.jpg', 'Archive/misc/a.jpg', 'Archive/Lake/a_1.jpg']);
+  // From misc back to Lake: the suggested copy, not just the first one listed there.
+  const g = { ...f, members: [f.members[1], f.members[2], f.members[0]].map((m) => ({ ...m })) };
+  assert.deepEqual(keepIn({ 1: 'Archive/misc/a.jpg' }, [g], 'Archive/Lake'), { 1: 'Archive/Lake/a.jpg' });
+  // The owner picked a_1.jpg in Lake: choosing Lake again keeps that one.
+  assert.deepEqual(keepIn({ 1: 'Archive/Lake/a_1.jpg' }, [f], 'Archive/Lake'), { 1: 'Archive/Lake/a_1.jpg' });
+  assert.deepEqual(keepIn({ 1: 'Archive/Lake/a_1.jpg' }, [f], 'Archive/misc'), { 1: 'Archive/misc/a.jpg' });
+  // Neither kept nor suggested in the folder: its first copy there.
+  const h = dup(2, 'Archive/Lake\nArchive/misc', ['Archive/misc/b.jpg', 'Archive/Lake/b_2.jpg', 'Archive/Lake/b.jpg']);
+  assert.deepEqual(keepIn({ 2: 'Archive/misc/b.jpg' }, [h], 'Archive/Lake'), { 2: 'Archive/Lake/b_2.jpg' });
+});
+
 test('broken file labels', () => {
   const f = (reason, size, expected) => ({ reason, expected_size: expected, members: [{ size }] });
   assert.equal(brokenLabel(f('empty', 0, 0)), 'Empty · 0 bytes');

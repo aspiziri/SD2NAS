@@ -232,10 +232,13 @@ export function defaultKeep(findings) {
 }
 
 // keepIn sets the kept copy of every finding with a member in folder to that member.
+// When a finding has several copies in folder, the one already kept there stays,
+// else the suggested one (keep: true), else the first.
 export function keepIn(keep, findings, folder) {
   const out = { ...keep };
   for (const f of findings) {
-    const m = f.members.find((x) => sessionOf(x.rel_path) === folder);
+    const there = f.members.filter((x) => sessionOf(x.rel_path) === folder);
+    const m = there.find((x) => x.rel_path === keep[f.id]) ?? there.find((x) => x.keep) ?? there[0];
     if (m) out[f.id] = m.rel_path;
   }
   return out;
