@@ -148,8 +148,8 @@ table.cams .st.ok { color: var(--ok); }
   .review .card-row .end { justify-content: flex-start; justify-self: start; }
   .review .card-row .end .rowact { padding-left: 0; }
   .dupgrid .file, .bgrid .file { padding: 0; }
-  /* Exact duplicates: the copies take the row's full width, so folder and file names wrap less. */
-  .dupgrid .copycol { grid-column: 1 / -1; }
+  /* Exact duplicates: the copies take the thumbnail column too, so folder and file names wrap less; the select column stays clear. */
+  .dupgrid .copycol { grid-column: 2 / -1; }
   .bgrid .file .mono { display: block; margin-left: 0; }
   /* Exact duplicates: the "Keep copies in" select takes its own line under the title. */
   .review .head .headact { flex: 1 0 100%; padding: 0 0 4px var(--hit); min-width: 0; }
