@@ -6,7 +6,7 @@
   import { formatBytes } from '../../lib/format.js';
   import { plural } from '../../lib/messages.js';
   import { pickState, toggleAll } from '../../lib/selection.js';
-  import { folderPairLabel, pairFolders, keptFolder, keepIn, leaf, dirOf, fileName } from '../../lib/checks.js';
+  import { folderPairLabel, pairFolders, keptFolder, keepIn, leaf, copyLines, fileName } from '../../lib/checks.js';
 
   let { groups, selected, keep, ontoggle, onselect, onkeep, onkeeps, onview = null } = $props(); // onview(finding, member): show it full screen
 
@@ -50,6 +50,7 @@
       {#each g.findings as f (f.id)}
         {@const on = selected.has(f.id)}
         {@const first = f.members[0]}
+        {@const lines = copyLines(f)}
         <div class="card-row dupgrid" class:sel={on}>
           <button class="lpick" onclick={() => ontoggle(f.id)} aria-pressed={on} aria-label="{on ? 'Unselect' : 'Select'} {fileName(first.rel_path)}">
             <span class="box" class:on>✓</span>
@@ -57,13 +58,13 @@
           <span class="rthumb"><Thumb sha={first.sha256} kind={first.kind} label={ext(first.rel_path)} name={fileName(first.rel_path)} onview={onview && (() => onview(f, first))} /></span>
           <span class="file"><span class="lname">{fileName(first.rel_path)}</span><span class="muted small">{formatBytes(first.size)}</span></span>
           <div class="copycol">
-            <div class="copies" role="radiogroup" aria-label="Which copy of {fileName(first.rel_path)} to keep">
-              {#each f.members as m (m.rel_path)}
+            <div class="copies" class:named={lines.some((l) => l.name)} role="radiogroup" aria-label="Which copy of {fileName(first.rel_path)} to keep">
+              {#each lines as m (m.rel_path)}
                 {@const keeps = keep[f.id] === m.rel_path}
                 <label class="copy">
                   <input type="radio" name="keep-{f.id}" checked={keeps} onchange={() => onkeep(f.id, m.rel_path)} />
                   <span class="pill {keeps ? 'ok' : 'bad'}">{keeps ? 'Keep' : 'Remove'}</span>
-                  <span class="p mono">{dirOf(m.rel_path)}</span>
+                  <span class="p mono">{#if m.name}<span class="muted">{m.dir}</span><span class="fn">{m.name}</span>{:else}{m.dir}{/if}</span>
                 </label>
               {/each}
             </div>

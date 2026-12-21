@@ -232,13 +232,24 @@ export function defaultKeep(findings) {
 }
 
 // keepIn sets the kept copy of every finding with a member in folder to that member.
+// When a finding has several copies in folder, the one already kept there stays,
+// else the suggested one (keep: true), else the first.
 export function keepIn(keep, findings, folder) {
   const out = { ...keep };
   for (const f of findings) {
-    const m = f.members.find((x) => sessionOf(x.rel_path) === folder);
+    const there = f.members.filter((x) => sessionOf(x.rel_path) === folder);
+    const m = there.find((x) => x.rel_path === keep[f.id]) ?? there.find((x) => x.keep) ?? there[0];
     if (m) out[f.id] = m.rel_path;
   }
   return out;
+}
+
+// copyLines labels a duplicates finding's copies: { rel_path, dir, name } each.
+// name is the copy's file name when the copies' names differ (two copies in one
+// folder always do), else '' and the folder alone tells them apart.
+export function copyLines(f) {
+  const named = new Set(f.members.map((m) => fileName(m.rel_path))).size > 1;
+  return f.members.map((m) => ({ rel_path: m.rel_path, dir: dirOf(m.rel_path), name: named ? fileName(m.rel_path) : '' }));
 }
 
 // keptFolder is the folder that keeps every finding of a group, or '' when they differ.
