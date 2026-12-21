@@ -241,6 +241,14 @@ export function keepIn(keep, findings, folder) {
   return out;
 }
 
+// copyLines labels a duplicates finding's copies: { rel_path, dir, name } each.
+// name is the copy's file name when the copies' names differ (two copies in one
+// folder always do), else '' and the folder alone tells them apart.
+export function copyLines(f) {
+  const named = new Set(f.members.map((m) => fileName(m.rel_path))).size > 1;
+  return f.members.map((m) => ({ rel_path: m.rel_path, dir: dirOf(m.rel_path), name: named ? fileName(m.rel_path) : '' }));
+}
+
 // keptFolder is the folder that keeps every finding of a group, or '' when they differ.
 export function keptFolder(keep, findings) {
   const folders = new Set(findings.map((f) => sessionOf(keep[f.id] ?? '')));

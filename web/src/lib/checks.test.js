@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   countLabel, countClass, checkState, statusPill, runProblem, phaseSteps, progressPercent, progressLine,
-  groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, removals, removalBytes, removalCount,
+  groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, copyLines, removals, removalBytes, removalCount,
   brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, brokenOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
   mismatchOff, folderWindow, cameraMatches, reviewPhotos, photoKey,
 } from './checks.js';
@@ -74,6 +74,26 @@ test('duplicates: groups, labels and keeps', () => {
   assert.equal(removalCount(items), 2);
   // Without a keep map the suggestion (keep: true) stays.
   assert.deepEqual(removals([c], new Set([3])), [{ id: 3, remove: ['Archive/y/c.jpg', 'Archive/z/c.jpg'] }]);
+});
+
+test('duplicates: copy lines name the files when the names differ', () => {
+  // Same name in two folders: the folder alone tells the copies apart, as before.
+  const apart = dup(1, 'Archive/2019-08 - misc\nArchive/2019-08-10 - Lake', ['Archive/2019-08-10 - Lake/a.NEF', 'Archive/2019-08 - misc/a.NEF']);
+  assert.deepEqual(copyLines(apart), [
+    { rel_path: 'Archive/2019-08-10 - Lake/a.NEF', dir: '2019-08-10 - Lake/', name: '' },
+    { rel_path: 'Archive/2019-08 - misc/a.NEF', dir: '2019-08 - misc/', name: '' },
+  ]);
+  // Two names in one folder (MYPR-646): every line carries its file name.
+  const xmas = 'Archive/2023/2023-12-21 - Wendy and Vince in Kirkland for Christmas';
+  const same = dup(2, xmas, [`${xmas}/2023-12-25 18.32.30.JPG`, `${xmas}/2023-12-25 18.32.30_1.JPG`]);
+  assert.deepEqual(copyLines(same).map((l) => [l.dir, l.name]), [
+    ['2023/2023-12-21 - Wendy and Vince in Kirkland for Christmas/', '2023-12-25 18.32.30.JPG'],
+    ['2023/2023-12-21 - Wendy and Vince in Kirkland for Christmas/', '2023-12-25 18.32.30_1.JPG'],
+  ]);
+  // Mixed: one name differs, so all of them are named; names differing only in case count.
+  const mixed = dup(3, 'Archive/x\nArchive/y', ['Archive/x/c.jpg', 'Archive/y/c.jpg', 'Archive/y/C.JPG']);
+  assert.deepEqual(copyLines(mixed).map((l) => l.name), ['c.jpg', 'c.jpg', 'C.JPG']);
+  assert.deepEqual(copyLines(dup(4, 'Archive', ['Archive/top.jpg', 'Archive/a/top.jpg'])).map((l) => [l.dir, l.name]), [['', ''], ['a/', '']]);
 });
 
 test('broken file labels', () => {

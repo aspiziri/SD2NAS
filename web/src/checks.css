@@ -98,6 +98,9 @@ table.cams .st.ok { color: var(--ok); }
 .copies { display: grid; }
 .copy { display: grid; grid-template-columns: 18px 62px minmax(0, 1fr); gap: 10px; align-items: center; min-height: var(--hit); min-width: 0; cursor: pointer; }
 .copy .p { min-width: 0; overflow-wrap: anywhere; }
+/* Copies with different names (two in one folder): the file name on its own line under its muted folder. */
+.copies.named { row-gap: 6px; }
+.copy .fn { display: block; color: var(--text); }
 .copy .pill { text-align: center; }
 .review .head .headact { display: flex; align-items: center; gap: 8px; flex: none; }
 .review .head .headact select { width: auto; min-width: 0; }
@@ -145,6 +148,8 @@ table.cams .st.ok { color: var(--ok); }
   .review .card-row .end { justify-content: flex-start; justify-self: start; }
   .review .card-row .end .rowact { padding-left: 0; }
   .dupgrid .file, .bgrid .file { padding: 0; }
+  /* Exact duplicates: the copies take the row's full width, so folder and file names wrap less. */
+  .dupgrid .copycol { grid-column: 1 / -1; }
   .bgrid .file .mono { display: block; margin-left: 0; }
   /* Exact duplicates: the "Keep copies in" select takes its own line under the title. */
   .review .head .headact { flex: 1 0 100%; padding: 0 0 4px var(--hit); min-width: 0; }
