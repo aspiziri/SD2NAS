@@ -9,6 +9,7 @@
   import { describeError, plural, missingCopies } from '../lib/messages.js';
   import { toast } from '../lib/toast.svelte.js';
   import Dialog from '../components/Dialog.svelte';
+  import Icon from '../components/Icon.svelte';
 
   let { id } = $props();
   let ingest = $state(null);
@@ -204,7 +205,7 @@
   </div>
 
   {#if groups.length || seenBefore.length || missing.length || failed.length || unsupported.length || clock.length}
-    <div class="sec"><h2>Details</h2></div>
+    <div class="sec"><h2><Icon name="list" />Details</h2></div>
     <div class="card flush dcard">
       {#if groups.length}
         <details>
@@ -276,7 +277,7 @@
 
 {#if ingest}
   {#if forget && !forget.forgotten}
-    <div class="sec"><h2>Forget this import</h2></div>
+    <div class="sec"><h2><Icon name="trash" />Forget this import</h2></div>
     <div class="card flush forget">
       <div class="card-head">
         <p class="muted small t">SD2NAS forgets the files this import brought in or skipped as culled, so inserting the same card imports them again (to retest a card, say). Files already in the archive stay known, and the import stays in this history.</p>

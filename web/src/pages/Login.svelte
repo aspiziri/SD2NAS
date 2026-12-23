@@ -1,6 +1,7 @@
 <script>
   import { api } from '../lib/api.js';
   import { describeError } from '../lib/messages.js';
+  import Brand from '../components/Brand.svelte';
 
   let password = $state('');
   let busy = $state(false);
@@ -23,7 +24,7 @@
 
 <div class="wrap">
   <form class="card login" onsubmit={submit}>
-    <div class="brand"><span class="dot" aria-hidden="true"></span>SD2NAS</div>
+    <div class="brand"><Brand /></div>
     <h1>Sign in</h1>
     <p class="sub">This SD2NAS is protected by a password. Enter it once; this browser remembers it for a year.</p>
     <label class="f" for="pw">Password</label>
@@ -35,14 +36,13 @@
 </div>
 
 <style>
-  .wrap { min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; }
+  .wrap { min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; background: radial-gradient(640px 420px at 50% 32%, rgb(var(--accent-rgb) / .09), transparent); }
   .login { width: 100%; max-width: 400px; margin: 0; padding: 28px; display: flex; flex-direction: column; }
   /* The brand line as in the nav; the h1 says what the page is (Tidy). */
-  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; margin-bottom: 18px; }
-  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .brand { margin-bottom: 24px; }
   h1 { margin: 0 0 4px; }
   .sub { margin: 0 0 6px; }
-  input { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px; font: inherit; width: 100%; min-height: 44px; box-sizing: border-box; }
+  input { background: var(--field); color: var(--text); border: 1px solid var(--field-line); border-radius: 8px; padding: 8px 11px; font: inherit; width: 100%; min-height: 44px; box-sizing: border-box; }
   input[aria-invalid='true'] { border-color: var(--bad); }
   .pwhint { color: var(--muted); font-size: 12px; margin: 6px 0 18px; }
   .field-error { margin: 6px 0 0; }

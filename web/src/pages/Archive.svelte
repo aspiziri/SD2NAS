@@ -8,6 +8,7 @@
   import { toast } from '../lib/toast.svelte.js';
   import Dialog from '../components/Dialog.svelte';
   import ChecksCard from '../components/ChecksCard.svelte';
+  import Icon from '../components/Icon.svelte';
 
   const MAX_ERRORS = 20; // problems listed from the last scan
   const MAX_MISSING = 50; // the server sends at most this many
@@ -171,7 +172,7 @@
           {/if}
         {:else}
           <button class="btn link" disabled={busy} onclick={() => { dialogError = ''; dialog = true; }}>Re-index everything…</button>
-          <button class="btn" disabled={busy} onclick={() => rescan(false)}>Rescan now</button>
+          <button class="btn" disabled={busy} onclick={() => rescan(false)}><Icon name="refresh" />Rescan now</button>
         {/if}
       </div>
     </div>
@@ -227,7 +228,7 @@
   <ChecksCard />
 
   {#if stats.missing > 0}
-    <div class="sec"><h2>{plural(stats.missing, 'file is', 'files are')} missing from the archive</h2><span class="pill warn" aria-hidden="true">⚠</span></div>
+    <div class="sec"><h2><Icon name="alert" />{plural(stats.missing, 'file is', 'files are')} missing from the archive</h2><span class="pill warn" aria-hidden="true">⚠</span></div>
     <div class="card flush warnc">
       <div class="card-head"><p class="muted small lead">SD2NAS indexed these files, but they're no longer in the archive. Cards that still hold them won't be reported as safe to format. If you moved them, the next scan finds them. Ignore the ones you deleted on purpose.</p></div>
       <ul class="plain">
@@ -259,7 +260,7 @@
   {/if}
 
   {#if stats.changed > 0 && changes}
-    <div class="sec"><h2>{changedHeading(stats.changed)}</h2><span class="pill warn" aria-hidden="true">⚠</span></div>
+    <div class="sec"><h2><Icon name="alert" />{changedHeading(stats.changed)}</h2><span class="pill warn" aria-hidden="true">⚠</span></div>
     <div class="card flush warnc">
       <div class="card-head"><p class="muted small lead">Same path, different content. Usually an editor writing metadata into the file.</p></div>
       <table class="stack t">
@@ -284,7 +285,7 @@
   {/if}
 
   {#if stats.recent.length}
-    <div class="sec"><h2>Recently promoted</h2></div>
+    <div class="sec"><h2><Icon name="promote" />Recently promoted</h2></div>
     <div class="card flush">
       <table class="stack t">
         <thead><tr><th>Folder</th><th class="num">Files</th><th>Promoted</th></tr></thead>
@@ -312,7 +313,8 @@
 </Dialog>
 
 <style>
-  .fig b.when { font-size: 16px; padding: 3px 0 2px; }
+  .fig b.when { font-size: 18px; line-height: 35px; letter-spacing: -.015em; }
+  @media (max-width: 760px) { .fig b.when { font-size: 16px; line-height: 27.5px; } }
   .progress .line { overflow-wrap: anywhere; }
   .path { margin-top: 4px; }
   .info { flex-direction: column; align-items: stretch; gap: 2px; padding-top: 10px; padding-bottom: 10px; font-size: 12px; }

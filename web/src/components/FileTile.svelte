@@ -37,7 +37,7 @@
     display: grid; place-items: center; opacity: 0; transition: opacity .1s; }
   .pick span { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700;
     background: rgba(0,0,0,.45); border: 2px solid #fff; color: transparent; }
-  .pick.on span { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .pick.on span { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   .selecting .pick, .pick.on, .pick:focus-visible { opacity: 1; }
   @media (hover: hover) { .cell:hover .pick { opacity: 1; } }
   /* On touch the invisible tick must not swallow taps meant for the tile. */

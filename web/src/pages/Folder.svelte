@@ -346,11 +346,11 @@
   .rows { display: flex; flex-direction: column; }
   .lrow { display: flex; align-items: center; min-height: var(--row-h); min-width: 0; border-top: 1px solid var(--line-soft); }
   .lrow:first-child { border-top: 0; }
-  .lrow:hover { background: rgba(255,255,255,.025); }
-  .lrow.sel { background: rgba(79,156,249,.07); }
+  .lrow:hover { background: var(--hover); }
+  .lrow.sel { background: var(--selected); }
   .lpick { flex: none; width: var(--hit); align-self: stretch; min-height: var(--row-h); padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; }
-  .box { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; border: 2px solid var(--muted); color: transparent; }
-  .box.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .box { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; border: 1.5px solid var(--box-line); color: transparent; }
+  .box.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   .lbody { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; background: none; border: 0; padding: 6px 12px 6px 0; color: inherit; font: inherit; text-align: left; cursor: pointer; min-height: var(--row-h); }
   .lbody:hover .lname { color: var(--accent); }
   .lthumb { flex: none; width: 84px; padding: 0; }

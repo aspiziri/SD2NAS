@@ -4,6 +4,8 @@
   import { live } from '../lib/live.svelte.js';
   import { formatCount, formatWhen, formatBytes, statusLabel, statusClass, cardName, knownCount } from '../lib/format.js';
   import LiveIngest from '../components/LiveIngest.svelte';
+  import ImportsChart from '../components/ImportsChart.svelte';
+  import Icon from '../components/Icon.svelte';
 
   const PAGE = 20;
   let ingests = $state([]);
@@ -88,7 +90,7 @@
   <LiveIngest />
 
   <div class="sec">
-    <h2>Recent imports</h2>
+    <h2><Icon name="history" />Recent imports</h2>
     <!-- The count only once every import is loaded: there is no total to ask for. -->
     {#if !loading && !more && ingests.length}<span class="count">{formatCount(ingests.length)}</span>{/if}
   </div>
@@ -103,6 +105,7 @@
     <p class="muted">No cards have been imported yet.</p>
   {:else}
     <div class="card flush">
+      <ImportsChart {ingests} />
       <div class="only-desktop" style="overflow-x:auto">
         <table class="t">
           <thead>

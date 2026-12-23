@@ -6,6 +6,7 @@
   import { FIELDS, changedKeys, fieldOfError, checkField } from '../lib/settings.js';
   import { loadPref, savePref, PATTERN_KEY } from '../lib/prefs.js';
   import { promoteTarget, rememberedPattern, hasToken, DEFAULT_PATTERN } from '../lib/naming.js';
+  import Icon from '../components/Icon.svelte';
 
   let loaded = $state(null); // settings as the server has them
   let defaults = $state({});
@@ -155,7 +156,7 @@
   {#if !loadError}<p class="muted">Loading…</p>{/if}
 {:else}
   <fieldset class="plain" disabled={saving}>
-  <div class="sec"><h2>Imports</h2></div>
+  <div class="sec"><h2><Icon name="card" />Imports</h2></div>
   <div class="card flush">
     <div class="srow">
       {@render label('day_starts_at')}
@@ -180,7 +181,7 @@
     </div>
   </div>
 
-  <div class="sec"><h2>Staging</h2></div>
+  <div class="sec"><h2><Icon name="folder" />Staging</h2></div>
   <div class="card flush">
     <div class="srow">
       {@render label('staging_warn_days')}
@@ -194,7 +195,7 @@
     </div>
   </div>
 
-  <div class="sec"><h2>Archive index</h2></div>
+  <div class="sec"><h2><Icon name="archive" />Archive index</h2></div>
   <div class="card flush">
     <div class="srow">
       {@render label('archive_rescan_at')}
@@ -223,7 +224,7 @@
     </div>
   </div>
 
-  <div class="sec"><h2>Archive changes</h2></div>
+  <div class="sec"><h2><Icon name="pen" />Archive changes</h2></div>
   <div class="card flush">
     <div class="srow">
       <div class="lbl">
@@ -247,7 +248,7 @@
   <div class="row savebar">{@render saveButtons()}</div>
 {/if}
 
-<div class="sec"><h2>This device</h2><span class="count">Kept in this browser only.</span></div>
+<div class="sec"><h2><Icon name="device" />This device</h2><span class="count">Kept in this browser only.</span></div>
 <div class="card flush">
   <div class="srow">
     <div class="lbl">

@@ -27,6 +27,6 @@
 {/each}
 
 <style>
-  .num { width: 90px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px; font: inherit; min-height: var(--hit); }
+  .num { width: 90px; background: var(--field); color: var(--text); border: 1px solid var(--field-line); border-radius: 8px; padding: 8px 11px; font: inherit; min-height: var(--hit); }
   @media (pointer: coarse) { .num { font-size: 16px; } }
 </style>

@@ -328,8 +328,8 @@
   .sign { display: flex; gap: 4px; }
   .sign .btn { min-width: var(--hit); justify-content: center; padding: 0; }
   .num { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .num input { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px; font: inherit; width: 100%; min-height: var(--hit); box-sizing: border-box; }
-  .dt { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px; font: inherit; width: 100%; min-height: var(--hit); box-sizing: border-box; }
+  .num input { background: var(--field); color: var(--text); border: 1px solid var(--field-line); border-radius: 8px; padding: 8px 11px; font: inherit; width: 100%; min-height: var(--hit); box-sizing: border-box; }
+  .dt { background: var(--field); color: var(--text); border: 1px solid var(--field-line); border-radius: 8px; padding: 8px 11px; font: inherit; width: 100%; min-height: var(--hit); box-sizing: border-box; }
   @media (pointer: coarse) { .num input, .dt { font-size: 16px; } } /* as app.css: iOS Safari zooms into smaller fields */
   .preview div { overflow-wrap: anywhere; }
   .dests { display: grid; gap: 2px; max-height: 50dvh; overflow: auto; margin: 0 -4px; padding: 0 4px; }

@@ -45,7 +45,7 @@
   .more { position: relative; flex: none; }
   .more > .btn { min-width: var(--hit); justify-content: center; }
   .menu { position: absolute; right: 0; top: calc(100% + 4px); min-width: 190px; display: flex; flex-direction: column; padding: 4px;
-    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+    background: var(--float); border: 1px solid var(--field-line); border-radius: 10px; box-shadow: var(--shadow); }
   .menu > * { display: flex; align-items: center; min-height: var(--hit); padding: 0 12px; border: 0; border-radius: 6px; background: none;
     color: var(--text); font: inherit; text-align: left; text-decoration: none; cursor: pointer; white-space: nowrap; }
   .menu > *:hover:not(:disabled) { background: var(--panel); }

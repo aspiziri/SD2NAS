@@ -147,8 +147,8 @@ func (h *uiHandler) notBuilt(w http.ResponseWriter) {
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SD2NAS</title>
-<style>body{font-family:system-ui,sans-serif;background:#141c27;color:#e6edf6;margin:0;padding:24px 16px}
-a{color:#4f9cf9}code{background:#223047;padding:2px 6px;border-radius:4px}</style>
+<style>body{font-family:system-ui,sans-serif;background:#010810;color:#e8f0f3;margin:0;padding:24px 16px}
+a{color:#00d6b6}code{background:#0e1c28;padding:2px 6px;border-radius:4px}</style>
 </head><body>
 <h1>SD2NAS</h1>
 <p>Version <code>%s</code>. The web UI is not built into this binary: run <code>npm run build</code> in <code>web/</code>, then rebuild sd2nas.</p>

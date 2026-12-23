@@ -2,6 +2,8 @@
 
 The approved visual cleanup of the web UI.
 
+Its colours, type and control styles were replaced by [Aurora](../aurora/README.md); the layout and the controls still follow this spec.
+
 - **[SPEC.md](SPEC.md)**: tokens, components, per-page changes and phone rules. Build from this.
 - **[CONTROLS.md](CONTROLS.md)**: every control in the UI today and where it lives after the change. Check every row before review.
 - **`mockups/`**: the static HTML the approved images were rendered from. It is a reference only: none of it is app code, and its class names don't need to match the app's.

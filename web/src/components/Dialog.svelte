@@ -42,20 +42,20 @@
 </dialog>
 
 <style>
-  dialog { padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text);
+  dialog { padding: 0; border: 1px solid var(--field-line); border-radius: var(--r); background: var(--float); box-shadow: var(--shadow); color: var(--text);
     width: min(520px, calc(100% - 32px)); max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
-  dialog::backdrop { background: rgba(5, 9, 15, .65); }
+  dialog::backdrop { background: rgb(0 3 8 / .72); }
   /* Tidy 2.12: header, scrolling body, footer bar with the actions. */
   dialog[open] { display: flex; flex-direction: column; }
   .box { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: auto; }
   .dh { padding: 18px 20px 4px; }
-  h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
+  h2 { margin: 0; font-size: 17px; letter-spacing: -.015em; overflow-wrap: anywhere; }
   .danger h2 { color: var(--bad); }
   .dsub { margin: 4px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
   .db { padding: 12px 20px 16px; }
   .db > :global(:first-child) { margin-top: 0; }
   .db > :global(:last-child) { margin-bottom: 0; }
-  .actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; padding: 12px 20px; border-top: 1px solid var(--line-soft); background: #19232f;
+  .actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; padding: 12px 20px; border-top: 1px solid var(--line-soft); background: var(--panel);
     position: sticky; bottom: 0; margin-top: auto; }
   .actions:empty { display: none; }
   @media (max-width: 760px) {
