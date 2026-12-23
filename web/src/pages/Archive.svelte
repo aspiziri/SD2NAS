@@ -313,8 +313,8 @@
 </Dialog>
 
 <style>
-  .fig b.when { font-size: 18px; line-height: 35px; letter-spacing: -.015em; }
-  @media (max-width: 760px) { .fig b.when { font-size: 16px; line-height: 27.5px; } }
+  .fig b.when { font-size: 18px; line-height: 1.3; padding: 6px 0; letter-spacing: -.015em; }
+  @media (max-width: 760px) { .fig b.when { font-size: 16px; padding: 3px 0; } }
   .progress .line { overflow-wrap: anywhere; }
   .path { margin-top: 4px; }
   .info { flex-direction: column; align-items: stretch; gap: 2px; padding-top: 10px; padding-bottom: 10px; font-size: 12px; }

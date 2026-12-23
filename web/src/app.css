@@ -280,8 +280,15 @@ input[type=checkbox][role=switch]:focus-visible { outline: 2px solid var(--accen
 .srow .lbl { font-weight: 500; padding-top: 7px; overflow-wrap: anywhere; }
 .srow .lbl .help { display: block; font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 2px; }
 .srow .ctl { min-width: 0; }
-.srow .state { font-size: 12px; color: var(--muted); padding-top: 9px; display: flex; flex-direction: column; gap: 2px; }
+.srow .state { min-width: 0; overflow-wrap: anywhere; font-size: 12px; color: var(--muted); padding-top: 9px; display: flex; flex-direction: column; gap: 2px; }
 .srow .changed { color: var(--warn); }
+
+/* A tablet held upright: the sidebar leaves too little for three columns. */
+@media (min-width: 761px) and (max-width: 1040px) {
+  .srow { grid-template-columns: 220px minmax(0, 1fr); column-gap: 20px; row-gap: 6px; }
+  .srow .state { grid-column: 2; padding-top: 0; }
+  .tabs .prompt { display: none; }
+}
 
 /* ---- Tidy on a phone (760px and below) ---- */
 @media (max-width: 760px) {

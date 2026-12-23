@@ -135,6 +135,10 @@ table.cams .st.ok { color: var(--ok); }
   .copy { min-height: 34px; }
 }
 
+@media (min-width: 761px) and (max-width: 1040px) {
+  .mmbody { grid-template-columns: minmax(0, 1fr); }
+}
+
 @media (max-width: 760px) {
   /* Checks list */
   details.set[open] { margin-top: 0; }
