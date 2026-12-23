@@ -388,5 +388,5 @@
   .status .pill { flex: none; }
   .status .field-error { margin: 0; }
   .prow { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 22px; }
-  .prow .pill { font-family: system-ui, sans-serif; }
+  .prow .pill { font-family: var(--sans); }
 </style>

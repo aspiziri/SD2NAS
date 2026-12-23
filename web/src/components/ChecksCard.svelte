@@ -6,6 +6,7 @@
   import { formatBytes, formatWhen } from '../lib/format.js';
   import { plural } from '../lib/messages.js';
   import { checkTitle, countLabel, countClass, checkState, nightlyLine, groupCounts } from '../lib/checks.js';
+  import Icon from './Icon.svelte';
 
   let loaded = $state(null); // GET /api/checks until the stream has spoken
   $effect(() => {
@@ -21,7 +22,7 @@
 
 {#if st}
   <div class="sec">
-    <h2>Checks</h2>
+    <h2><Icon name="shield" />Checks</h2>
     <span class="spacer"></span>
     <a class="btn link" href="/archive/checks">Open checks →</a>
   </div>

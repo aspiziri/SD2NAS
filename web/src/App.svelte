@@ -111,8 +111,10 @@
     {:else if page.view === 'settings'}
       <Settings />
     {:else}
-      <h1>Page not found</h1>
-      <p class="sub">Nothing lives at <span class="mono">{route.path}</span>. <a href="/">Go to Card ingest</a></p>
+      <header class="pagehead">
+        <h1>Page not found</h1>
+        <p class="sub">Nothing lives at <span class="mono">{route.path}</span>. <a href="/">Go to Card ingest</a></p>
+      </header>
     {/if}
   </main>
 </div>
@@ -120,10 +122,12 @@
 <Toast />
 
 <style>
-  .app { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 100vh; min-height: 100dvh; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
-  main { padding: 22px 28px 60px; max-width: 1240px; width: 100%; }
+  .app { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; min-height: 100dvh; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+  main { padding: 20px var(--gutter) 60px; min-width: 0; width: 100%; }
+  main > :global(.pagehead:first-child) { margin-top: -20px; }
   @media (max-width: 760px) {
     .app { grid-template-columns: minmax(0, 1fr); }
-    main { padding: 16px 16px calc(var(--tabbar) + 24px + env(safe-area-inset-bottom)); }
+    main > :global(.pagehead:first-child) { margin-top: -16px; }
+    main { padding: 16px var(--gutter) calc(var(--tabbar) + 24px + env(safe-area-inset-bottom)); }
   }
 </style>

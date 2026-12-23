@@ -10,13 +10,13 @@
 </div>
 
 <style>
-  /* Neutral (Tidy 2.2): the active view is --panel2, not an accent fill. Accent is for primary actions. */
-  .seg { display: inline-flex; gap: 2px; border: 1px solid var(--line); border-radius: 8px; padding: 2px; background: none; flex: none; }
-  button { background: none; border: 0; border-radius: 6px; color: var(--muted); font: inherit; font-size: 13px; padding: 0 12px;
+  /* The segmented look of .chips and .tabset (app.css). Neutral: accent is for primary actions. */
+  .seg { display: inline-flex; gap: 2px; border-radius: 10px; padding: 3px; background: var(--panel2); flex: none; }
+  button { background: none; border: 1px solid transparent; border-radius: 7px; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; transition: color .15s; padding: 0 12px;
     min-height: var(--hit); min-width: 44px; cursor: pointer; }
   button:hover { color: var(--text); }
-  button.on { background: var(--panel2); color: var(--text); }
+  button.on { background: var(--field); border-color: var(--field-line); color: var(--text); }
   @media (min-width: 761px) and (pointer: fine) {
-    button { min-height: 32px; }
+    button { min-height: 28px; }
   }
 </style>

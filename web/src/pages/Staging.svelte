@@ -17,6 +17,7 @@
   import ViewSwitch from '../components/ViewSwitch.svelte';
   import FolderDialogs from '../components/FolderDialogs.svelte';
   import StagingPhotos from '../components/StagingPhotos.svelte';
+  import Icon from '../components/Icon.svelte';
 
   // Timeline is every file by month (StagingPhotos); its value stays 'photos',
   // its old name, so saved prefs keep working. A saved 'cards' or
@@ -214,7 +215,7 @@
 <header class="pagehead">
   <div class="titlerow">
     <h1>Staging</h1>
-    <div class="acts"><button class="btn" onclick={rescan} disabled={live.staging.rescanning}>{live.staging.rescanning ? 'Rescanning…' : 'Rescan staging'}</button></div>
+    <div class="acts"><button class="btn" onclick={rescan} disabled={live.staging.rescanning}><Icon name="refresh" />{live.staging.rescanning ? 'Rescanning…' : 'Rescan staging'}</button></div>
   </div>
   {#if data}<p class="sub">{plural(folders.length, 'folder', 'folders')} · {plural(totals.files, 'file', 'files')} · {formatBytes(totals.bytes)}</p>{/if}
 </header>

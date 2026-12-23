@@ -336,7 +336,8 @@
   <!-- The views of the list (Tidy 2.2): tabs, with the selection prompt and Select all on the
        same row. It stays at the top while scrolling, until the selection bar takes its place. -->
   {@const prompting = !!data && shown.length > 0 && shownChip !== 'fixed' && count === 0}
-  <div class="tabs" class:stick={count === 0} role="group" aria-label="Show">
+  <div class="tabs" class:stick={count === 0}>
+    <div class="tabset" role="group" aria-label="Show">
     <button class="tab" class:on={chip === 'open'} aria-pressed={chip === 'open'} onclick={() => (chip = 'open')}>Open <span class="n">{formatCount(sum?.open ?? 0)}</span></button>
     {#if meta.possible}
       <button class="tab" class:on={chip === 'possible'} aria-pressed={chip === 'possible'} onclick={() => (chip = 'possible')}>Possible <span class="n">{formatCount(sum?.possible ?? 0)}</span></button>
@@ -345,6 +346,7 @@
     {#if showFixed}
       <button class="tab" class:on={chip === 'fixed'} aria-pressed={chip === 'fixed'} onclick={() => (chip = 'fixed')}>Fixed <span class="n">{formatCount(sum?.fixed ?? 0)}</span></button>
     {/if}
+    </div>
     {#if prompting}
       <span class="spacer"></span>
       <span class="prompt">{shownChip === 'dismissed' ? 'Select findings to open them again.' : canQuarantine ? 'Select findings to dismiss or quarantine them.' : 'Select findings to dismiss them.'}</span>
@@ -470,7 +472,7 @@
   .jump { color: inherit; text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 3px; white-space: nowrap; }
   .jump:hover { color: var(--text); text-decoration-color: currentColor; }
   .tabs.stick { position: sticky; top: env(safe-area-inset-top); z-index: 5; background: var(--bg); }
-  .aside { margin: -6px 0 14px; }
+  .aside { margin: -4px 0 14px; }
   /* The old-names report: a one-row disclosure card. */
   .report { margin: 14px 0 0; }
   .report > summary { list-style: none; display: flex; align-items: center; gap: 10px; min-height: 52px; margin: 0; padding: 4px 12px 4px 16px; }

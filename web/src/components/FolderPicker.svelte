@@ -226,7 +226,7 @@
   .combo { position: relative; }
   .combo input { padding-right: 44px; }
   .combo.open input { border-color: var(--accent); }
-  .toggle { position: absolute; right: 0; top: 0; width: 44px; height: 44px; display: grid; place-items: center; background: none; border: 0;
+  .toggle { position: absolute; right: 0; top: 0; width: 44px; height: 100%; display: grid; place-items: center; background: none; border: 0;
     color: var(--muted); cursor: pointer; border-radius: 0 7px 7px 0; }
   .toggle:hover { color: var(--text); }
   .toggle svg { transition: transform .12s; }
@@ -234,19 +234,19 @@
   /* A top-layer popover: fixed, placed by position(). Without popover
      support it falls back to sitting under the field. */
   .list { position: fixed; inset: auto; margin: 0; padding: 4px; list-style: none; overflow: auto; z-index: 2; color: var(--text);
-    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(5, 9, 15, .6); }
+    background: var(--float); border: 1px solid var(--field-line); border-radius: 10px; box-shadow: var(--shadow); }
   .list[hidden] { display: none; }
   .opt { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; border-radius: 6px; cursor: pointer; }
   .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   mark { background: none; color: #fff; font-weight: 600; } /* the part that matches what's typed stands out */
   .ct { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; flex: none; }
-  .opt.active { background: rgba(79, 156, 249, .15); }
+  .opt.active { background: rgb(var(--accent-rgb) / .15); }
   .opt.empty { cursor: default; color: var(--muted); font-size: 13px; padding: 10px; line-height: 1.4; min-height: 0; }
 
   /* Phone: the field opens the chooser. It reads as the text field it
      stands for (global input metrics), with a chevron for "opens a page". */
-  .field { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 9px 10px; background: var(--bg); color: var(--text);
-    border: 1px solid var(--line); border-radius: 7px; font: inherit; font-size: 16px; text-align: left; cursor: pointer; }
+  .field { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 9px 10px; background: var(--field); color: var(--text);
+    border: 1px solid var(--field-line); border-radius: 8px; font: inherit; font-size: 16px; text-align: left; cursor: pointer; }
   .field svg { flex: none; color: var(--muted); }
   .val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .val.ph { color: var(--muted); }
@@ -267,10 +267,10 @@
   .row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 0 16px; background: none; border: 0;
     border-bottom: 1px solid var(--line); color: var(--text); font: inherit; font-size: 15px; text-align: left; cursor: pointer; }
   .row:active { background: var(--panel2); }
-  .row.on { box-shadow: inset 3px 0 var(--accent); background: rgba(79, 156, 249, .08); }
+  .row.on { box-shadow: inset 3px 0 var(--accent); background: var(--selected); }
   .row.new { color: var(--accent); }
   .row.new b { font-weight: 600; }
-  .plus { display: grid; place-items: center; width: 24px; height: 24px; flex: none; border-radius: 50%; background: rgba(79, 156, 249, .15);
+  .plus { display: grid; place-items: center; width: 24px; height: 24px; flex: none; border-radius: 50%; background: rgb(var(--accent-rgb) / .15);
     font-size: 18px; line-height: 1; }
   h3 { margin: 0; padding: 16px 16px 6px; font-size: 12px; font-weight: 500; color: var(--muted); }
   .phint { margin: 0; padding: 16px; color: var(--muted); font-size: 13px; line-height: 1.4; }

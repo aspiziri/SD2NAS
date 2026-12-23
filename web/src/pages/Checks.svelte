@@ -9,6 +9,7 @@
   import { toast } from '../lib/toast.svelte.js';
   import { CHECKS, checkTitle, checkState, statusPill, runLine, runProblem, phaseSteps, progressPercent, progressLine } from '../lib/checks.js';
   import CheckOptions from '../components/CheckOptions.svelte';
+  import Icon from '../components/Icon.svelte';
 
   let loaded = $state(null);
   let error = $state('');
@@ -91,7 +92,7 @@
     </div>
   </div>
 
-  <div class="sec"><h2>Checks</h2><span class="count">{st.checks.length}</span></div>
+  <div class="sec"><h2><Icon name="shield" />Checks</h2><span class="count">{st.checks.length}</span></div>
 
   {#each st.checks as c (c.id)}
     {@const state = checkState(st, c.id)}

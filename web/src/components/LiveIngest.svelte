@@ -2,6 +2,7 @@
   import { live } from '../lib/live.svelte.js';
   import { phaseSteps, progressFraction, formatCount, formatBytes, cardName, knownCount, levelClass, addSample, copyEstimate, formatTimeLeft } from '../lib/format.js';
   import { copyDetail, waitingText } from '../lib/messages.js';
+  import Icon from './Icon.svelte';
 
   const running = $derived(live.current.running);
   const queued = $derived(live.current.queued);
@@ -33,7 +34,7 @@
 </script>
 
 {#if running}
-  <div class="sec"><h2>Importing now</h2></div>
+  <div class="sec"><h2><Icon name="card" />Importing now</h2></div>
   <div class="card flush">
     <div class="card-head">
       <div class="t">

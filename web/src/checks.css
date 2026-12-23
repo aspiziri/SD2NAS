@@ -30,8 +30,8 @@ details.set[open] > summary { margin-bottom: 0; }
 .review .rows > .card-row:first-child { border-top: 0; }
 .review .lpick { flex: none; width: var(--hit); align-self: stretch; min-height: var(--hit); padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; color: inherit; }
 .review .lpick:disabled { cursor: default; opacity: .5; }
-.review .box, .pair .lpick .box { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; border: 2px solid var(--muted); color: transparent; }
-.review .box.on, .pair .lpick .box.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.review .box, .pair .lpick .box { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; border: 1.5px solid var(--box-line); color: transparent; }
+.review .box.on, .pair .lpick .box.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .review .check { display: grid; place-items: center; width: var(--hit); height: var(--hit); flex: none; cursor: pointer; }
 .review .lname { overflow-wrap: anywhere; }
 .review .rthumb { display: block; width: 60px; }
@@ -63,7 +63,7 @@ details.set[open] > summary { margin-bottom: 0; }
 .mbar { height: 6px; background: var(--panel2); border-radius: 99px; overflow: hidden; }
 .mbar > i { display: block; height: 100%; background: var(--warn); }
 table.cams { font-size: 13px; }
-table.cams th { font-size: 12px; font-weight: 500; color: var(--faint); padding: 0 10px 6px; border-bottom: 1px solid var(--line); }
+table.cams th { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); padding: 0 10px 6px; border-bottom: 1px solid var(--line); }
 table.cams td { padding: 7px 10px; border-bottom: 0; border-top: 1px solid var(--line-soft); overflow-wrap: anywhere; }
 table.cams tbody tr:first-child td { border-top: 0; }
 table.cams th:first-child, table.cams td:first-child { padding-left: 0; }
@@ -73,7 +73,7 @@ table.cams .st.ok { color: var(--ok); }
 
 /* HEIC/JPG pair card: ticked like a row, two thumbnails tagged Keep and Remove. */
 .pairs { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: var(--tile-gap); }
-.pair { background: #1e2a3c; border: 1px solid var(--line-soft); border-radius: 8px; padding: 0 10px; min-width: 0; }
+.pair { background: var(--field); border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; min-width: 0; }
 .pair.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .ptop { display: flex; align-items: center; gap: 6px; min-height: var(--hit); margin-left: -10px; }
 .pair .lpick { flex: none; width: var(--hit); min-height: var(--hit); padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; color: inherit; }
@@ -129,10 +129,14 @@ table.cams .st.ok { color: var(--ok); }
 .cell.q .fn { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px; }
 .cell.q .pick { position: absolute; top: 0; left: 0; width: var(--hit); height: var(--hit); display: grid; place-items: center; pointer-events: none; }
 .cell.q .pick span { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700;
-  background: var(--accent); border: 2px solid var(--accent); color: #fff; }
+  background: var(--accent); border: 2px solid var(--accent); color: var(--on-accent); }
 
 @media (min-width: 761px) and (pointer: fine) {
   .copy { min-height: 34px; }
+}
+
+@media (min-width: 761px) and (max-width: 1040px) {
+  .mmbody { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 760px) {

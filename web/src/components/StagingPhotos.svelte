@@ -17,6 +17,7 @@
   import FolderMenu from './FolderMenu.svelte';
   import Lightbox from './Lightbox.svelte';
   import SelectionBar from './SelectionBar.svelte';
+  import Icon from './Icon.svelte';
 
   // folders, files: GET /api/staging/files. kind: the chip files were loaded
   // for ('' = all). held: promoteStates. paused: a Staging dialog is open.
@@ -221,7 +222,7 @@
 <div class="photos selectable" style="--stick: {stick}px" use:longPressSelect={press}>
   {#each sections as g (g.key)}
     <section class="month">
-      <div class="sec"><h2>{g.label}</h2></div>
+      <div class="sec"><h2><Icon name="calendar" />{g.label}</h2></div>
       <div class="tl">
         {#each g.folders as { folder: f, files: ff } (f.id)}
           {@const hold = held.get(f.id)}
@@ -298,7 +299,7 @@
   .tiles { content-visibility: auto; contain-intrinsic-size: auto 300px; padding: 12px 16px 16px var(--hit); }
   .empty { margin: 0; }
   @media (min-width: 761px) and (pointer: fine) {
-    .head :global(.btn) { min-height: 34px; }
+    .head :global(.btn) { min-height: 32px; }
   }
   @media (max-width: 760px) {
     .tiles { padding: 8px; }

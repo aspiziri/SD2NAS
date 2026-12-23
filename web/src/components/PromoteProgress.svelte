@@ -1,6 +1,7 @@
 <script>
   import { formatBytes, formatCount } from '../lib/format.js';
   import { promoteSummary, plural } from '../lib/messages.js';
+  import Icon from './Icon.svelte';
   // queue: the promote.progress data { running, queued, last }.
   // showLast: whether the last finished job is still worth showing.
   let { queue, showLast, oncancel, ondismiss, cancelling = 0 } = $props();
@@ -23,7 +24,7 @@
   </ul>
 {/snippet}
 
-{#if queue.running || queue.queued.length}<div class="sec"><h2>Promoting to the archive</h2></div>{/if}
+{#if queue.running || queue.queued.length}<div class="sec"><h2><Icon name="promote" />Promoting to the archive</h2></div>{/if}
 <div class="card flush promote" role="status">
   {#if queue.running}
     {@const j = queue.running}
