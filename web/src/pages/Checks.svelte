@@ -123,7 +123,7 @@
             {:else if state === 'queued'}
               <button class="btn sm" disabled={busy === c.id} onclick={() => cancel(c.id)}>Cancel</button>
             {:else}
-              <button class="btn sm" class:primary={!c.last} disabled={busy === c.id} onclick={() => runNow(c.id)}>Run now</button>
+              <button class="btn sm" class:primary={!c.last && !c.open} disabled={busy === c.id} onclick={() => runNow(c.id)}>Run now</button>
               {#if c.open + c.dismissed > 0 || c.last}
                 <a class="btn sm" class:primary={c.open > 0} href="/archive/checks/{c.id}">{c.open > 0 ? `Review ${c.open.toLocaleString('en-US')} →` : 'Review →'}</a>
               {/if}

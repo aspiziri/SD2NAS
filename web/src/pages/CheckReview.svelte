@@ -297,13 +297,13 @@
     </div>
   </div>
   <p class="sub">
-    {#if sum?.last}
+    {#if sum?.last || sum?.open}
       {#if jumps.length}
         {plural(sum.open, ...meta.unit)}:{' '}{#each jumps as x, i (x.key)}{#if i}{' · '}{/if}<a class="jump" href="#grp-{x.key}" onclick={(e) => jump(e, x.key)}>{x.title}&nbsp;{formatCount(x.n)}</a>{/each}
       {:else}
         {meta.summary ? meta.summary(sum, all) : plural(sum.open, ...meta.unit)}
       {/if}
-      · last run {formatWhen(sum.last.finished_at)}
+      · {sum.last ? `last run ${formatWhen(sum.last.finished_at)}` : 'not run yet'}
     {:else}
       This check hasn't run yet.
     {/if}

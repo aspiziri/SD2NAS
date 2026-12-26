@@ -176,17 +176,16 @@ export const checkTitle = (id) => CHECKS[id]?.title ?? id;
 const nothingFound = (sum) => (sum.coverage && sum.coverage.checked < sum.coverage.files ? 'Nothing found so far' : 'Nothing found');
 
 // countLabel is a summary's count as the Archive card shows it: "312 pairs",
-// "Not run yet", "Nothing found".
+// "Not run yet", "Nothing found". A purge or another check can list damage
+// before Silent damage ever ran, so what is open comes first.
 export function countLabel(sum) {
-  if (!sum.last) return 'Not run yet';
-  if (sum.open === 0) return nothingFound(sum);
-  const [one, many] = CHECKS[sum.id]?.unit ?? ['finding', 'findings'];
-  return plural(sum.open, one, many);
+  if (sum.open > 0) return plural(sum.open, ...(CHECKS[sum.id]?.unit ?? ['finding', 'findings']));
+  return sum.last ? nothingFound(sum) : 'Not run yet';
 }
 
 // countClass colours that count: red for damaged files, amber for the rest, muted when none.
 export function countClass(sum) {
-  if (!sum.last || sum.open === 0) return 'muted';
+  if (sum.open === 0) return 'muted';
   return CHECKS[sum.id]?.bad ? 'bad' : 'warn';
 }
 
@@ -204,8 +203,8 @@ export function statusPill(st, sum) {
   if (state === 'running') return { text: 'Running', cls: 'acc' };
   if (state === 'paused') return { text: 'Paused', cls: 'warn' };
   if (state === 'queued') return { text: 'Queued', cls: '' };
-  if (!sum.last) return { text: 'Not run yet', cls: '' };
   if (sum.open > 0) return { text: `${formatCount(sum.open)} open`, cls: CHECKS[sum.id]?.bad ? 'bad' : 'warn' };
+  if (!sum.last) return { text: 'Not run yet', cls: '' };
   return { text: `✓ ${nothingFound(sum)}`, cls: 'ok' };
 }
 

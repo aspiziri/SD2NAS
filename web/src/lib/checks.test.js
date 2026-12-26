@@ -155,6 +155,18 @@ test('purge dialog: both copies damaged', () => {
   assert.equal(purgeButton({ ...plan, both_damaged: [] }), '');
 });
 
+// A purge or Broken files lists damage before Silent damage ever ran.
+test('open findings of a check that never ran', () => {
+  const sum = { id: 'silent_damage', open: 2, possible: 0, dismissed: 0 };
+  assert.equal(countLabel(sum), '2 files');
+  assert.equal(countClass(sum), 'bad');
+  assert.deepEqual(statusPill({ checks: [sum] }, sum), { text: '2 open', cls: 'bad' });
+  const none = { ...sum, open: 0 };
+  assert.equal(countLabel(none), 'Not run yet');
+  assert.equal(countClass(none), 'muted');
+  assert.deepEqual(statusPill({ checks: [none] }, none), { text: 'Not run yet', cls: '' });
+});
+
 test('purge progress and result', () => {
   const p = { phase: 'purging', phases: ['purging'], done: 3, total: 1200, paused_by: '' };
   assert.equal(progressLine(p), '3 of 1,200 files');
