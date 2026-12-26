@@ -4,7 +4,7 @@
   import { live } from '../lib/live.svelte.js';
   import { formatBytes, formatCount, formatWhen } from '../lib/format.js';
   import { describeError, plural } from '../lib/messages.js';
-  import { scanPercent, scanLine, progressDetail, scanSummary, sizeChange, lastScanLabel, backupLine, changedHeading } from '../lib/archive.js';
+  import { scanPercent, scanLine, progressDetail, scanSummary, sizeChange, lastScanLabel, backupLine, changedHeading, damagedLine } from '../lib/archive.js';
   import { toast } from '../lib/toast.svelte.js';
   import Dialog from '../components/Dialog.svelte';
   import ChecksCard from '../components/ChecksCard.svelte';
@@ -77,7 +77,7 @@
       scanSeen = r.finished_at;
       if (!scanAsked) return;
       scanAsked = false;
-      toast(scanSummary(r), r.skipped || r.stopped || r.errors?.length ? 'warn' : 'ok', 6000);
+      toast(scanSummary(r), r.skipped || r.stopped || r.errors?.length || r.damaged ? 'warn' : 'ok', 6000);
     });
   });
 
@@ -186,6 +186,7 @@
   {:else if last?.stopped}
     <div class="note warn">The last scan didn't finish. It carries on at the next nightly scan, or now with Rescan now.</div>
   {/if}
+  {#if damagedLine(last)}<div class="note bad">{damagedLine(last)} <a href="/archive/checks/silent_damage">Silent damage</a> lists {last.damaged === 1 ? 'it' : 'them'} after its next run.</div>{/if}
 
   <div class="card flush">
     <div class="figs">
@@ -305,6 +306,7 @@
 
 <Dialog open={dialog} title="Re-index everything?" onclose={() => !busy && (dialog = false)} {busy}>
   <p class="muted">SD2NAS reads and re-hashes every file in the archive again: {formatCount(stats?.files)} files, {formatBytes(stats?.bytes)}. At array speed that takes hours. The index stays in use the whole time, so cards keep skipping files you already have; imports and promotes still go first, and you can pause it, or stop SD2NAS and it carries on later.</p>
+  <p class="muted">A file whose contents changed, but not its size or modified time, counts as damaged: the index keeps the original hash, and the Silent damage check lists the file.</p>
   {#if dialogError}<div class="note bad" role="alert">{dialogError}</div>{/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (dialog = false)} disabled={busy}>Cancel</button>

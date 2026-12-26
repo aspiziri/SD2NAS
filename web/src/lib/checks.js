@@ -22,10 +22,19 @@ export const FOLDER_GROUPS = [
   { key: 'utc', title: 'Off by one day (UTC)', note: "Named after the photos' UTC date, as an iPhone's file names give it. Quick to fix, and the least urgent." },
 ];
 
+// SILENT_GROUPS are Silent damage's groups (Finding.group), the most urgent first.
+export const SILENT_GROUPS = [
+  { key: 'none', title: 'No healthy copy', note: 'Nothing else in the archive matches. Look on the card or in another backup.' },
+  { key: 'healthy', title: 'Healthy copy found', note: 'Another copy still matches.' },
+];
+
 // What the UI says about each check, in the order it lists them (the server's
 // order is the nightly queue's). section: its SECTIONS key. unit: what a
 // finding counts (one, many). empty: what the page says when a run found
 // nothing. groups: the sections its findings are split into (Finding.group).
+// bad: its count is red and in the Archive badge: it may mean a lost photo.
+// partial: a run reads only part of the archive (sum.coverage says how much
+// so far), and a stopped run keeps what it read.
 export const CHECKS = {
   broken: {
     section: 'files',
@@ -39,7 +48,22 @@ export const CHECKS = {
     leadClass: 'warn',
     aside: "Files the archive index couldn't read at all (a disk read error) aren't listed here: they show up under the last scan's problems on the Archive page.",
     headers: true, // reads file headers (the first run reads every file)
-    bad: true, // its count is red: it may mean a lost photo
+    bad: true,
+  },
+  silent_damage: {
+    section: 'files',
+    title: 'Silent damage',
+    empty: 'No silent damage found so far',
+    blurb: 'Files whose contents changed although their size and modified time didn’t. Reads a part of the archive on each run, the files checked longest ago first.',
+    unit: ['file', 'files'],
+    groups: SILENT_GROUPS,
+    bad: true,
+    partial: true,
+    lead: 'The contents of these files changed, but their size and modified time didn’t, so it’s unlikely anyone edited them. SD2NAS changes nothing here: replace the damaged file yourself with a healthy copy or a backup, then rescan the archive and run this check again. Until then, a card that holds the original isn’t safe to format. Dismiss only hides a file here; it doesn’t make the card safe. If you did change a file on purpose, update its modified time, then rescan the archive: SD2NAS accepts the new contents.',
+    leadClass: 'warn',
+    aside: 'Thumbnails are here to tell files apart. They may have been made before the damage, so a good thumbnail doesn’t mean a good file.',
+    options: [{ key: 'cycle_days', type: 'int', min: 7, max: 365, label: 'Read the whole archive once every', suffix: 'runs',
+      help: 'With Run nightly on, that’s the number of days. Fewer runs mean each one reads more and takes longer.' }],
   },
   bad_dates: {
     section: 'dates',
@@ -148,16 +172,19 @@ export function checkSections(sums) {
 
 export const checkTitle = (id) => CHECKS[id]?.title ?? id;
 
+// nothingFound words an empty result: "so far" while files are left that a partial check never read.
+const nothingFound = (sum) => (sum.coverage && sum.coverage.checked < sum.coverage.files ? 'Nothing found so far' : 'Nothing found');
+
 // countLabel is a summary's count as the Archive card shows it: "312 pairs",
 // "Not run yet", "Nothing found".
 export function countLabel(sum) {
   if (!sum.last) return 'Not run yet';
-  if (sum.open === 0) return 'Nothing found';
+  if (sum.open === 0) return nothingFound(sum);
   const [one, many] = CHECKS[sum.id]?.unit ?? ['finding', 'findings'];
   return plural(sum.open, one, many);
 }
 
-// countClass colours that count: red for broken files, amber for the rest, muted when none.
+// countClass colours that count: red for damaged files, amber for the rest, muted when none.
 export function countClass(sum) {
   if (!sum.last || sum.open === 0) return 'muted';
   return CHECKS[sum.id]?.bad ? 'bad' : 'warn';
@@ -179,7 +206,7 @@ export function statusPill(st, sum) {
   if (state === 'queued') return { text: 'Queued', cls: '' };
   if (!sum.last) return { text: 'Not run yet', cls: '' };
   if (sum.open > 0) return { text: `${formatCount(sum.open)} open`, cls: CHECKS[sum.id]?.bad ? 'bad' : 'warn' };
-  return { text: '✓ Nothing found', cls: 'ok' };
+  return { text: `✓ ${nothingFound(sum)}`, cls: 'ok' };
 }
 
 // runLine is the footer's last-run text.
@@ -190,13 +217,43 @@ export function runLine(sum, nightlyAt = '03:00') {
   return parts.join(' · ');
 }
 
+// coverageLine is how much of the archive a partial check has read at least
+// once: "41,200 of 148,210 files checked at least once", '' for the others.
+export function coverageLine(sum) {
+  const c = sum?.coverage;
+  if (!c?.files) return '';
+  return `${formatCount(c.checked)} of ${plural(c.files, 'file', 'files')} checked at least once`;
+}
+
+// coveragePercent is that line's bar.
+export const coveragePercent = (sum) => (sum?.coverage?.files ? Math.min(100, Math.floor((100 * sum.coverage.checked) / sum.coverage.files)) : 0);
+
+// emptyLine is what the page says under a check's empty heading.
+export function emptyLine(sum) {
+  const c = sum.coverage;
+  if (!c) return `Last run ${formatWhen(sum.last.finished_at)} checked ${plural(sum.last.checked, 'file', 'files')}.`;
+  const left = c.files - c.checked;
+  if (left <= 0) return `All ${plural(c.files, 'file', 'files')} have been checked at least once, and match.`;
+  return `The ${plural(c.checked, 'file', 'files')} checked so far ${c.checked === 1 ? 'matches' : 'match'}. ${formatCount(left)} ${left === 1 ? 'hasn’t' : 'haven’t'} been checked yet.`;
+}
+
+// unreadLine words the files the last run couldn't open, for a reason other than the disk; '' when none.
+export function unreadLine(sum) {
+  const n = sum?.last?.unread ?? 0;
+  if (!n) return '';
+  return `${plural(n, 'file', 'files')} couldn’t be opened in the last run, so ${n === 1 ? 'it wasn’t' : 'they weren’t'} checked. Look at ${n === 1 ? 'its' : 'their'} permissions: SD2NAS’s log names ${n === 1 ? 'it' : 'them'} (on Unraid: Docker → SD2NAS → Logs).`;
+}
+
 // runProblem is the note for a run that failed or stopped; '' when it finished.
+// problemClass is its colour: nothing is lost when a partial check stops.
+export const problemClass = (sum) => (sum.last?.stopped && CHECKS[sum.id]?.partial ? '' : 'bad');
 export function runProblem(sum) {
   const l = sum.last;
   if (!l) return '';
   const when = formatWhen(l.finished_at);
   const kept = sum.open + sum.dismissed > 0 ? ' The list is from the run before.' : '';
   if (l.error && !l.stopped) return `The last run failed at ${when}: ${l.error}${kept}`;
+  if (l.stopped && CHECKS[sum.id]?.partial) return `The last run was stopped at ${when}. What it read is kept, and the next run carries on from there.`;
   if (l.stopped) return `The last run was stopped at ${when}.${kept}`;
   return '';
 }
@@ -205,6 +262,7 @@ export const PHASE_LABELS = {
   index: 'Reading the index',
   headers: 'Reading file headers',
   pictures: 'Comparing pictures',
+  contents: 'Reading files',
   checking: 'Checking',
 };
 
@@ -225,7 +283,7 @@ export function progressLine(p) {
   if (!p) return '';
   if (p.paused_by === 'user') return 'Paused. Press Resume to carry on.';
   if (p.paused_by === 'busy') return 'Waiting for an import or promote to finish. It carries on by itself.';
-  if (p.phase === 'headers' && p.total) return `${formatCount(p.done)} of ${plural(p.total, 'file', 'files')}`;
+  if ((p.phase === 'headers' || p.phase === 'contents') && p.total) return `${formatCount(p.done)} of ${plural(p.total, 'file', 'files')}`;
   if (p.phase === 'pictures' && p.total) return `${formatCount(p.done)} of ${plural(p.total, 'pair', 'pairs')} compared`;
   if (p.total) return `${formatCount(p.done)} of ${formatCount(p.total)}`;
   return PHASE_LABELS[p.phase] ? `${PHASE_LABELS[p.phase]}…` : 'Starting…';
@@ -292,23 +350,25 @@ export function defaultKeep(findings) {
 
 // keepIn sets the kept copy of every finding with a member in folder to that member.
 // When a finding has several copies in folder, the one already kept there stays,
-// else the suggested one (keep: true), else the first.
+// else the suggested one (keep: true), else the first. A copy known to be
+// damaged is never picked.
 export function keepIn(keep, findings, folder) {
   const out = { ...keep };
   for (const f of findings) {
-    const there = f.members.filter((x) => sessionOf(x.rel_path) === folder);
+    const there = f.members.filter((x) => sessionOf(x.rel_path) === folder && x.state !== 'damaged');
     const m = there.find((x) => x.rel_path === keep[f.id]) ?? there.find((x) => x.keep) ?? there[0];
     if (m) out[f.id] = m.rel_path;
   }
   return out;
 }
 
-// copyLines labels a duplicates finding's copies: { rel_path, dir, name } each.
+// copyLines labels a duplicates finding's copies: { rel_path, dir, name } each,
+// damaged: true on one known to be damaged.
 // name is the copy's file name when the copies' names differ (two copies in one
 // folder always do), else '' and the folder alone tells them apart.
 export function copyLines(f) {
   const named = new Set(f.members.map((m) => fileName(m.rel_path))).size > 1;
-  return f.members.map((m) => ({ rel_path: m.rel_path, dir: dirOf(m.rel_path), name: named ? fileName(m.rel_path) : '' }));
+  return f.members.map((m) => ({ rel_path: m.rel_path, dir: dirOf(m.rel_path), name: named ? fileName(m.rel_path) : '', ...(m.state === 'damaged' && { damaged: true }) }));
 }
 
 // keptFolder is the folder that keeps every finding of a group, or '' when they differ.
@@ -365,6 +425,42 @@ export function ingestLine(f) {
   return `Imported ${when} from card ${f.ingest.card}.`;
 }
 
+// silentGroups splits Silent damage's findings into SILENT_GROUPS' sections;
+// a note says when the only healthy copy of some is in quarantine.
+export function silentGroups(findings) {
+  const known = new Set(SILENT_GROUPS.map((x) => x.key));
+  const healthy = (f, quarantined) => f.members.some((m) => m.state === 'healthy' && !!m.quarantined === quarantined);
+  return SILENT_GROUPS.map((x, i) => {
+    const mine = findings.filter((f) => f.group === x.key || (i === 0 && !known.has(f.group)));
+    const held = x.key === 'healthy' ? mine.filter((f) => healthy(f, true) && !healthy(f, false)).length : 0;
+    if (!held) return { ...x, findings: mine };
+    const where = held === mine.length ? 'The copy that still matches is in quarantine, where it can be purged. Restore it first.'
+      : `${x.note} For ${formatCount(held)} of these it’s in quarantine, where it can be purged. Restore ${held === 1 ? 'it' : 'them'} first.`;
+    return { ...x, note: where, findings: mine };
+  }).filter((x) => x.findings.length);
+}
+
+const COPY_STATES = { damaged: ['Damaged', 'bad'], healthy: ['Healthy', 'ok'] };
+
+// silentCopies is a damaged file's paths, itself first: { rel_path, dir, name
+// (when it isn't the file's own), label, cls, read (the day it was read
+// again and matched, '' = not), quarantined } each.
+export function silentCopies(f) {
+  const own = fileName(f.members[0].rel_path);
+  return f.members.map((m) => {
+    const [label, cls] = COPY_STATES[m.state] ?? ['Not checked', ''];
+    const name = fileName(m.rel_path);
+    return { rel_path: m.rel_path, dir: dirOf(m.rel_path), name: name === own ? '' : name, label, cls,
+      read: m.state === 'healthy' && m.read_at ? formatWhen(m.read_at).slice(0, 10) : '', quarantined: !!m.quarantined };
+  });
+}
+
+// silentFound is a damaged file's first line: "Damage found 2026-12-25".
+export function silentFound(f) {
+  const when = `Damage found ${formatWhen(f.found_at).slice(0, 10)}`;
+  return f.reason === 'unreadable' ? `${when}: a disk error, it can’t be read` : when;
+}
+
 // batchLine is a quarantine batch's sub-line.
 export function batchLine(b) {
   const n = b.files.length;
@@ -382,7 +478,15 @@ export function purgeNotes(plan) {
       cls: 'bad',
       text: `The copy kept for ${plan.kept_gone.length === 1 ? 'one of these files' : `${formatCount(plan.kept_gone.length)} of these files`} isn't in the archive any more. ${plan.kept_gone.length === 1 ? 'It is' : 'Those are'} left out of the purge: restore ${plan.kept_gone.length === 1 ? 'it' : 'them'} instead.`,
     });
-  } else if (plan.purgeable) {
+  }
+  const good = plan.last_good?.length ?? 0;
+  if (good) {
+    notes.push({
+      cls: 'bad',
+      text: `The archive's copy of ${good === 1 ? 'one of these files' : `${formatCount(good)} of these files`} is damaged, so ${good === 1 ? 'this may be the last healthy one. It is' : 'these may be the last healthy ones. Those are'} left out of the purge: restore ${good === 1 ? 'it' : 'them'} instead.`,
+    });
+  }
+  if (!plan.kept_gone.length && !good && plan.purgeable) {
     notes.push({ cls: 'ok', text: '✓ The copy kept in place of each of these is still in the archive.' });
   }
   if (plan.missing) notes.push({ cls: 'warn', text: `${plural(plan.missing, 'file is', 'files are')} already gone from the quarantine folder; ${plan.missing === 1 ? 'it is' : 'they are'} only taken off the list.` });
@@ -404,8 +508,9 @@ export function nightlyLine(sums) {
   return on.length ? `Nightly: ${joinList(on)}.` : 'No check runs nightly.';
 }
 
-// brokenOpen is the nav badge's share: open broken files.
-export const brokenOpen = (st) => st?.checks?.find((c) => c.id === 'broken')?.open ?? 0;
+// damagedOpen is the nav badge's share: open findings that may mean a lost
+// photo (the checks marked bad), possible ones left out.
+export const damagedOpen = (st) => (st?.checks ?? []).filter((c) => CHECKS[c.id]?.bad).reduce((n, c) => n + Math.max(0, (c.open ?? 0) - (c.possible ?? 0)), 0);
 
 // badgeText caps a count at 99+.
 export const badgeText = (n) => (n > 99 ? '99+' : String(n));
@@ -606,6 +711,9 @@ export function reviewPhotos(id, findings, folded = new Set()) {
       break;
     case 'broken':
       shown = findings.map((f) => [f, f.members.slice(0, 1)]);
+      break;
+    case 'silent_damage':
+      shown = silentGroups(findings).flatMap((sec) => sec.findings.map((f) => [f, f.members.slice(0, 1)]));
       break;
     case 'folder_dates':
       shown = mismatchGroups(findings).flatMap((sec) => sec.findings.map((f) => [f, f.samples ?? []]));

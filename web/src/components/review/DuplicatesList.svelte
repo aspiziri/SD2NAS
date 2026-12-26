@@ -62,9 +62,9 @@
               {#each lines as m (m.rel_path)}
                 {@const keeps = keep[f.id] === m.rel_path}
                 <label class="copy">
-                  <input type="radio" name="keep-{f.id}" checked={keeps} onchange={() => onkeep(f.id, m.rel_path)} />
+                  <input type="radio" name="keep-{f.id}" checked={keeps} disabled={m.damaged && !keeps} onchange={() => onkeep(f.id, m.rel_path)} />
                   <span class="pill {keeps ? 'ok' : 'bad'}">{keeps ? 'Keep' : 'Remove'}</span>
-                  <span class="p mono">{#if m.name}<span class="muted">{m.dir}</span><span class="fn">{m.name}</span>{:else}{m.dir}{/if}</span>
+                  <span class="p mono">{#if m.name}<span class="muted">{m.dir}</span><span class="fn">{m.name}</span>{:else}{m.dir}{/if}{#if m.damaged}<a class="dmg" href="/archive/checks/silent_damage">Damaged: see Silent damage</a>{/if}</span>
                 </label>
               {/each}
             </div>

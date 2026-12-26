@@ -55,6 +55,7 @@ export function scanSummary(r) {
   if (r.added) parts.push(`${formatCount(r.added)} new`);
   if (r.moved) parts.push(`${formatCount(r.moved)} moved`);
   if (r.changed) parts.push(`${formatCount(r.changed)} changed`);
+  if (r.damaged) parts.push(`${formatCount(r.damaged)} damaged`);
   if (r.reappeared) parts.push(`${formatCount(r.reappeared)} back`);
   if (r.recovered) parts.push(`${formatCount(r.recovered)} recovered`);
   if (r.missing) parts.push(`${formatCount(r.missing)} missing`);
@@ -74,6 +75,11 @@ export function sizeChange(oldSize, size) {
   if (oldSize === size) return 'same size';
   return `${size > oldSize ? '+' : '-'}${formatBytes(Math.abs(size - oldSize))}`;
 }
+
+// damagedLine words what a re-index found: files whose contents changed
+// although their size and modified time didn't; '' when none.
+export const damagedLine = (r) =>
+  r?.damaged ? `The last scan found ${plural(r.damaged, 'damaged file', 'damaged files')}: ${r.damaged === 1 ? 'its' : 'their'} contents changed, but not ${r.damaged === 1 ? 'its' : 'their'} size or modified time. SD2NAS kept the original ${r.damaged === 1 ? 'hash' : 'hashes'}.` : '';
 
 export const lastScanLabel = (last) => (last ? formatWhen(last.finished_at) : 'Never');
 

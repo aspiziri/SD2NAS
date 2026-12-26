@@ -7,7 +7,8 @@
   import { formatBytes } from '../lib/format.js';
   import { describeError, plural } from '../lib/messages.js';
   import { toast } from '../lib/toast.svelte.js';
-  import { CHECKS, checkTitle, checkSections, checkState, statusPill, runLine, runProblem, phaseSteps, progressPercent, progressLine } from '../lib/checks.js';
+  import { CHECKS, checkTitle, checkSections, checkState, statusPill, runLine, runProblem, phaseSteps, progressPercent, progressLine,
+    coverageLine, coveragePercent, unreadLine, problemClass } from '../lib/checks.js';
   import CheckOptions from '../components/CheckOptions.svelte';
   import Icon from '../components/Icon.svelte';
 
@@ -101,6 +102,8 @@
       {@const meta = CHECKS[c.id] ?? {}}
       {@const run = st.running && st.running.check === c.id ? st.running : null}
       {@const problem = runProblem(c)}
+      {@const covered = coverageLine(c)}
+      {@const unread = unreadLine(c)}
       <section class="card flush chk">
         <div class="card-head">
           <div class="t">
@@ -127,7 +130,7 @@
           </div>
         </div>
 
-        {#if run || problem}<div class="card-body">
+        {#if run || problem || covered || unread}<div class="card-body">
         {#if run}
           <div class="run">
             <div class="phases">
@@ -143,7 +146,15 @@
             {#if run.current}<div class="mono muted">{run.current}</div>{/if}
           </div>
         {/if}
-        {#if problem}<div class="note bad">{problem}</div>{/if}
+        {#if covered}
+          <div class="run cover">
+            {#if !run}<div class="bar" aria-hidden="true"><i style:width="{coveragePercent(c)}%"></i></div>{/if}
+            <div class="line" class:muted={!!run}>{covered}</div>
+            {#if !c.nightly}<div class="muted small">Each run checks only part of the archive. Turn on Run nightly to cover all of it.</div>{/if}
+          </div>
+        {/if}
+        {#if problem}<div class="note {problemClass(c)}">{problem}</div>{/if}
+        {#if unread}<div class="note warn">{unread}</div>{/if}
         </div>{/if}
 
         <div class="card-foot chk-foot">

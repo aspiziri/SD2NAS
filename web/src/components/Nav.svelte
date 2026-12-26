@@ -1,13 +1,13 @@
 <script>
   import { live } from '../lib/live.svelte.js';
-  import { brokenOpen, badgeText } from '../lib/checks.js';
+  import { damagedOpen, badgeText } from '../lib/checks.js';
   import Brand from './Brand.svelte';
   import Icon from './Icon.svelte';
 
   let { tab, version } = $props();
   const importing = $derived(live.current.running !== null || live.current.queued.length > 0);
-  // Changed since indexed, plus open broken files (M8: the one check that may mean a lost photo).
-  const archiveBadge = $derived((live.indexer.changed ?? 0) + brokenOpen(live.checks));
+  // Changed since indexed, plus open broken and silently damaged files (the checks that may mean a lost photo).
+  const archiveBadge = $derived((live.indexer.changed ?? 0) + damagedOpen(live.checks));
 </script>
 
 <nav class="nav" aria-label="Main">
@@ -24,7 +24,7 @@
   <a href="/archive" class="tab" class:active={tab === 'archive'} aria-current={tab === 'archive' ? 'page' : undefined}>
     <Icon name="archive" />
     <span class="label">Archive</span>
-    {#if archiveBadge}<span class="pill warn" title="Changed since indexed, and broken files">{badgeText(archiveBadge)}</span>{/if}
+    {#if archiveBadge}<span class="pill warn" title="Changed since indexed, broken files and silent damage">{badgeText(archiveBadge)}</span>{/if}
   </a>
   <hr />
   <a href="/settings" class="tab" class:active={tab === 'settings'} aria-current={tab === 'settings' ? 'page' : undefined}>
