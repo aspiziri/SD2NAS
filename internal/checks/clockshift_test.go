@@ -283,6 +283,9 @@ func TestShiftClockAgain(t *testing.T) {
 	e.noGPS("x.JPG", "15:42:00")
 	id, _ := e.shift(e.open(), -72*60)
 	e.revert(id)
+	if ss, err := e.db.PastSteps(t.Context()); err != nil || len(ss) != 5 || ss[0].Done || ss[0].From != e.folder+"/a0.JPG" || ss[0].SHA256 != e.sha["a0.JPG"] {
+		t.Errorf("steps after the revert = %+v, %v", ss, err)
+	}
 	if h, err := loadShifts(t.Context(), e.db); err != nil || len(h.path) != 0 || len(h.shifted) != 0 {
 		t.Errorf("the history after the revert = %v, %v", h, err)
 	}
@@ -803,6 +806,22 @@ func TestGPSClockPartlyApplied(t *testing.T) {
 	e.shift(e.open(), -72*60)
 	if f := e.open(); f == nil || f.Reason != clockWrong || f.Clock.Again != -72*60 || f.Clock.Off != 1 || f.Clock.Shift != 0 {
 		t.Errorf("one RAW file left: %+v", f)
+	}
+}
+
+// RAW files off by the amount corrected before don't hide what a shift can
+// still correct, however little that says.
+func TestGPSClockRawAgainComesLast(t *testing.T) {
+	e := newClockEnv(t)
+	for i := range 5 {
+		e.photo(fmt.Sprintf("p%d.JPG", i), i, wrong)
+		e.photo(fmt.Sprintf("p%d.ARW", i), i, wrong)
+	}
+	e.shift(e.open(), -72*60)
+	e.photo("b0.JPG", 20, 2*h+40*mn)
+	e.photo("b1.JPG", 21, 2*h+40*mn)
+	if f := e.open(); f == nil || f.Clock.Seconds != 40*60 || f.Clock.Shift != 2 || f.Clock.Rest != 5 || f.Clock.Again != 0 {
+		t.Errorf("finding = %+v", f)
 	}
 }
 

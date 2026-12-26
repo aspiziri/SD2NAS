@@ -217,18 +217,10 @@ func (c *clockFile) like(p *clockFile) clockTime {
 	return t
 }
 
-// counted is the time that says how c's clock was. A photo that agrees with
-// GPS time is right, whatever the others with its GPS time say; one that may
-// be right (unsure) doesn't count.
-func (c *clockFile) counted() (clockTime, bool) {
-	switch {
-	case !c.gps || c.unsure:
-		return clockTime{}, false
-	case c.t.reason() == "":
-		return c.t, true
-	}
-	return c.fix, true
-}
+// counted is the time that says how c's clock was: the first one's with its
+// GPS time. A photo that may be right though that one is off (unsure, as is
+// every one that agrees with GPS time then) counts neither way.
+func (c *clockFile) counted() (clockTime, bool) { return c.fix, c.gps && !c.unsure }
 
 // Why Shift times on a GPS clock finding leaves a file alone.
 const (
