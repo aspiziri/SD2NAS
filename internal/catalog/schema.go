@@ -2,7 +2,7 @@ package catalog
 
 // migrations[i] upgrades a database from user_version i to i+1. Append only;
 // never edit a migration that has shipped.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13}
 
 const schemaV1 = `
 CREATE TABLE ingests (
@@ -429,4 +429,30 @@ CREATE INDEX quarantine_changeset ON quarantine(changeset_id) WHERE changeset_id
 const schemaV12 = `
 ALTER TABLE changeset_steps ADD COLUMN finding_id INTEGER;
 CREATE INDEX changeset_steps_finding ON changeset_steps(finding_id) WHERE finding_id IS NOT NULL;
+`
+
+// schemaV13 (MYPR-652): silent damage. A row says the file at rel_path no
+// longer reads as the content the catalog has for it (sha256), although its
+// size and modified time didn't change: found_sha256 is what it reads as,
+// NULL when it can't be read (a disk error). It counts only while rel_path
+// is still catalogued with that content, size and time, so replacing or
+// accepting the file settles it. verified_at is when a file was last read in
+// full and matched its hash (NULL: not since it was indexed); checked_at
+// also moves when a file is indexed, moved or found damaged. A quarantined
+// file has both: one that matches may be the last healthy copy.
+const schemaV13 = `
+CREATE TABLE archive_damage (
+  rel_path     TEXT PRIMARY KEY,
+  sha256       BLOB NOT NULL CHECK (length(sha256) = 32),
+  found_sha256 BLOB CHECK (length(found_sha256) = 32),
+  size         INTEGER NOT NULL,
+  mtime        INTEGER NOT NULL,
+  found_at     TEXT NOT NULL,
+  checked_at   TEXT NOT NULL
+);
+CREATE INDEX archive_damage_sha256 ON archive_damage(sha256);
+ALTER TABLE assets         ADD COLUMN verified_at TEXT;
+ALTER TABLE archive_copies ADD COLUMN verified_at TEXT;
+ALTER TABLE quarantine     ADD COLUMN checked_at  TEXT;
+ALTER TABLE quarantine     ADD COLUMN verified_at TEXT;
 `

@@ -137,7 +137,7 @@ func (d *DB) RestoreMissing(ctx context.Context, ingestID int64, a Asset, fp str
 	row.QuickFP, row.SHA256 = fp, a.SHA256
 	err = d.tx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE assets SET state = 'staged', rel_path = ?, mtime = ?, capture_time = ?,
-			tz_offset = ?, checked_at = NULL, updated_at = ? WHERE sha256 = ? AND state = 'missing'`,
+			tz_offset = ?, checked_at = NULL, verified_at = NULL, updated_at = ? WHERE sha256 = ? AND state = 'missing'`,
 			a.RelPath, mtime, capture, a.TZOffset, formatTime(a.UpdatedAt), sha)
 		if err != nil {
 			return err
@@ -156,6 +156,11 @@ func (d *DB) RestoreMissing(ctx context.Context, ingestID int64, a Asset, fp str
 				return err
 			}
 			return &WrongStateError{Verb: "restore", SHA256: a.SHA256, State: AssetState(state)}
+		}
+		// Damage at the path the content was missing from is over: a promote may put this good file back there.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM archive_damage WHERE sha256 = ?
+			AND rel_path NOT IN (SELECT rel_path FROM archive_copies WHERE sha256 = ?)`, sha, sha); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM restore_requests WHERE sha256 = ?", sha); err != nil {
 			return err

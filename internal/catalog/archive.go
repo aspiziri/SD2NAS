@@ -235,11 +235,15 @@ func (d *DB) IndexAsset(ctx context.Context, a Asset, quickFP string, checkedAt 
 
 // SetArchivePath records that the content of asset sha is at relPath: a move,
 // a touch, a file that reappeared or one recovered after a cull. It never
-// touches promoted_at. A staged asset is ErrWrongState.
+// touches promoted_at. A staged asset is ErrWrongState. At another path the
+// asset takes the verified_at of the copy known there, if any: the new path
+// was verified only if that copy was.
 func (d *DB) SetArchivePath(ctx context.Context, sha, relPath string, mtime int64, at time.Time) error {
 	return d.changeAsset(ctx, "set archive path", sha, []AssetState{StateArchived, StateMissing, StateCulled},
-		"state = 'archived', rel_path = ?, mtime = ?, updated_at = ?, checked_at = ?",
-		relPath, mtime, formatTime(at), formatTime(at))
+		`verified_at = CASE WHEN rel_path = ? THEN verified_at ELSE
+			(SELECT c.verified_at FROM archive_copies c WHERE c.rel_path = ? AND c.sha256 = assets.sha256) END,
+		state = 'archived', rel_path = ?, mtime = ?, updated_at = ?, checked_at = ?`,
+		relPath, relPath, relPath, mtime, formatTime(at), formatTime(at))
 }
 
 // MarkMissing records that archived asset sha is no longer on disk; rel_path stays.
@@ -391,8 +395,9 @@ func (d *DB) PutArchiveCopy(ctx context.Context, c ArchiveCopy) error {
 		return err
 	}
 	_, err = d.db.ExecContext(ctx, `INSERT INTO archive_copies (rel_path, sha256, size, mtime, checked_at) VALUES (?,?,?,?,?)
-		ON CONFLICT(rel_path) DO UPDATE SET sha256 = excluded.sha256, size = excluded.size,
-		mtime = excluded.mtime, checked_at = excluded.checked_at`,
+		ON CONFLICT(rel_path) DO UPDATE SET
+		verified_at = CASE WHEN sha256 = excluded.sha256 AND size = excluded.size AND mtime = excluded.mtime THEN verified_at END,
+		sha256 = excluded.sha256, size = excluded.size, mtime = excluded.mtime, checked_at = excluded.checked_at`,
 		c.RelPath, sha, c.Size, c.Mtime, formatTime(c.CheckedAt))
 	if err != nil {
 		return fmt.Errorf("put archive copy %s: %w", c.RelPath, err)

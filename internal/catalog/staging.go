@@ -242,7 +242,7 @@ func (d *DB) ClockWarningsUnder(ctx context.Context, prefix string, state AssetS
 
 // ArchivedCopiesUnder returns, for the staged assets under prefix whose
 // content the archive indexer also found in Archive/, the first such
-// archive path, by hash.
+// archive path, by hash. A path known to be damaged doesn't count.
 func (d *DB) ArchivedCopiesUnder(ctx context.Context, prefix string) (map[string]string, error) {
 	lo, hi, err := prefixRange(prefix)
 	if err != nil {
@@ -250,7 +250,7 @@ func (d *DB) ArchivedCopiesUnder(ctx context.Context, prefix string) (map[string
 	}
 	rows, err := d.db.QueryContext(ctx, `SELECT a.sha256, MIN(c.rel_path)
 		FROM archive_copies c JOIN assets a ON a.sha256 = c.sha256
-		WHERE a.state = 'staged' AND a.rel_path >= ? AND a.rel_path < ? GROUP BY a.sha256`, lo, hi)
+		WHERE a.state = 'staged' AND a.rel_path >= ? AND a.rel_path < ? AND NOT `+damagedAt("c")+` GROUP BY a.sha256`, lo, hi)
 	if err != nil {
 		return nil, fmt.Errorf("archive copies under %s: %w", prefix, err)
 	}

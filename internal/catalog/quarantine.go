@@ -34,6 +34,10 @@ type QuarantineFile struct {
 	// original, or its edited copy after a revert); 0 = a check's move.
 	// Only that change's Revert brings a rewrite's original back.
 	ChangesetID int64 `json:"changeset_id,omitempty"`
+	// CheckedAt is when the file was last read in full since it was moved
+	// here, VerifiedAt when it last matched SHA256; zero: never.
+	CheckedAt  time.Time `json:"-"`
+	VerifiedAt time.Time `json:"-"`
 }
 
 // QuarantineMove is one move into quarantine as the catalog records it.
@@ -109,16 +113,18 @@ func (d *DB) RecordQuarantine(ctx context.Context, m QuarantineMove) error {
 		}
 		switch {
 		case rel.String == f.RelPath && m.NewPrimary != nil:
+			// The asset takes when the copy was last read and verified: the file it was at is leaving.
+			if _, err := tx.ExecContext(ctx, `UPDATE assets SET rel_path = ?, mtime = ?, updated_at = ?,
+				(checked_at, verified_at) = (SELECT checked_at, verified_at FROM archive_copies WHERE rel_path = ? AND sha256 = ?)
+				WHERE sha256 = ?`, m.NewPrimary.RelPath, m.NewPrimary.Mtime, now, m.NewPrimary.RelPath, sha, sha); err != nil {
+				return err
+			}
 			res, err := tx.ExecContext(ctx, "DELETE FROM archive_copies WHERE rel_path = ? AND sha256 = ?", m.NewPrimary.RelPath, sha)
 			if err != nil {
 				return err
 			}
 			if n, err := res.RowsAffected(); err != nil || n != 1 {
 				return errors.Join(err, fmt.Errorf("%s is no longer a copy of %s: %w", m.NewPrimary.RelPath, f.SHA256, ErrNotFound))
-			}
-			if _, err := tx.ExecContext(ctx, "UPDATE assets SET rel_path = ?, mtime = ?, updated_at = ? WHERE sha256 = ?",
-				m.NewPrimary.RelPath, m.NewPrimary.Mtime, now, sha); err != nil {
-				return err
 			}
 		case rel.String == f.RelPath && m.Cull:
 			// PLAN §6: a cull clears rel_path (a culled row with a path is an ignored missing file).
@@ -192,7 +198,7 @@ func (d *DB) RecordRestore(ctx context.Context, id, mtime int64, at time.Time) e
 		case state == string(StateArchived), state == string(StateStaged):
 			if _, err := tx.ExecContext(ctx, `INSERT INTO archive_copies (rel_path, sha256, size, mtime, checked_at) VALUES (?,?,?,?,?)
 				ON CONFLICT(rel_path) DO UPDATE SET sha256 = excluded.sha256, size = excluded.size, mtime = excluded.mtime,
-				checked_at = excluded.checked_at`, rel, sha, size, mtime, now); err != nil {
+				checked_at = excluded.checked_at, verified_at = NULL`, rel, sha, size, mtime, now); err != nil {
 				return err
 			}
 		default: // culled (by the move, or since) or missing: the content is back here
@@ -210,13 +216,52 @@ func (d *DB) RecordRestore(ctx context.Context, id, mtime int64, at time.Time) e
 	return nil
 }
 
-// DropQuarantine deletes quarantine row id (its file was purged, or is gone).
+// DropQuarantine deletes quarantine row id (its file was purged, or is
+// gone), and damage recorded for that file unless it is still in the archive.
 func (d *DB) DropQuarantine(ctx context.Context, id int64) error {
-	return d.exactlyOne(ctx, fmt.Sprintf("drop quarantined file %d", id), "DELETE FROM quarantine WHERE id = ?", id)
+	err := d.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM archive_damage AS d WHERE NOT `+liveDamage+`
+			AND EXISTS (SELECT 1 FROM quarantine q WHERE q.id = ? AND q.rel_path = d.rel_path AND q.sha256 = d.sha256)`, id); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, "DELETE FROM quarantine WHERE id = ?", id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(err, ErrNotFound)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("drop quarantined file %d: %w", id, err)
+	}
+	return nil
+}
+
+// QuarantinedCopiesOf returns the quarantined files moved there with content sha.
+func (d *DB) QuarantinedCopiesOf(ctx context.Context, sha string) ([]QuarantineFile, error) {
+	b, err := hexToBlob(sha)
+	if err != nil {
+		return nil, err
+	}
+	return d.quarantineFiles(ctx, "WHERE q.pending = 0 AND q.sha256 = ?", b)
+}
+
+// MarkQuarantineRead records that quarantined file id was read in full at
+// at, and whether it still matched its hash.
+func (d *DB) MarkQuarantineRead(ctx context.Context, id int64, matched bool, at time.Time) error {
+	var verified any
+	if matched {
+		verified = formatTime(at)
+	}
+	return d.exactlyOne(ctx, fmt.Sprintf("mark quarantined file %d read", id),
+		"UPDATE quarantine SET checked_at = ?, verified_at = ? WHERE id = ?", formatTime(at), verified, id)
 }
 
 const quarantineCols = `q.id, q.check_id, q.day, q.sha256, q.rel_path, q.qpath, q.size, q.mtime, q.kept_sha256,
-	q.kept_rel_path, q.asset_culled, q.quarantined_at, COALESCE(a.kind, ''), COALESCE(q.changeset_id, 0)`
+	q.kept_rel_path, q.asset_culled, q.quarantined_at, COALESCE(a.kind, ''), COALESCE(q.changeset_id, 0),
+	q.checked_at, q.verified_at`
 
 func (d *DB) quarantineFiles(ctx context.Context, where string, args ...any) ([]QuarantineFile, error) {
 	rows, err := d.db.QueryContext(ctx, "SELECT "+quarantineCols+
@@ -231,9 +276,11 @@ func (d *DB) quarantineFiles(ctx context.Context, where string, args ...any) ([]
 			sha, kept []byte
 			keptPath  sql.NullString
 			kind, at  string
+
+			checked, verified sql.NullString
 		)
 		if err := rows.Scan(&f.ID, &f.CheckID, &f.Day, &sha, &f.RelPath, &f.QPath, &f.Size, &f.Mtime, &kept,
-			&keptPath, &f.AssetCulled, &at, &kind, &f.ChangesetID); err != nil {
+			&keptPath, &f.AssetCulled, &at, &kind, &f.ChangesetID, &checked, &verified); err != nil {
 			return nil, errors.Join(fmt.Errorf("quarantined files: %w", err), rows.Close())
 		}
 		f.SHA256 = blobToHex(sha)
@@ -244,6 +291,12 @@ func (d *DB) quarantineFiles(ctx context.Context, where string, args ...any) ([]
 		f.Kind = media.Kind(kind)
 		if f.At, err = parseTime(at); err != nil {
 			return nil, errors.Join(fmt.Errorf("quarantined file %d: parse quarantined_at: %w", f.ID, err), rows.Close())
+		}
+		if f.CheckedAt, err = optTime(checked); err != nil {
+			return nil, errors.Join(fmt.Errorf("quarantined file %d: parse checked_at: %w", f.ID, err), rows.Close())
+		}
+		if f.VerifiedAt, err = optTime(verified); err != nil {
+			return nil, errors.Join(fmt.Errorf("quarantined file %d: parse verified_at: %w", f.ID, err), rows.Close())
 		}
 		out = append(out, f)
 	}
