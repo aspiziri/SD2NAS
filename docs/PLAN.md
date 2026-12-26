@@ -990,6 +990,7 @@ Implementation plan: `docs/plans/m7-polish.md`.
 - [x] Bad capture dates and folder/date mismatch
 - [x] Stray photos: single files whose date doesn't fit their folder, with the folder they fit (MYPR-652)
 - [x] Silent damage: re-reads a part of the archive on each run, and blocks "safe to format" while a card may hold the last good copy (MYPR-652)
+- [x] Damaged pictures: decodes every photo once per content, over as many runs as it takes, and lists those that can't be read all the way through (MYPR-652)
 - [ ] First run against the real archive (the owner's): note how long the first header pass takes for ~150k files
 
-Implementation plan: `docs/plans/m8-archive-checks.md`. The checks live under Archive → Checks (`/archive/checks`), with a summary card on the Archive page; the Archive tab's badge adds open broken files and silent damage. SD2NAS never edits or renames anything in `Archive/`: quarantining is a rename out of it, and bad dates and folder mismatches only say where to fix them.
+Implementation plan: `docs/plans/m8-archive-checks.md`. The checks live under Archive → Checks (`/archive/checks`), with a summary card on the Archive page; the Archive tab's badge adds open broken files, silent damage and damaged pictures. SD2NAS never edits or renames anything in `Archive/`: quarantining is a rename out of it, and bad dates and folder mismatches only say where to fix them.
