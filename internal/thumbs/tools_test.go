@@ -145,6 +145,8 @@ func fakeAnswer(mode string, args []string, stdout, stderr io.Writer) (code int,
 		fmt.Fprint(stdout, `[{"SourceFile":"x","Error":"File is empty"}]`)
 	case "exif-huge":
 		fmt.Fprintf(stdout, `[{"SourceFile":"x","PreviewImage":"%s"}]`, b64(hugePNG(20000, 20000)))
+	case "exif-full-huge":
+		fmt.Fprintf(stdout, `[{"SourceFile":"x","JpgFromRaw":"%s"}]`, b64(hugePNG(20000, 20000)))
 	case "huge-frame":
 		return write(hugePNG(20000, 20000))
 	case "garbage":

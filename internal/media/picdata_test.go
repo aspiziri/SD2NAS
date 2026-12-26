@@ -37,6 +37,17 @@ func TestHEIFPicture(t *testing.T) {
 			t.Errorf("item %d: %d units and %d bytes left; want whole units", i, units, len(data))
 		}
 	}
+	// A picture that isn't in the file's own data has no place in it.
+	for _, s := range []struct {
+		spec heifSpec
+		want int
+	}{{heifSpec{}, 2}, {heifSpec{ilocVersion: 1, method: 1}, 1}, {heifSpec{dataRef: 1}, 1}} {
+		s.spec.itemType, s.spec.payload = "hvc1", []byte("....payload")
+		b := heifFile(s.spec)
+		if items, _, err := HEIFPicture(bytes.NewReader(b), int64(len(b))); err != nil || len(items) != s.want {
+			t.Errorf("method %d, data reference %d: %d items, %v; want %d", s.spec.method, s.spec.dataRef, len(items), err, s.want)
+		}
+	}
 	// An extent past the end of the file is an error, not a range to read.
 	cut := heifFile(heifSpec{payload: []byte("....payload")})
 	cut = cut[:len(cut)-len("....payload")-1]

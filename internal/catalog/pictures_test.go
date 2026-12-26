@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/aspiziri/SD2NAS/internal/media"
 )
 
 func TestMigrateV13ToV14(t *testing.T) {
@@ -76,6 +78,10 @@ func TestPictureChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	archivedAt(t, d, 4, "Photos/elsewhere.jpg", 0)
+	video := Asset{SHA256: hexN(6), Size: 6, Kind: media.KindVideo, State: StateArchived, RelPath: "Archive/v.mp4", UpdatedAt: t0}
+	if err := d.InsertAsset(ctx, video, hexN(106)); err != nil {
+		t.Fatal(err)
+	}
 	want("at first", paths(d.PicturesToCheck(ctx, 1)), "Archive/a.jpg", "Archive/b.jpg")
 
 	put(a, 1, PictureDamaged, "decode")

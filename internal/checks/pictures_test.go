@@ -302,6 +302,15 @@ func TestDamagedPicturesReadsAgainBeforeItBlamesThePhoto(t *testing.T) {
 			}
 			e.wantListed("afterwards", CheckDamagedPictures)
 			e.wantListed("afterwards", CheckSilentDamage, tc.silent...)
+			if tc.silent == nil {
+				return
+			}
+			// Restored, the photo has no result left over from the bad file.
+			e.damage("Archive/T/a.JPG", good)
+			e.run(CheckSilentDamage)
+			if sum, _ := e.s.Summary(CheckDamagedPictures); sum.Coverage.Files != 1 || sum.Coverage.Checked != 0 {
+				t.Errorf("restored: coverage %+v; want the photo still to be checked", sum.Coverage)
+			}
 		})
 	}
 }
@@ -353,6 +362,25 @@ func TestDamagedPicturesListsWhileItRuns(t *testing.T) {
 		t.Errorf("the next run read %v, coverage %+v; want only what was left", d.read, sum.Coverage)
 	}
 	e.wantListed("the end", CheckDamagedPictures, "1.JPG", "3.JPG")
+}
+
+// TestDamagedPicturesListsWhatACrashLeft: a result stored right before
+// SD2NAS was killed is listed as soon as the next run starts reading.
+func TestDamagedPicturesListsWhatACrashLeft(t *testing.T) {
+	e := newEnv(t)
+	d := e.pictures()
+	sha := e.archive("Archive/T/0.JPG", photo(t, 0), 0)
+	e.archive("Archive/T/1.JPG", photo(t, 1), 0)
+	if err := e.db.PutPictureCheck(t.Context(), catalog.PictureCheck{SHA256: sha, Decoder: pictureDecoder, CheckedAt: e.now,
+		Verdict: catalog.PictureDamaged, Detail: whyDecode}); err != nil {
+		t.Fatal(err)
+	}
+	listed := false
+	d.during = func(string) { _, listed = e.listed(CheckDamagedPictures)["0.JPG"] }
+	e.run(CheckDamagedPictures)
+	if !listed || !slices.Equal(d.read, []string{"1.JPG"}) {
+		t.Errorf("listed while it ran: %v, read %v; want the stored result listed before the photo left to read", listed, d.read)
+	}
 }
 
 // TestDamagedPicturesListsBeforeItWaits: a paused run may wait for hours.

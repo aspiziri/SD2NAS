@@ -161,13 +161,15 @@ func TestDecodePreviewsWithoutAny(t *testing.T) {
 	wantIs(t, "no preview", c.DecodePreviews(t.Context(), p), ErrNoImage)
 	c, _ = fakeCache(t, "exif-error", Config{})
 	wantIs(t, "exiftool objects", c.DecodePreviews(t.Context(), p), ErrUndecodable)
+	c, _ = fakeCache(t, "exif-full-huge", Config{})
+	wantIs(t, "only a full-size preview, too large", c.DecodePreviews(t.Context(), p), ErrTooLarge)
 }
 
 func TestDecodeGo(t *testing.T) {
 	c := newCache(t, Config{})
 	jpg := noiseJPEG(t)
-	lost := bytes.Clone(jpg) // a marker nobody knows, as a decoder that lost its place meets
-	copy(lost[len(lost)-2:], []byte{0xFF, 0x02})
+	// A marker nobody knows, as a decoder that lost its place meets.
+	lost := append(bytes.Clone(jpg[:len(jpg)-2]), 0xFF, 0xC8, 0, 4, 0, 0)
 	var p, g bytes.Buffer
 	if err := errors.Join(png.Encode(&p, noise(50, 50)), gif.Encode(&g, noise(50, 50), nil)); err != nil {
 		t.Fatal(err)
