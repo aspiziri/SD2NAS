@@ -728,12 +728,17 @@ test('damaged pictures: skipped photos never look like a clean run', () => {
   const one = skip(9, 10, 1);
   assert.deepEqual(statusPill({}, one), { text: '1 skipped', cls: 'warn' });
   assert.match(unreadLine(one), /^SD2NAS skipped 1 photo because of an error\. Later runs try it again, .* check the disk/);
-  // The disk can't read them, so Silent damage has them and they don't count as left.
-  const disk = skip(10, 10, 1200);
+  // The disk couldn't read them: only a run of Silent damage clears that.
+  const disk = skip(4, 1204, 1200, { coverage: { files: 1204, checked: 4, skipped: 1200, disk: 1200 } });
   assert.deepEqual(statusPill({}, disk), { text: '1,200 skipped', cls: 'warn' });
-  assert.match(unreadLine(disk), /^SD2NAS skipped 1,200 photos .* try them again/);
+  assert.equal(unreadLine(disk), 'SD2NAS skipped 1,200 photos because of an error. The disk couldn’t read them, so they’re listed under Silent damage too. Check the disk, then run Silent damage to read them again, and this check after that. Until then, a card that holds the originals isn’t safe to format.');
   assert.equal(countLabel(disk), 'Nothing found so far');
   assert.equal(emptyTitle(disk), 'No damaged pictures found so far');
+  assert.equal(runLabel({ ...disk, last: { stopped: true } }), 'Run now'); // nothing here to continue with
+  const both = (n, d) => unreadLine(skip(0, 9, n, { coverage: { files: 9, checked: 0, skipped: n, disk: d } }));
+  assert.match(both(3, 1), /The disk couldn’t read 1 of them, so it’s listed under Silent damage too\. .* to read it again, .* holds the original isn’t safe to format\. Later runs of this check try the other 2 again, after /);
+  assert.match(both(3, 2), /couldn’t read 2 of them, so they’re .* try the other again, after /);
+  assert.match(both(1, 1), /skipped 1 photo because of an error\. The disk couldn’t read it, so it’s listed/);
   // What it found comes first, and a run with none skipped says nothing.
   assert.equal(statusPill({}, skip(9, 10, 1, { open: 2 })).text, '2 open');
   assert.equal(unreadLine(skip(10, 10, 0)), '');

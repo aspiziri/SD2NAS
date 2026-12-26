@@ -186,9 +186,39 @@ func TestPicturesToTryAgain(t *testing.T) {
 
 	// The disk can't read a photo's only file: Silent damage's to try again,
 	// but still skipped here.
-	recordDamage(t, d, damagedFile(shas[2], "Archive/c.jpg", 3, 3000), t0)
+	diskError := func(i int, rel string) {
+		t.Helper()
+		x := damagedFile(shas[i], rel, int64(i+1), int64(i+1)*1000)
+		x.FoundSHA256 = ""
+		recordDamage(t, d, x, t0)
+	}
+	diskError(2, "Archive/c.jpg")
 	want("a disk error", "d")
-	if n, err := d.PictureCoverage(ctx, 1); n != (PictureCount{Photos: 3, Checked: 2, Skipped: 1}) || err != nil {
-		t.Errorf("coverage after a disk error: %+v, %v", n, err)
+	if n, err := d.PictureCoverage(ctx, 1); n != (PictureCount{Photos: 4, Checked: 2, Skipped: 1, Disk: 1}) || err != nil {
+		t.Errorf("coverage after a disk error: %+v, %v; want the photo still in the total", n, err)
+	}
+
+	// So is one Silent damage couldn't read before this check ever tried it.
+	diskError(3, "Archive/d.jpg")
+	if n, err := d.PictureCoverage(ctx, 1); n != (PictureCount{Photos: 4, Checked: 2, Skipped: 2, Disk: 2}) || err != nil {
+		t.Errorf("coverage after another: %+v, %v", n, err)
+	}
+
+	// Silent damage could read it, and its contents changed: no error, and
+	// nothing left to check.
+	changed := damagedFile(shas[2], "Archive/c.jpg", 3, 3000)
+	changed.FoundSHA256 = hexN(99)
+	recordDamage(t, d, changed, t0)
+	if n, err := d.PictureCoverage(ctx, 1); n != (PictureCount{Photos: 3, Checked: 2, Skipped: 1, Disk: 1}) || err != nil {
+		t.Errorf("coverage once its contents changed: %+v, %v", n, err)
+	}
+
+	// Its copy is fine, so this check comes to it again.
+	if err := d.PutArchiveCopy(ctx, ArchiveCopy{RelPath: "Archive/copy/c.jpg", SHA256: shas[2], Size: 3, Mtime: 6000, CheckedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	want("with a copy", "c")
+	if n, err := d.PictureCoverage(ctx, 1); n != (PictureCount{Photos: 4, Checked: 2, Skipped: 2, Disk: 1}) || err != nil {
+		t.Errorf("coverage with a copy: %+v, %v", n, err)
 	}
 }

@@ -57,7 +57,7 @@ func damagedPicturesCheck() *check {
 		run:     runDamagedPictures, stored: pictureFindings,
 		coverage: func(ctx context.Context, db *catalog.DB) (Coverage, error) {
 			n, err := db.PictureCoverage(ctx, pictureDecoder)
-			return Coverage{Files: n.Photos, Checked: n.Checked, Unchecked: n.Unchecked, Skipped: n.Skipped}, err
+			return Coverage{Files: n.Photos, Checked: n.Checked, Unchecked: n.Unchecked, Skipped: n.Skipped, Disk: n.Disk}, err
 		}}
 }
 

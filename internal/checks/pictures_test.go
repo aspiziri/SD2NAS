@@ -531,8 +531,8 @@ func TestDamagedPicturesSkipsAPhotoItCantRead(t *testing.T) {
 			}
 			tc.fail(e, d)
 			sum := e.run(CheckDamagedPictures)
-			left := 1 - len(tc.silent) // a damaged file is Silent damage's to try again
-			if want := (Coverage{Files: 2 + left, Checked: 2, Skipped: 1}); sum.Last.Error != "" || *sum.Coverage != want {
+			// A file the disk can't read is Silent damage's to try again.
+			if want := (Coverage{Files: 3, Checked: 2, Skipped: 1, Disk: len(tc.silent)}); sum.Last.Error != "" || *sum.Coverage != want {
 				t.Fatalf("last %+v, coverage %+v; want %+v and no error", sum.Last, sum.Coverage, want)
 			}
 			e.wantListed("skipped", CheckDamagedPictures)
@@ -549,6 +549,37 @@ func TestDamagedPicturesSkipsAPhotoItCantRead(t *testing.T) {
 				t.Errorf("read %v, coverage %+v; want the new photo first, then the skipped one", d.read, sum.Coverage)
 			}
 		})
+	}
+}
+
+// TestDamagedPicturesAfterADiskOutage: the disk is away for one run, then
+// back. The numbers add up, and what the card advises works: running Silent
+// damage, then this check.
+func TestDamagedPicturesAfterADiskOutage(t *testing.T) {
+	e := newEnv(t)
+	d := e.pictures()
+	const n = maxFailed + 4
+	for i := range n {
+		e.archive(fmt.Sprintf("Archive/T/%02d.JPG", i), photo(t, i), 0)
+	}
+	hash := e.s.hash
+	e.s.hash = func(context.Context, string) (string, error) { return "", syscall.EIO }
+	sum := e.run(CheckDamagedPictures)
+	if want := (Coverage{Files: n, Skipped: maxFailed, Disk: maxFailed}); sum.Last.Error == "" || *sum.Coverage != want {
+		t.Fatalf("away: last %+v, coverage %+v; want an error and %+v", sum.Last, sum.Coverage, want)
+	}
+	e.s.hash = hash
+	sum = e.run(CheckDamagedPictures)
+	if want := (Coverage{Files: n, Checked: 4, Skipped: maxFailed, Disk: maxFailed}); *sum.Coverage != want {
+		t.Errorf("back: coverage %+v; want %+v", sum.Coverage, want)
+	}
+	e.run(CheckSilentDamage)
+	e.wantListed("read again", CheckSilentDamage)
+	if sum, _ = e.s.Summary(CheckDamagedPictures); *sum.Coverage != (Coverage{Files: n, Checked: 4, Skipped: maxFailed}) {
+		t.Errorf("after Silent damage: coverage %+v; want them this check's again", sum.Coverage)
+	}
+	if sum = e.run(CheckDamagedPictures); *sum.Coverage != (Coverage{Files: n, Checked: n}) || len(d.read) != n {
+		t.Errorf("the end: coverage %+v, read %d; want all checked", sum.Coverage, len(d.read))
 	}
 }
 

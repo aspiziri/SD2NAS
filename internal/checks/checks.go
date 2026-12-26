@@ -161,6 +161,7 @@ type Coverage struct {
 	Checked   int `json:"checked"`             // of those, read in full at least once since they were indexed; photos with a result
 	Unchecked int `json:"unchecked,omitempty"` // damaged pictures: of Checked, photos SD2NAS can't decode (format, size, time)
 	Skipped   int `json:"skipped,omitempty"`   // damaged pictures: photos an error kept from being checked when last tried
+	Disk      int `json:"disk,omitempty"`      // damaged pictures: of Skipped, those only a run of Silent damage can clear
 }
 
 // Progress is the running check, or the running purge.

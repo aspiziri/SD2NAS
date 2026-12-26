@@ -50,6 +50,10 @@ const allPictures = `assets a LEFT JOIN picture_checks p ON p.sha256 = a.sha256
 var goodFile = `(NOT ` + damagedAt("a") + ` OR EXISTS (SELECT 1 FROM archive_copies c WHERE c.sha256 = a.sha256
 	AND c.rel_path >= 'Archive/' AND c.rel_path < 'Archive0' AND NOT ` + damagedAt("c") + `))`
 
+// diskFile holds for a photo with a file the disk couldn't read.
+var diskFile = `(` + diskErrorAt("a") + ` OR EXISTS (SELECT 1 FROM archive_copies c WHERE c.sha256 = a.sha256
+	AND c.rel_path >= 'Archive/' AND c.rel_path < 'Archive0' AND ` + diskErrorAt("c") + `))`
+
 // PutPictureCheck stores c, replacing an earlier result for the same content.
 func (d *DB) PutPictureCheck(ctx context.Context, c PictureCheck) error {
 	sha, err := hexToBlob(c.SHA256)
@@ -137,20 +141,27 @@ type scanMore struct {
 
 func (m scanMore) Scan(dst ...any) error { return m.s.Scan(append(dst, m.more...)...) }
 
-// PictureCount is how far the damaged pictures check is.
+// PictureCount is how far the damaged pictures check is. A photo is Checked,
+// Skipped, or still to be read.
 type PictureCount struct {
-	Photos    int // the photos it covers
+	Photos    int // the photos it covers, those of Disk included
 	Checked   int // of those, with a result
 	Unchecked int // of those with a result, that it can't tell
-	Skipped   int // photos the last try skipped because of an error, those whose only file the disk can't read included
+	Skipped   int // photos without one because of an error, those of Disk included
+	// Disk is how many of Skipped wait for Silent damage to read them again:
+	// the disk couldn't read their only good file. One whose contents
+	// changed isn't counted at all, since no run can check it.
+	Disk int
 }
 
 // PictureCoverage counts the photos; only results from decoder or newer count.
 func (d *DB) PictureCoverage(ctx context.Context, decoder int) (n PictureCount, err error) {
-	if err := d.db.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN good THEN 1 END), COUNT(CASE WHEN good AND decoder >= ? THEN 1 END),
-		COUNT(CASE WHEN good AND decoder >= ? AND verdict = 'unchecked' THEN 1 END), COUNT(CASE WHEN again = 'error' THEN 1 END)
-		FROM (SELECT p.decoder, p.verdict, p.again, `+goodFile+` AS good FROM `+allPictures+`)`, decoder, decoder).
-		Scan(&n.Photos, &n.Checked, &n.Unchecked, &n.Skipped); err != nil {
+	if err := d.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN done THEN 1 END),
+		COUNT(CASE WHEN done AND verdict = 'unchecked' THEN 1 END),
+		COUNT(CASE WHEN NOT done AND (NOT good OR again = 'error') THEN 1 END), COUNT(CASE WHEN NOT done AND NOT good THEN 1 END)
+		FROM (SELECT COALESCE(p.decoder >= ?, 0) AS done, p.verdict, p.again, `+goodFile+` AS good, `+diskFile+` AS disk FROM `+allPictures+`)
+		WHERE good OR disk`, decoder).
+		Scan(&n.Photos, &n.Checked, &n.Unchecked, &n.Skipped, &n.Disk); err != nil {
 		return PictureCount{}, fmt.Errorf("picture coverage: %w", err)
 	}
 	return n, nil

@@ -218,10 +218,11 @@ export const countClass = (sum) => (sum.open === 0 ? 'muted' : openClass(sum));
 // photosDone is a resuming check's progress: "11,040 of 131,900 photos".
 const photosDone = (done, total) => `${formatCount(done)} of ${plural(total, 'photo', 'photos')}`;
 
-// unfinished: a resuming check was stopped, or ran out of time, with photos left.
+// unfinished: a resuming check was stopped, or ran out of time, with photos
+// left that it can read itself.
 export function unfinished(sum) {
   const c = sum?.coverage;
-  return !!CHECKS[sum?.id]?.resumes && !!(sum.last?.stopped || sum.last?.time_up) && !!c && c.checked < c.files;
+  return !!CHECKS[sum?.id]?.resumes && !!(sum.last?.stopped || sum.last?.time_up) && !!c && c.checked < c.files - (c.disk ?? 0);
 }
 
 // runLabel is the button that starts a check.
@@ -308,13 +309,23 @@ export function emptyLine(sum) {
   return `The ${plural(c.checked, 'file', 'files')} checked so far ${c.checked === 1 ? 'matches' : 'match'}. ${formatCount(left)} ${left === 1 ? 'hasn’t' : 'haven’t'} been checked yet.`;
 }
 
+// skippedAdvice says what to do about s skipped photos. This check can't try
+// again the disk ones among them: they are listed as silent damage, and only
+// reading them there clears that, and the block on their card.
+function skippedAdvice(s, disk) {
+  const them = (n) => (n === 1 ? 'it' : 'them');
+  const again = 'after the photos they haven’t read yet. If this number grows, check the disk: SD2NAS’s log says what went wrong (on Unraid: Docker → SD2NAS → Logs).';
+  if (!disk) return `Later runs try ${them(s)} again, ${again}`;
+  const which = disk < s ? `The disk couldn’t read ${formatCount(disk)} of them` : `The disk couldn’t read ${them(s)}`;
+  const run = `${which}, so ${disk === 1 ? 'it’s' : 'they’re'} listed under Silent damage too. Check the disk, then run Silent damage to read ${them(disk)} again, and this check after that. Until then, a card that holds ${disk === 1 ? 'the original' : 'the originals'} isn’t safe to format.`;
+  return disk < s ? `${run} Later runs of this check try the other${s - disk === 1 ? '' : ` ${formatCount(s - disk)}`} again, ${again}` : run;
+}
+
 // unreadLine words the files the last run couldn't open, for a reason other
 // than the disk, or the photos a check skipped because of any error; '' when none.
 export function unreadLine(sum) {
   const s = skipped(sum);
-  if (s) {
-    return `SD2NAS skipped ${plural(s, 'photo', 'photos')} because of an error. Later runs try ${s === 1 ? 'it' : 'them'} again, after the photos they haven’t read yet. If this number grows, check the disk: SD2NAS’s log says what went wrong (on Unraid: Docker → SD2NAS → Logs).`;
-  }
+  if (s) return `SD2NAS skipped ${plural(s, 'photo', 'photos')} because of an error. ${skippedAdvice(s, sum.coverage.disk ?? 0)}`;
   const n = sum?.last?.unread ?? 0;
   if (!n) return '';
   return `${plural(n, 'file', 'files')} couldn’t be opened in the last run, so ${n === 1 ? 'it wasn’t' : 'they weren’t'} checked. Look at ${n === 1 ? 'its' : 'their'} permissions: SD2NAS’s log names ${n === 1 ? 'it' : 'them'} (on Unraid: Docker → SD2NAS → Logs).`;
