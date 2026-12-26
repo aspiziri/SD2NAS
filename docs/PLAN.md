@@ -430,6 +430,7 @@ mockup. Everything else is reversible by doing the opposite operation.
   - changed → re-hash, store the old hash as an alias, list it under
     "changed since indexed"
   - gone, and not seen elsewhere → `state = missing`, still counted as seen
+  - gone from `Archive/`, or a folder in it, that is there but suddenly holds nothing → left as it is until the owner confirms: a share that isn't mounted looks just like that (M5)
   - new file not from SD2NAS (copied in by hand) → index it
   - at that time the catalog backup (§3) runs first, then the night's pass; the pass is skipped if one is already running or paused
 
@@ -481,6 +482,7 @@ POST   /api/archive/resume
 GET    /api/archive/changed
 GET    /api/archive/folders              ?depth=N  archive folders N levels down with their file counts (the promote picker)
 POST   /api/archive/changed/accept
+POST   /api/archive/empty/confirm    {folder}  the files of a folder found empty are gone: 202 and a scan that marks them missing; 409 while a scan runs, or when it isn't listed as empty
 POST   /api/archive/missing/ignore   {sha256}  a missing file deleted on purpose: culled, keeping its path
 POST   /api/archive/missing/unignore {sha256}  missing again
 
@@ -869,7 +871,18 @@ listed under "changed since indexed" until accepted (accepting only clears
 the list); an original found again in `Archive/` whose hash is an alias
 becomes its own asset again. Only a pass that ran to the end marks files
 `missing`, each after re-checking that it and `Archive/` are still there;
-folders a promote holds are skipped and picked up next time; culled content
+folders a promote holds are skipped and picked up next time. Files whose
+folder is still there but holds nothing (`Archive/` itself, or the topmost
+such folder in it; hidden and NAS metadata names don't count) aren't marked:
+they stay archived, their duplicate paths too, and the pass lists the folder
+with its file count (`ScanResult.empty`, one notice when it is new) until its
+files are back or the owner presses "Mark as missing…" on the Archive index
+page. That starts one more pass, which marks them if the folder is still
+empty; it holds for that pass only. Meanwhile nothing changes for past
+imports, but a new import counts its files in such a folder as missing, so
+its card isn't called safe to format. A folder that is gone altogether, or
+that still holds something, says nothing about a share: its files are marked
+missing as before. Culled content
 found in the archive becomes archived. Staged content found in the archive
 (imported before the index knew it) stays staged; the pass records the
 archive path as a copy, and Staging marks the file "In archive", counts it
@@ -880,7 +893,10 @@ copy as archived. Promoting them anyway makes the archive copy a duplicate.
 (cards keep matching while it runs); a stopped re-index is continued by the
 next pass. Imports give files whose archive copy is missing the outcome
 `missing`, which blocks safe to format ("N files' archive copies are
-missing"). Only import formats are indexed; hidden and NAS metadata names,
+missing"). A file that goes missing later takes safe to format back from the
+imports that brought it in or found it (worked out when an import is read,
+`Ingest.gone`), until it is back in the archive or in Staging, or the owner
+ignores it; un-ignoring it brings the block back. Only import formats are indexed; hidden and NAS metadata names,
 non-regular files and non-media are always skipped, and the `archive_skip`
 setting (default `Output/, CaptureOne/, *.cosessiondb`, comma-separated)
 lists what else to skip; rows already indexed under a newly skipped path
