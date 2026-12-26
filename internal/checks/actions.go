@@ -50,7 +50,7 @@ func planRenameFolder(_ context.Context, req archiveops.PlanRequest) (archiveops
 	if err := json.Unmarshal(req.Input, &in); err != nil {
 		return archiveops.Plan{}, archiveops.BadInput("Send the new date and title.")
 	}
-	df, ok := folderOf(req.Finding.Key + "/x")
+	df, ok := anyFolderOf(req.Finding.Key + "/x") // a date that can't exist is one to rename
 	if !ok || df.path != req.Finding.Key {
 		return archiveops.Plan{}, archiveops.Refuse("This folder's name doesn't start with a date, so it can't be renamed here.")
 	}
@@ -112,8 +112,9 @@ func RenamedFolder(name, prefix, date, title string) string {
 
 // RewriteFinding moves the archive paths a stored finding names from from
 // (a file, or with dir a folder and everything in it) to to: its members,
-// samples, folder and key. The changeset engine calls it, through the
-// catalog, when it moves files.
+// samples, suggested folders, folder and key (a key of several parts, one a
+// line, part by part). The changeset engine calls it, through the catalog,
+// when it moves files.
 func RewriteFinding(f catalog.Finding, from, to string, dir bool) (catalog.Finding, bool, error) {
 	var data map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(f.Data), &data); err != nil {
@@ -160,16 +161,29 @@ func RewriteFinding(f catalog.Finding, from, to string, dir bool) (catalog.Findi
 			data[field], changed = b, true
 		}
 	}
-	out := f
-	folders := strings.Split(f.Folder, "\n")
-	for i, p := range folders {
-		if np, ok := move(p); ok {
-			folders[i], changed = np, true
+	if raw, ok := data["fits"]; ok {
+		var fits []string
+		if err := json.Unmarshal(raw, &fits); err != nil {
+			return f, false, fmt.Errorf("finding %d fits: %w", f.ID, err)
+		}
+		if moveEach(fits, move) {
+			b, err := json.Marshal(fits)
+			if err != nil {
+				return f, false, err
+			}
+			data["fits"], changed = b, true
 		}
 	}
-	out.Folder = strings.Join(folders, "\n")
-	if np, ok := move(f.Key); ok {
-		out.Key, changed = np, true
+	out := f
+	for _, field := range []*string{&out.Folder, &out.Key} {
+		if *field == from { // whole: a folder's name may hold a newline
+			*field, changed = to, true
+			continue
+		}
+		parts := strings.Split(*field, "\n")
+		if moveEach(parts, move) {
+			*field, changed = strings.Join(parts, "\n"), true
+		}
 	}
 	if !changed {
 		return f, false, nil
@@ -189,4 +203,16 @@ func RewriteFinding(f catalog.Finding, from, to string, dir bool) (catalog.Findi
 	}
 	out.Data = string(b)
 	return out, true, nil
+}
+
+// moveEach moves each of paths that move moves, in place, and reports
+// whether any did.
+func moveEach(paths []string, move func(string) (string, bool)) bool {
+	moved := false
+	for i, p := range paths {
+		if np, ok := move(p); ok {
+			paths[i], moved = np, true
+		}
+	}
+	return moved
 }

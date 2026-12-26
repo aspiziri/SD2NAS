@@ -2,6 +2,7 @@ package checks
 
 import (
 	"cmp"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -22,7 +23,7 @@ const (
 const (
 	dateFuture = "future" // more than a day after now
 	dateReset  = "reset"  // before 2005, in a folder dated later: a camera clock reset
-	dateNone   = "none"   // the file can carry a date but has none
+	dateNone   = "none"   // the photo can carry a date but has none
 )
 
 const (
@@ -39,12 +40,15 @@ const (
 
 // Reasons of a folder/date mismatch finding.
 const (
-	folderMismatch = "mismatch" // most files fall outside the folder's dates
-	folderUTC      = "utc"      // a day folder named after its photos' UTC date, a day off
+	folderImpossible = "impossible" // its name's date can't exist (month 13, day 32), so nothing can be compared with it
+	folderMismatch   = "mismatch"   // most files fall outside the folder's dates
+	folderUTC        = "utc"        // a day folder named after its photos' UTC date, a day off
 )
 
 // Groups of a folder/date mismatch finding, the most urgent first.
 const (
+	groupImpossible = "impossible" // not a real date
+
 	groupYear  = "year"  // 11 calendar months or more off
 	groupMonth = "month" // 32 days to 10 months off (a month folder: a month or more)
 	groupDays  = "days"  // 2 to 31 days off
@@ -79,9 +83,24 @@ type datedFolder struct {
 	year, mon int
 	day       int    // 0: a month folder
 	prefix    string // the date as written ("2014-07-04", "2020-12")
+	// impossible: no month or day has that number (2019-13-01, 2019-05-32),
+	// so the name covers no dates. 2007-09-31 isn't one: it reads as 10-01.
+	impossible bool
 }
 
+// folderOf is the dated folder rel is in, when its date can be compared
+// with (see anyFolderOf).
 func folderOf(rel string) (datedFolder, bool) {
+	df, ok := anyFolderOf(rel)
+	if !ok || df.impossible {
+		return datedFolder{}, false
+	}
+	return df, true
+}
+
+// anyFolderOf is folderOf, a folder whose date is impossible included.
+// Month 00 (2019-00, 2019-00-15) counts as no date.
+func anyFolderOf(rel string) (datedFolder, bool) {
 	parts := strings.Split(rel, "/")
 	for i := 1; i < len(parts)-1; i++ {
 		m := folderDateRE.FindStringSubmatch(parts[i])
@@ -96,15 +115,61 @@ func folderOf(rel string) (datedFolder, bool) {
 			d, _ = strconv.Atoi(m[3])
 			prefix += "-" + m[3]
 		}
-		if mo < 1 || mo > 12 || d > 31 {
+		if mo < 1 {
 			return datedFolder{}, false
 		}
-		return datedFolder{path: strings.Join(parts[:i+1], "/"), name: parts[i], year: y, mon: mo, day: d, prefix: prefix}, true
+		return datedFolder{path: strings.Join(parts[:i+1], "/"), name: parts[i], year: y, mon: mo, day: d, prefix: prefix,
+			impossible: mo > 12 || d > 31}, true
 	}
 	return datedFolder{}, false
 }
 
 func isPhoto(k media.Kind) bool { return k == media.KindImage || k == media.KindRaw }
+
+// hasCapture reports whether the file itself gives m's capture time: an
+// image's EXIF or a video's header.
+func hasCapture(m catalog.AssetMeta) bool {
+	return !m.CaptureTime.IsZero() && (m.CaptureSource == string(media.SourceExif) || m.CaptureSource == string(media.SourceMvhd))
+}
+
+// badDate is why the capture time inside a file at rel looks wrong
+// (dateFuture or dateReset), or "".
+func badDate(m catalog.AssetMeta, rel string, now time.Time) string {
+	switch {
+	case !hasCapture(m):
+		return ""
+	case m.CaptureTime.After(now.Add(futureSlack)):
+		return dateFuture
+	case m.CaptureTime.Year() < resetBeforeYear:
+		if df, ok := folderOf(rel); ok && df.year <= m.CaptureTime.Year() {
+			return "" // an old photo in a folder of its own year
+		}
+		return dateReset
+	}
+	return ""
+}
+
+// badDateReason is why Bad capture dates lists asset a, whose header is m
+// ("" = it doesn't), and whether the check judges it at all. A photo with
+// no date is dateNone. A video with none isn't judged: many cameras write
+// no date into a video.
+func badDateReason(a catalog.Asset, m catalog.AssetMeta, now time.Time) (reason string, judged bool) {
+	switch {
+	case m.Problem != catalog.ProblemNone:
+		return "", false
+	case a.Kind == media.KindVideo:
+		if !hasCapture(m) {
+			return "", false
+		}
+	case !isPhoto(a.Kind) || !exifFormat(a.RelPath):
+		return "", false
+	case !hasCapture(m):
+		return dateNone, true
+	}
+	return badDate(m, a.RelPath, now), true
+}
+
+var badDateDetails = map[string]string{dateNone: "No date in the file", dateFuture: "In the future", dateReset: "Camera reset date"}
 
 func runBadDates(r *run) ([]Finding, error) {
 	assets, err := r.s.db.ArchivedAssets(r.dbctx)
@@ -117,29 +182,19 @@ func runBadDates(r *run) ([]Finding, error) {
 	var out []Finding
 	for _, a := range assets {
 		m, ok := r.metas[a.SHA256]
-		if !ok || m.Problem != catalog.ProblemNone || !isPhoto(a.Kind) || !exifFormat(a.RelPath) {
+		if !ok {
+			continue
+		}
+		reason, judged := badDateReason(a, m, now)
+		if !judged {
 			continue
 		}
 		r.res.Checked++
-		f := Finding{Key: a.SHA256, Folder: sessionFolder(a.RelPath),
-			Members: []Member{{SHA256: a.SHA256, RelPath: a.RelPath, Size: a.Size, Kind: a.Kind, Capture: captureText(m)}}}
-		switch {
-		case m.CaptureSource != string(media.SourceExif):
-			if !noDate {
-				continue
-			}
-			f.Reason, f.Detail = dateNone, "No date in the file"
-		case m.CaptureTime.After(now.Add(futureSlack)):
-			f.Reason, f.Detail = dateFuture, "In the future"
-		case m.CaptureTime.Year() < resetBeforeYear:
-			if df, ok := folderOf(a.RelPath); ok && df.year <= m.CaptureTime.Year() {
-				continue // an old photo in a folder of its own year
-			}
-			f.Reason, f.Detail = dateReset, "Camera reset date"
-		default:
+		if reason == "" || reason == dateNone && !noDate {
 			continue
 		}
-		out = append(out, f)
+		out = append(out, Finding{Key: a.SHA256, Folder: sessionFolder(a.RelPath), Reason: reason, Detail: badDateDetails[reason],
+			Members: []Member{{SHA256: a.SHA256, RelPath: a.RelPath, Size: a.Size, Kind: a.Kind, Capture: captureText(m)}}})
 	}
 	return out, nil
 }
@@ -155,41 +210,77 @@ func runFolderDates(r *run) ([]Finding, error) {
 	}
 	r.phase(PhaseChecking, 0)
 	span := r.intOpt("span_days")
-
-	folders := map[string]datedFolder{}
-	files := map[string][]datedFile{}
-	for _, a := range assets {
-		m, ok := r.metas[a.SHA256]
-		if !ok || m.CaptureTime.IsZero() || (m.CaptureSource != string(media.SourceExif) && m.CaptureSource != string(media.SourceMvhd)) {
-			continue
-		}
-		df, ok := folderOf(a.RelPath)
-		if !ok {
-			continue
-		}
-		r.res.Checked++
-		folders[df.path] = df
-		d := datedOf(a, m.CaptureTime, set.DayStartsAt)
-		d.camera = m.Camera
-		files[df.path] = append(files[df.path], d)
-	}
+	folders := r.folderFiles(assets, set.DayStartsAt)
 	var out []Finding
-	for _, path := range slices.Sorted(func(yield func(string) bool) {
-		for p := range folders {
-			if !yield(p) {
-				return
-			}
+	for _, path := range slices.Sorted(maps.Keys(folders)) {
+		g := folders[path]
+		r.res.Checked += len(g.dated)
+		if g.df.impossible {
+			r.res.Checked += len(g.undated)
 		}
-	}) {
-		df, ff := folders[path], files[path]
-		slices.SortFunc(ff, func(a, b datedFile) int { return strings.Compare(a.date+a.a.RelPath, b.date+b.a.RelPath) })
-		if f, ok := mismatchFinding(df, ff, span); ok {
-			out = append(out, f)
-		} else if f, ok := utcFinding(df, ff); ok {
+		if f, ok := g.finding(span); ok {
 			out = append(out, f)
 		}
 	}
 	return out, nil
+}
+
+// folderFiles is one dated folder's files.
+type folderFiles struct {
+	df      datedFolder
+	dated   []datedFile // sorted by date, then path
+	undated []datedFile // those whose date is missing or unknown
+}
+
+// folderFiles groups the assets below a dated folder by that folder.
+func (r *run) folderFiles(assets []catalog.Asset, dayStartsAt time.Duration) map[string]*folderFiles {
+	out := map[string]*folderFiles{}
+	for _, a := range assets {
+		df, ok := anyFolderOf(a.RelPath)
+		if !ok {
+			continue
+		}
+		g := out[df.path]
+		if g == nil {
+			g = &folderFiles{df: df}
+			out[df.path] = g
+		}
+		if m := r.metas[a.SHA256]; hasCapture(m) {
+			d := datedOf(a, m.CaptureTime, dayStartsAt)
+			d.camera = m.Camera
+			g.dated = append(g.dated, d)
+		} else {
+			g.undated = append(g.undated, datedFile{a: a})
+		}
+	}
+	for _, g := range out {
+		slices.SortFunc(g.dated, func(a, b datedFile) int { return strings.Compare(a.date+a.a.RelPath, b.date+b.a.RelPath) })
+	}
+	return out
+}
+
+// finding is what Folder/date mismatch lists for the folder, if anything.
+func (g *folderFiles) finding(span int) (Finding, bool) {
+	if g.df.impossible {
+		return g.impossibleFinding(), true
+	}
+	if f, ok := mismatchFinding(g.df, g.dated, span); ok {
+		return f, true
+	}
+	return utcFinding(g.df, g.dated)
+}
+
+// impossibleFinding lists a folder whose date can't exist, however few
+// files it has: with its dated files' range and the name the earliest
+// suggests, or with no dated file neither.
+func (g *folderFiles) impossibleFinding() Finding {
+	f := Finding{Key: g.df.path, Folder: g.df.path, Reason: folderImpossible, Members: []Member{}, FolderDate: g.df.prefix,
+		Samples: samples(g.undated)}
+	if len(g.dated) > 0 {
+		f = folderFinding(g.df, folderImpossible, g.dated, g.dated)
+	}
+	f.Group = groupImpossible
+	return f
 }
 
 // datedFile is one dated file of a session folder.
@@ -263,12 +354,22 @@ func folderFinding(df datedFolder, reason string, off, all []datedFile) Finding 
 	f := Finding{Key: df.path, Folder: df.path, Reason: reason, Members: []Member{}, FolderDate: df.prefix,
 		Outside: len(off), Total: len(all), From: off[0].date, To: off[len(off)-1].date, Cameras: cameras(all)}
 	f.Suggest = df.suggest(f.From)
-	step := max(1, len(off)/5)
-	for i := 0; i < len(off) && len(f.Samples) < 5; i += step {
-		a := off[i].a
-		f.Samples = append(f.Samples, Member{SHA256: a.SHA256, RelPath: a.RelPath, Size: a.Size, Kind: a.Kind, Capture: off[i].at})
-	}
+	f.Samples = samples(off)
 	return f
+}
+
+// samples are up to five of ff, spread over them.
+func samples(ff []datedFile) []Member {
+	var out []Member
+	step := max(1, len(ff)/5)
+	for i := 0; i < len(ff) && len(out) < 5; i += step {
+		out = append(out, ff[i].member())
+	}
+	return out
+}
+
+func (d datedFile) member() Member {
+	return Member{SHA256: d.a.SHA256, RelPath: d.a.RelPath, Size: d.a.Size, Kind: d.a.Kind, Capture: d.at}
 }
 
 // cameras groups a folder's dated files (sorted by date) by camera, each
