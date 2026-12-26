@@ -352,6 +352,9 @@ func (s *Service) purgeFile(r *run, f catalog.QuarantineFile, kept map[string]ke
 	// file goes.
 	s.act.Lock()
 	defer s.act.Unlock()
+	if err := r.ctx.Err(); err != nil {
+		return "", false, err // stopped while it waited
+	}
 	if now, err := s.db.QuarantineFilesByID(r.dbctx, []int64{f.ID}); err != nil || len(now) == 0 {
 		return "", false, err // restored meanwhile
 	}

@@ -528,3 +528,39 @@ func TestCullReadsTheFile(t *testing.T) {
 		t.Fatalf("quarantine = %+v, %v", res, err)
 	}
 }
+
+// TestPurgeStopAtTheLock: Stop pressed while the purge waits for a running
+// quarantine, right before a deletion. It must not delete that file after.
+func TestPurgeStopAtTheLock(t *testing.T) {
+	e := newEnv(t)
+	q := e.duplicated(0, 2)
+	inner := e.s.hash
+	done := make(chan struct{})
+	e.s.hash = func(ctx context.Context, p string) (string, error) {
+		e.s.act.Lock() // the quarantine
+		go func() {
+			defer close(done)
+			defer e.s.act.Unlock()
+			for { // until the read is recorded
+				if fs, err := e.db.ArchiveFilesOf(context.Background(), q[0].SHA256); err != nil || !fs[0].VerifiedAt.IsZero() {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+			time.Sleep(20 * time.Millisecond) // the purge is at the lock now
+			if err := e.s.Cancel(PurgeJob); err != nil {
+				t.Error(err)
+			}
+		}()
+		return inner(ctx, p)
+	}
+	res := e.purge(idsOf(q...))
+	<-done
+	e.s.hash = inner
+	if !res.Stopped || res.Error != "" || res.Done != 0 || len(res.Left) != 0 {
+		t.Fatalf("purge = %+v; want nothing deleted after Stop", res)
+	}
+	if n := e.settledOrRestorable(q); n != 0 {
+		t.Fatalf("%d purged", n)
+	}
+}
