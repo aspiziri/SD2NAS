@@ -151,7 +151,7 @@ func (s *Service) newFolder(ctx context.Context, name string, dates []string, cr
 	if err := s.nameFree(ctx, name); err != nil {
 		return fail(err)
 	}
-	if err := os.MkdirAll(s.folderDir(name), 0o777); err != nil {
+	if err := s.fs.MkdirAll(s.folderDir(name)); err != nil {
 		return fail(err)
 	}
 	row, err := s.db.CreateStagingFolder(ctx, name, dates, createdAt)

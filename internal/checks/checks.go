@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aspiziri/SD2NAS/internal/archivefs"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/media"
 )
@@ -214,6 +215,7 @@ type job struct {
 type Service struct {
 	db      *catalog.DB
 	photos  string
+	fs      *archivefs.FS
 	lock    func([]string) (func(), error)
 	held    func(string) bool
 	busy    func() bool
@@ -260,7 +262,7 @@ func New(cfg Config) (*Service, error) {
 	if cfg.PhotosRoot == "" {
 		return nil, errors.New("checks: no photos root")
 	}
-	s := &Service{db: cfg.DB, photos: cfg.PhotosRoot, lock: cfg.Lock, held: cfg.Held, busy: cfg.Busy, thumbs: cfg.Thumbs, decoder: cfg.Decoder,
+	s := &Service{db: cfg.DB, photos: cfg.PhotosRoot, fs: archivefs.New(cfg.DB, cfg.PhotosRoot), lock: cfg.Lock, held: cfg.Held, busy: cfg.Busy, thumbs: cfg.Thumbs, decoder: cfg.Decoder,
 		removed: cfg.Removed, hash: media.HashFileContext, header: readHeader, readDir: os.ReadDir, now: cfg.Now, log: cfg.Log, rules: media.DefaultRules(),
 		wake: make(chan struct{}, 1), idleEvery: 2 * time.Second, listEvery: listEvery}
 	if s.now == nil {

@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aspiziri/SD2NAS/internal/archivefs"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 )
 
@@ -234,15 +235,18 @@ func (e *Engine) stop(point string, st catalog.ChangeStep) bool {
 // move renames src to dst, never over anything.
 func (e *Engine) move(src, dst string, dir bool) error {
 	if dir {
-		return renameDirNoReplace(e.abs(src), e.abs(dst))
+		return e.fs.MoveDir(e.abs(src), e.abs(dst))
 	}
-	return MoveNoReplace(e.abs(src), e.abs(dst))
+	return e.fs.Move(e.abs(src), e.abs(dst))
 }
 
 // moveReason words a failed move for the owner.
 func moveReason(dst string, err error) string {
+	var empty *archivefs.EmptyError
 	switch {
-	case errors.Is(err, ErrTaken):
+	case errors.As(err, &empty):
+		return empty.Error()
+	case errors.Is(err, archivefs.ErrTaken):
 		return fmt.Sprintf("Something appeared at %s just before the move.", bare(dst))
 	case errors.Is(err, syscall.EXDEV):
 		return "It would move to another disk, which SD2NAS doesn't do."
@@ -902,7 +906,7 @@ func (e *Engine) settle(ctx context.Context, id, fixes int64, st catalog.ChangeS
 	case serr == nil && errors.Is(derr, fs.ErrNotExist):
 		err = e.db.SetStepState(ctx, id, st.Seq, journal, notMoved, "")
 	case serr == nil && derr == nil && !st.Dir && os.SameFile(si, di):
-		// Stopped between MoveNoReplace's link and remove: the second name goes.
+		// Stopped between Move's link and remove: the second name goes.
 		if err = os.Remove(e.abs(dst)); err == nil {
 			err = e.db.SetStepState(ctx, id, st.Seq, journal, notMoved, "")
 		}

@@ -33,7 +33,7 @@ func (e *Engine) writeLog(cs catalog.Changeset, revert bool) (string, error) {
 		stem += "-revert"
 	}
 	dir := e.abs(catalog.ChangesRoot)
-	if err := os.MkdirAll(dir, 0o777); err != nil {
+	if err := e.fs.MkdirAll(dir); err != nil {
 		return "", err
 	}
 	for n := 1; n < 1000; n++ {

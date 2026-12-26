@@ -497,7 +497,7 @@ func (s *Service) promoteFolder(ctx context.Context, i int, row catalog.StagingF
 	touched := map[string]bool{filepath.Join(s.photosRoot, Dir): true, filepath.Dir(dst): true}
 	switch _, err := os.Lstat(dst); {
 	case errors.Is(err, fs.ErrNotExist):
-		if err := os.MkdirAll(filepath.Dir(dst), 0o777); err != nil {
+		if err := s.fs.MkdirAll(filepath.Dir(dst)); err != nil {
 			return err
 		}
 		err := s.rename(src, dst)

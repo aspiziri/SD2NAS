@@ -2,17 +2,13 @@ package indexer
 
 import (
 	"cmp"
-	"context"
 	"errors"
 	"io/fs"
-	"os"
-	"path"
 	"path/filepath"
 	"slices"
-	"strings"
-	"syscall"
 	"time"
 
+	"github.com/aspiziri/SD2NAS/internal/archivefs"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 )
 
@@ -80,115 +76,28 @@ func (s *Service) lastEmpty() []EmptyFolder {
 	return s.status.Last.Empty
 }
 
-// OutOfSight reports whether archived asset a can't be found right now
-// because the folder of its file, or of a copy of it, was empty at the last
-// pass and still doesn't show it: the catalog keeps the asset archived, but
-// an import must not call a card that holds it safe to format. The disk is
-// only looked at while there are such folders.
-func (s *Service) OutOfSight(ctx context.Context, a catalog.Asset) (bool, error) {
-	empty := s.lastEmpty()
-	if len(empty) == 0 || a.State != catalog.StateArchived {
-		return false, nil
+// look is a fresh look at the archive's folders for a pass with result r.
+func (s *Service) look(r *ScanResult) archivefs.Look {
+	return archivefs.Look{
+		Read: func(dir string) ([]fs.DirEntry, error) {
+			return s.readDir(filepath.Join(s.photosRoot, filepath.FromSlash(dir)))
+		},
+		Unread: func(dir string, err error) { r.errorf("%s: %v", dir, err) },
 	}
-	copies, err := s.db.ArchiveCopiesOf(ctx, a.SHA256)
-	if err != nil {
-		return false, err
-	}
-	rels := []string{a.RelPath}
-	for _, c := range copies {
-		rels = append(rels, c.RelPath)
-	}
-	below := false
-	for _, rel := range rels {
-		if fi, err := os.Lstat(filepath.Join(s.photosRoot, filepath.FromSlash(rel))); err == nil && fi.Mode().IsRegular() && fi.Size() == a.Size {
-			return false, nil
-		}
-		below = below || slices.ContainsFunc(empty, func(e EmptyFolder) bool { return strings.HasPrefix(rel, e.Folder+"/") })
-	}
-	return below, nil
-}
-
-// emptyAt returns the empty folder that file rel is missing from, the
-// topmost one when its parents hold nothing else either; "" when rel's
-// nearest folder still on disk holds something, so that rel itself is what
-// went. It looks at the disk as it is now, not at the pass's listing: a
-// share can go in the middle of that. ok is false when it can't tell.
-func (sc *scan) emptyAt(rel string) (folder string, ok bool) {
-	for dir := path.Dir(rel); dir != "." && dir != "/"; dir = path.Dir(dir) {
-		switch sc.lookIn(dir) {
-		case dirUnread:
-			return "", false
-		case dirInUse:
-			return folder, true
-		case dirBare:
-			folder = dir
-		}
-		if dir == ArchiveDir {
-			break
-		}
-	}
-	return folder, true
-}
-
-// dirState is what lookIn found.
-type dirState int
-
-const (
-	dirGone   dirState = iota // it doesn't exist
-	dirBare                   // nothing in it, or only folders with nothing in them
-	dirInUse                  // something in it
-	dirUnread                 // it can't be read
-)
-
-// builtin are the skip rules no setting changes.
-var builtin catalog.ArchiveSkipRules
-
-// lookIn says what is in folder dir (a slash path from the photos root), once
-// per pass. Names no setting can make the indexer look at don't count: a NAS
-// writes its own into a mount point too.
-func (sc *scan) lookIn(dir string) dirState {
-	st, ok := sc.dirs[dir]
-	if !ok {
-		st = sc.readState(dir)
-		sc.dirs[dir] = st
-	}
-	return st
-}
-
-func (sc *scan) readState(dir string) dirState {
-	entries, err := sc.s.readDir(sc.abs(dir))
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return dirGone
-	}
-	if err != nil {
-		sc.r.errorf("%s: %v", dir, err)
-		return dirUnread
-	}
-	for _, e := range entries {
-		if builtin.File(e.Name()) {
-			continue
-		}
-		if !e.IsDir() {
-			return dirInUse
-		}
-		if st := sc.lookIn(dir + "/" + e.Name()); st == dirInUse || st == dirUnread {
-			return st
-		}
-	}
-	return dirBare
 }
 
 // holdBack finds the archived rows and copies in rows and sc.copies that
 // were not seen because their folder is empty, for check to leave alone
 // (heldAt, heldSHA), and lists those folders in r.Empty. Files whose folder
-// can't be read are left alone too.
+// can't be read are left alone too. It looks at the disk as it is now, not at
+// the pass's listing: a share can go in the middle of that.
 func (sc *scan) holdBack(rows []catalog.ArchiveEntry) {
 	count := map[string]int{}
 	hold := func(rel, sha string) {
 		if sc.s.held(rel) {
 			return // a promote writes there; check leaves it alone too
 		}
-		dir, ok := sc.emptyAt(rel)
+		dir, ok := sc.look.EmptyAt(rel)
 		if ok && (dir == "" || dir == sc.confirmed) {
 			return
 		}

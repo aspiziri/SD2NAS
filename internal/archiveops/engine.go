@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aspiziri/SD2NAS/internal/archivefs"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 )
 
@@ -205,6 +206,7 @@ type Config struct {
 type Engine struct {
 	db        *catalog.DB
 	photos    string
+	fs        *archivefs.FS
 	lock      func([]string) (func(), error)
 	held      func(string) bool
 	scanning  func() bool
@@ -272,7 +274,7 @@ func New(cfg Config, actions ...Action) (*Engine, error) {
 	if cfg.PhotosRoot == "" {
 		return nil, errors.New("archiveops: no photos root")
 	}
-	e := &Engine{db: cfg.DB, photos: cfg.PhotosRoot, lock: cfg.Lock, held: cfg.Held, scanning: cfg.Scanning, checking: cfg.Checking,
+	e := &Engine{db: cfg.DB, photos: cfg.PhotosRoot, fs: archivefs.New(cfg.DB, cfg.PhotosRoot), lock: cfg.Lock, held: cfg.Held, scanning: cfg.Scanning, checking: cfg.Checking,
 		rewrite: cfg.Rewrite, changed: cfg.Changed, exiftool: cfg.Exiftool, freeSpace: cfg.FreeSpace, now: cfg.Now, log: cfg.Log,
 		actions: map[string]Action{}}
 	if e.exiftool == "" {

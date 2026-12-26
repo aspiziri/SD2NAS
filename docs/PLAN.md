@@ -885,8 +885,13 @@ with its file count (`ScanResult.empty`, one notice when it is new) until its
 files are back or the owner presses "Mark as missing…" on the Archive index
 page. That starts one more pass, which marks them if the folder is still
 empty; it holds for that pass only. Meanwhile nothing changes for past
-imports, but a new import counts its files in such a folder as missing, so
-its card isn't called safe to format. A folder that is gone altogether, or
+imports, but a new import doesn't find those files, so its card isn't called
+safe to format. Nothing is written there either: every promote, restore and
+archive change goes through `internal/archivefs`, which looks at the disk
+first and refuses to write into a folder found empty like that, or when
+`Archive/` itself is gone, while the index has files in it ("Is its share
+mounted?"). What was to be written stays in Staging or in quarantine. A new,
+empty archive and a folder that doesn't exist yet may be written to. A folder that is gone altogether, or
 that still holds something, says nothing about a share: its files are marked
 missing as before. Culled content
 found in the archive becomes archived. Staged content found in the archive

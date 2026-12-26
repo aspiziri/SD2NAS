@@ -25,21 +25,24 @@ var mutators = map[string]bool{
 
 // writers is every package that changes the filesystem, with what it may
 // use and why (parent MYPR-585, safety rule 9: one code path writes to
-// Archive/). Only internal/archiveops (the changeset engine) and
-// internal/checks (quarantine) move or remove files that are in Archive/;
-// staging promotes new folders into it, and every other writer works
-// outside it. A new writer, or a writer reaching for something new, must
-// be added here on purpose.
+// Archive/). Making folders and moving files in the photos share is
+// internal/archivefs's alone: it refuses to write into an archive folder
+// whose share doesn't seem to be mounted. The changeset engine and
+// quarantine move files that are in Archive/ with it, staging promotes new
+// folders into it, and every other writer works outside it. A new writer, or
+// a writer reaching for something new, must be added here on purpose.
 var writers = map[string][]string{
-	// The changeset engine: renames in Archive/ (renameat2 for folders), and its undo logs (created, never overwritten).
+	// The checked moves and folders (renameat2 for folders).
+	"internal/archivefs": {"os.Link", "os.MkdirAll", "os.Remove", "os.Rename", "syscall.Syscall6"},
+	// The changeset engine: its undo logs (created, never overwritten).
 	// Rewrites (MYPR-588): exiftool writes a new copy next to the original (one os/exec process per apply,
 	// kept open), which gets the original's modified time; the original moves into quarantine and the copy
 	// takes its place.
-	"internal/archiveops": {"os.Chtimes", "os.Link", "os.MkdirAll", "os.OpenFile", "os.Remove", "os.Rename", "os/exec.Command", "syscall.Syscall6"},
-	// Quarantine: moves into and out of Management/SD2NAS/Quarantine/ and purges there.
-	"internal/checks": {"os.MkdirAll", "os.Remove"},
-	// Staging operations, and promote, which moves staging folders into new archive folders.
-	"internal/staging": {"os.MkdirAll", "os.Remove", "os.Rename"},
+	"internal/archiveops": {"os.Chtimes", "os.OpenFile", "os.Remove", "os/exec.Command"},
+	// Quarantine: purges in Management/SD2NAS/Quarantine/.
+	"internal/checks": {"os.Remove"},
+	// Staging operations and promote: files that were moved.
+	"internal/staging": {"os.Remove"},
 	// Copies cards into Staging/.
 	"internal/media": {"os.Chtimes", "os.MkdirAll", "os.OpenFile", "os.Remove", "os.Rename"},
 	// Staging/ folders for a card, and leftover partial copies there.
@@ -57,8 +60,13 @@ var writers = map[string][]string{
 	"internal/media/mediatest": {"os.Chtimes", "os.MkdirAll", "os.OpenFile", "os.WriteFile"},
 }
 
-// noReplace are the never-overwrite moves; only the engine and quarantine use them.
-var noReplace = map[string]bool{"MoveNoReplace": true, "renameDirNoReplace": true}
+// noReplace are archivefs's never-overwrite moves; only the engine and quarantine use them.
+var noReplace = map[string]bool{"Move": true, "MoveInto": true, "MoveDir": true}
+
+// copiers use media's copy, which makes files wherever it is pointed: an
+// import, into Staging/, and a promote across disks, whose folder
+// archivefs made.
+var copiers = []string{"internal/ingest/run.go", "internal/staging/fsops.go"}
 
 func TestOneWritePathIntoArchive(t *testing.T) {
 	root := filepath.Join("..", "..")
@@ -109,12 +117,16 @@ func TestOneWritePathIntoArchive(t *testing.T) {
 					}
 					got[pkg][name] = true
 				}
-				if strings.HasSuffix(ip, "/internal/archiveops") && noReplace[x.Sel.Name] {
-					noReplaceUsers = append(noReplaceUsers, filepath.ToSlash(rel))
+				if strings.HasSuffix(ip, "/internal/media") && strings.HasPrefix(x.Sel.Name, "Copy") && !strings.HasPrefix(x.Sel.Name, "CopyFail") &&
+					!slices.Contains(copiers, filepath.ToSlash(rel)) {
+					t.Errorf("%s copies files with media.%s: route the write through internal/archivefs, or add it to copiers on purpose", rel, x.Sel.Name)
 				}
 			case *ast.CallExpr:
-				if id, ok := x.Fun.(*ast.Ident); ok && noReplace[id.Name] {
-					noReplaceUsers = append(noReplaceUsers, filepath.ToSlash(rel))
+				// e.fs.Move(…), s.fs.MoveInto(…)
+				if m, ok := x.Fun.(*ast.SelectorExpr); ok && noReplace[m.Sel.Name] {
+					if on, ok := m.X.(*ast.SelectorExpr); ok && on.Sel.Name == "fs" {
+						noReplaceUsers = append(noReplaceUsers, filepath.ToSlash(rel))
+					}
 				}
 			}
 			return true
@@ -127,13 +139,13 @@ func TestOneWritePathIntoArchive(t *testing.T) {
 	for _, pkg := range slices.Sorted(maps.Keys(got)) {
 		allowed, ok := writers[pkg]
 		if !ok {
-			t.Errorf("%s changes the filesystem (%v) but isn't a known writer: only internal/archiveops and quarantine may change Archive/ (rule 9)",
+			t.Errorf("%s changes the filesystem (%v) but isn't a known writer: only internal/archivefs may write into Archive/ (rule 9)",
 				pkg, slices.Sorted(maps.Keys(got[pkg])))
 			continue
 		}
 		for _, fn := range slices.Sorted(maps.Keys(got[pkg])) {
 			if !slices.Contains(allowed, fn) {
-				t.Errorf("%s now uses %s: add it to writers on purpose, or route the write through internal/archiveops (rule 9)", pkg, fn)
+				t.Errorf("%s now uses %s: add it to writers on purpose, or route the write through internal/archivefs (rule 9)", pkg, fn)
 			}
 		}
 	}
@@ -148,8 +160,8 @@ func TestOneWritePathIntoArchive(t *testing.T) {
 	}
 }
 
-// The engine knows no check: it imports the catalog, staging's folder-name
-// rules and the standard library only.
+// The engine knows no check: it imports the catalog, archivefs, staging's
+// folder-name rules and the standard library only.
 func TestEngineImports(t *testing.T) {
 	fset := token.NewFileSet()
 	pkgs, err := filepath.Glob("*.go")
@@ -166,7 +178,8 @@ func TestEngineImports(t *testing.T) {
 		}
 		for _, im := range file.Imports {
 			ip, _ := strconv.Unquote(im.Path.Value)
-			if strings.Contains(ip, ".") && ip != "github.com/aspiziri/SD2NAS/internal/catalog" && ip != "github.com/aspiziri/SD2NAS/internal/staging" {
+			if strings.Contains(ip, ".") && ip != "github.com/aspiziri/SD2NAS/internal/catalog" &&
+				ip != "github.com/aspiziri/SD2NAS/internal/archivefs" && ip != "github.com/aspiziri/SD2NAS/internal/staging" {
 				t.Errorf("%s imports %s", p, ip)
 			}
 		}

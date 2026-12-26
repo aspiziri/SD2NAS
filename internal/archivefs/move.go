@@ -1,4 +1,4 @@
-package archiveops
+package archivefs
 
 import (
 	"errors"
@@ -8,15 +8,14 @@ import (
 )
 
 // ErrTaken: a never-overwrite move found something at the destination already.
-var ErrTaken = errors.New("archiveops: the destination is taken")
+var ErrTaken = errors.New("archivefs: the destination is taken")
 
-// MoveNoReplace renames file src to dst but never replaces a file at dst
+// moveNoReplace renames file src to dst but never replaces a file at dst
 // (one a promote or an SMB client put there): it hard-links dst to src,
 // which fails when dst exists, then removes src. On a filesystem without
 // hard links it checks dst and renames, which leaves only a tiny window.
 // ErrTaken when dst exists; a move across filesystems is syscall.EXDEV.
-// Quarantine (internal/checks) and the changeset engine are its only users.
-func MoveNoReplace(src, dst string) error {
+func moveNoReplace(src, dst string) error {
 	err := os.Link(src, dst)
 	switch {
 	case err == nil:
@@ -67,4 +66,4 @@ func renameDirNoReplace(src, dst string) error {
 var renameAt2 = renameNoReplace
 
 // errNoRenameat2: this build can't ask for RENAME_NOREPLACE.
-var errNoRenameat2 = errors.New("archiveops: renameat2 is not available")
+var errNoRenameat2 = errors.New("archivefs: renameat2 is not available")

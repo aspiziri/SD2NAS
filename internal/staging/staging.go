@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aspiziri/SD2NAS/internal/archivefs"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/media"
 )
@@ -49,7 +50,8 @@ type Service struct {
 	log        *slog.Logger
 	removedFn  func([]string)
 	rules      media.Rules
-	rename     func(oldpath, newpath string) error // os.Rename; tests inject EXDEV
+	fs         *archivefs.FS
+	rename     func(oldpath, newpath string) error // fs.Rename; tests inject EXDEV
 	afterHash  func(path string)                   // tests: runs between hashing a rescanned file and checking it didn't change
 
 	// shiftAsset is db.ShiftAsset; tests inject failures.
@@ -81,7 +83,8 @@ func New(db *catalog.DB, photosRoot string) *Service {
 
 func NewService(cfg Config) *Service {
 	s := &Service{db: cfg.DB, photosRoot: cfg.PhotosRoot, locks: cfg.Locks, now: cfg.Now, log: cfg.Log,
-		removedFn: cfg.Removed, rules: media.DefaultRules(), rename: os.Rename}
+		removedFn: cfg.Removed, rules: media.DefaultRules(), fs: archivefs.New(cfg.DB, cfg.PhotosRoot)}
+	s.rename = s.fs.Rename
 	s.shiftAsset = s.db.ShiftAsset
 	if s.locks == nil {
 		s.locks = NewLocks()

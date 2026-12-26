@@ -350,28 +350,3 @@ func TestEmptyFoldersOutliveAnUnfinishedPass(t *testing.T) {
 		t.Errorf("since = %v; want %v", r.Empty[0].Since, since)
 	}
 }
-
-func TestOutOfSight(t *testing.T) {
-	s, db, photos := setup(t)
-	put(t, photos, "Archive/Share/a.JPG", "alpha", t0)
-	put(t, photos, "Archive/Share/both.JPG", "both", t0)
-	put(t, photos, "Archive/T/both.JPG", "both", t0)
-	put(t, photos, "Archive/T/b.JPG", "bravo", t0)
-	put(t, photos, "Archive/T/c.JPG", "charlie", t0)
-	rescan(t, s)
-	check := func(when string, want map[string]bool) {
-		t.Helper()
-		for c, w := range want {
-			if got, err := s.OutOfSight(t.Context(), asset(t, db, c)); err != nil || got != w {
-				t.Errorf("%s: OutOfSight(%s) = %v, %v; want %v", when, c, got, err, w)
-			}
-		}
-	}
-	check("all there", map[string]bool{"alpha": false, "both": false, "bravo": false})
-	mount := unmount(t, photos, "Archive/Share")
-	rescan(t, s)
-	remove(t, photos, "Archive/T/c.JPG") // since the scan: that is for the next one
-	check("unmounted", map[string]bool{"alpha": true, "both": false, "bravo": false, "charlie": false})
-	mount()
-	check("mounted again, before a scan", map[string]bool{"alpha": false, "both": false})
-}

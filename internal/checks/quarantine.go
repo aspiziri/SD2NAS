@@ -13,7 +13,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/aspiziri/SD2NAS/internal/archiveops"
+	"github.com/aspiziri/SD2NAS/internal/archivefs"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/media"
 )
@@ -475,17 +475,14 @@ func (s *Service) quarantineFile(ctx context.Context, c *check, m Member, kept *
 			return "", err
 		}
 		dst = s.abs(qrel)
-		if err = os.MkdirAll(filepath.Dir(dst), 0o777); err == nil {
-			err = archiveops.MoveNoReplace(s.abs(m.RelPath), dst)
-		}
-		if err == nil {
+		if err = s.fs.MoveInto(s.abs(m.RelPath), dst); err == nil {
 			break
 		}
 		if derr := s.db.DropQuarantine(dbctx, move.File.ID); derr != nil {
 			return "", errors.Join(err, derr)
 		}
 		switch {
-		case errors.Is(err, archiveops.ErrTaken) && try < 3:
+		case errors.Is(err, archivefs.ErrTaken) && try < 3:
 			continue
 		case errors.Is(err, syscall.EXDEV):
 			return whyOtherDisk, nil
@@ -493,7 +490,7 @@ func (s *Service) quarantineFile(ctx context.Context, c *check, m Member, kept *
 		return "", err
 	}
 	if err := s.db.RecordQuarantine(dbctx, move); err != nil {
-		if back := archiveops.MoveNoReplace(dst, s.abs(m.RelPath)); back != nil {
+		if back := s.fs.Move(dst, s.abs(m.RelPath)); back != nil {
 			return "", fmt.Errorf("%w; and moving it back from %s failed: %v", err, move.File.QPath, back)
 		}
 		if derr := s.db.DropQuarantine(dbctx, move.File.ID); derr != nil {
@@ -530,7 +527,7 @@ func (s *Service) freeQuarantinePath(day, rel string, from int) (string, int, er
 // catalog never changed for them. Whether the file moved is read from the
 // quarantine path itself:
 //   - not there: it never moved; only the row goes;
-//   - the same file as at its archive path (a stop between moveNoReplace's
+//   - the same file as at its archive path (a stop between MoveInto's
 //     link and remove): the quarantine name goes;
 //   - otherwise it goes back to its archive path (its folder made again if
 //     it was removed), never over another file.
@@ -574,10 +571,7 @@ func (s *Service) undoPending(f catalog.QuarantineFile) error {
 		s.log.Warn("removed the second name a stop left in quarantine", "path", f.RelPath, "qpath", f.QPath)
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(a), 0o777); err != nil {
-		return err
-	}
-	if err := archiveops.MoveNoReplace(q, a); err != nil {
+	if err := s.fs.MoveInto(q, a); err != nil {
 		return err
 	}
 	s.log.Warn("moved a file back that a stop left half-quarantined", "path", f.RelPath)
@@ -704,7 +698,7 @@ func (s *Service) restoreFile(ctx context.Context, f catalog.QuarantineFile) (st
 	}
 	dst := s.abs(f.RelPath)
 	if di, err := os.Lstat(dst); err == nil {
-		// A restore stopped between moveNoReplace's link and remove leaves
+		// A restore stopped between MoveInto's link and remove leaves
 		// the file under both names: finish it by dropping the quarantine name.
 		qi, qerr := os.Lstat(s.abs(f.QPath))
 		if qerr != nil || !os.SameFile(qi, di) {
@@ -717,12 +711,12 @@ func (s *Service) restoreFile(ctx context.Context, f catalog.QuarantineFile) (st
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o777); err != nil {
-		return "", err
-	}
-	if err := archiveops.MoveNoReplace(s.abs(f.QPath), dst); err != nil {
+	if err := s.fs.MoveInto(s.abs(f.QPath), dst); err != nil {
+		var empty *archivefs.EmptyError
 		switch {
-		case errors.Is(err, archiveops.ErrTaken):
+		case errors.As(err, &empty):
+			return empty.Error(), nil
+		case errors.Is(err, archivefs.ErrTaken):
 			return whyTaken, nil
 		case errors.Is(err, syscall.EXDEV):
 			return whyOtherDisk, nil
