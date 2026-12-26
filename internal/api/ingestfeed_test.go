@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -66,6 +65,29 @@ func takeFrames(ch <-chan []byte) []string {
 			return out
 		}
 	}
+}
+
+// endJob lets import id go on and waits for the job itself to end. The
+// catalog says "done" a moment earlier, while the job is still the running one.
+func endJob(t *testing.T, s *Server, id int64, open func()) {
+	t.Helper()
+	running, queued := s.feed.m.Current()
+	for _, j := range append(queued, running) {
+		if j == nil || j.ID() != id {
+			continue
+		}
+		open()
+		select {
+		case <-j.Done():
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for the ingest to end")
+		}
+		if row := j.Result(); row.Status != catalog.StatusDone {
+			t.Fatalf("the ingest ended as %s: %s", row.Status, row.Error)
+		}
+		return
+	}
+	t.Fatalf("ingest %d is not in flight", id)
 }
 
 func parseFrame(t *testing.T, f string) (typ string, data json.RawMessage) {
@@ -172,12 +194,7 @@ func TestFeedProgressAndFinish(t *testing.T) {
 		t.Errorf("frame = %s %s", typ, data)
 	}
 
-	open()
-	pollUntil(t, "the ingest to be done", func() bool {
-		var v viewForTest
-		decodeInto(t, get(t, s, "/api/ingests/"+strconv.FormatInt(posted.ID, 10)), &v)
-		return v.Status == "done"
-	})
+	endJob(t, s, posted.ID, open)
 	s.feed.tick()
 	frames = takeFrames(ch)
 	if len(frames) != 2 {
@@ -299,12 +316,7 @@ func TestFeedSnapshotForcesRepublish(t *testing.T) {
 	if b, _ := json.Marshal(data); typ != EventIngestCurrent || string(b) == `{"running":null,"queued":[]}` {
 		t.Fatalf("snapshot %s %s should show the job in flight", typ, b)
 	}
-	open()
-	pollUntil(t, "the ingest to be done", func() bool {
-		var v viewForTest
-		decodeInto(t, get(t, s, "/api/ingests/"+strconv.FormatInt(posted.ID, 10)), &v)
-		return v.Status == "done"
-	})
+	endJob(t, s, posted.ID, open)
 	ch, unsub := s.hub.subscribe()
 	defer unsub()
 	s.feed.tick()

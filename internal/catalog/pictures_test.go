@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -220,5 +221,45 @@ func TestPicturesToTryAgain(t *testing.T) {
 	want("with a copy", "c")
 	if n, err := d.PictureCoverage(ctx, 1); n != (PictureCount{Photos: 4, Checked: 2, Skipped: 2, Disk: 1}) || err != nil {
 		t.Errorf("coverage with a copy: %+v, %v", n, err)
+	}
+}
+
+// TestKeepPictureChecks: a newer version repeats only the results it may
+// judge differently, before the photos never read.
+func TestKeepPictureChecks(t *testing.T) {
+	d := openTest(t)
+	ctx := t.Context()
+	for i, c := range []PictureCheck{
+		{Decoder: 1, Verdict: PictureOK},
+		{Decoder: 1, Verdict: PictureUnchecked, Detail: "unsupported"},
+		{Decoder: 1, Verdict: PicturePossible, Detail: "gap"},
+		{}, // never read
+		{Decoder: 1, Verdict: PicturePossible, Detail: "decode"},
+		{Decoder: 1, Verdict: PictureDamaged, Detail: "decode,gap"},
+		{Decoder: 2, Verdict: PictureDamaged, Detail: "decode"},
+	} {
+		c.SHA256, c.CheckedAt = archivedAt(t, d, byte(i+1), fmt.Sprintf("Archive/%d.jpg", i), 0), t0
+		if c.Decoder == 0 {
+			continue
+		}
+		if err := d.PutPictureCheck(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 { // at every start
+		if err := d.KeepPictureChecks(ctx, 1, 2, "decode"); err != nil {
+			t.Fatal(err)
+		}
+		todo, err := d.PicturesToCheck(ctx, 2)
+		var got []string
+		for _, p := range todo {
+			got = append(got, p.RelPath)
+		}
+		if err != nil || !slices.Equal(got, []string{"Archive/4.jpg", "Archive/5.jpg", "Archive/3.jpg"}) {
+			t.Errorf("to check: %v, %v", got, err)
+		}
+	}
+	if ps, err := d.PictureProblems(ctx); err != nil || len(ps) != 4 {
+		t.Errorf("%d listed until then, %v; want all 4", len(ps), err)
 	}
 }

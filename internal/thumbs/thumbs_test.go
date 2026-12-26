@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/disintegration/imaging"
+
 	"github.com/aspiziri/SD2NAS/internal/media"
 )
 
@@ -307,6 +309,32 @@ func TestGetSingleFlight(t *testing.T) {
 	}
 	if got := n.Load(); got != 1 {
 		t.Fatalf("renders = %d, want 1", got)
+	}
+}
+
+// A caller that saw no thumbnail just before another one's render ended
+// finds that one instead of rendering it again.
+func TestJoinAfterRender(t *testing.T) {
+	c := newCache(t, Config{})
+	var n atomic.Int32
+	c.render = func(context.Context, Source) (image.Image, error) {
+		n.Add(1)
+		return redBlueImage(10, 10), nil
+	}
+	src := Source{shaN(6), writeSource(t, t.TempDir(), "a.bin", []byte("x")), media.KindImage}
+	dst, err := c.Get(t.Context(), src, ThumbSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, err := c.join(src, ThumbSize, dst) // what Get does after it looked
+	if cl != nil || err != nil {
+		t.Errorf("join = %v, %v; want no render", cl, err)
+	}
+	if cl != nil {
+		<-cl.done
+	}
+	if got := n.Load(); got != 1 {
+		t.Errorf("renders = %d, want 1", got)
 	}
 }
 
@@ -860,5 +888,20 @@ func TestFailureCap(t *testing.T) {
 	}
 	if got := n.Load(); got != 5 {
 		t.Fatalf("renders = %d, want 5", got)
+	}
+}
+
+func TestTIFFThumb(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scan.TIFF")
+	if err := imaging.Save(redBlueImage(64, 32), path); err != nil {
+		t.Fatal(err)
+	}
+	kind, _ := media.DefaultRules().KindOf(path)
+	dst, err := newCache(t, Config{}).Get(context.Background(), Source{shaN(40), path, kind}, ThumbSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, h := dims(t, dst); w != 64 || h != 32 {
+		t.Errorf("size = %dx%d, want 64x32", w, h)
 	}
 }

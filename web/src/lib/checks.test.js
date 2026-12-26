@@ -5,7 +5,7 @@ import {
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, copyLines, removals, removalBytes, removalCount,
   checkSections, orderedChecks, openGroups, handledLine, strayOff, strayFits, strayWhere, mediaNoun, brokenLabel, ingestLine, purgeTitle, purgeButton, purgeNotes, purgeToast, purgeLeft, actionToast, nightlyLine, damagedOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
   mismatchOff, folderWindow, cameraMatches, reviewPhotos, photoKey, SILENT_GROUPS, silentGroups, silentCopies, silentFound, coverageLine, coveragePercent, emptyLine, unreadLine, problemClass,
-  problemPill, runLabel, longRunNote, uncheckedLine, emptyTitle, noVerdict, clockAmount, clockOff, clockLine, clockStuck, leadOf,
+  problemPill, runLabel, longRunNote, uncheckedLine, emptyTitle, noVerdict, clockAmount, clockOff, clockLine, clockStuck, leadOf, formatSections, formatFiles,
 } from './checks.js';
 
 const last = { finished_at: '2026-12-08T03:21:00Z', found: 1 };
@@ -278,9 +278,9 @@ test('a folder date that cannot exist', () => {
 
 test('checks under their sections, in the order the pages list them', () => {
   // The server's order is the nightly queue's.
-  const sums = ['heic_jpg', 'duplicates', 'broken', 'bad_dates', 'folder_dates', 'stray_photos', 'gps_clock', 'old_names', 'silent_damage', 'damaged_pictures'].map((id) => ({ id }));
+  const sums = ['heic_jpg', 'duplicates', 'broken', 'bad_dates', 'folder_dates', 'stray_photos', 'gps_clock', 'old_names', 'unsupported_formats', 'silent_damage', 'damaged_pictures'].map((id) => ({ id }));
   assert.deepEqual(checkSections(sums).map((s) => [s.title, s.checks.map((c) => c.id)]), [
-    ['Damaged or missed files', ['broken', 'silent_damage', 'damaged_pictures']],
+    ['Damaged or missed files', ['broken', 'silent_damage', 'damaged_pictures', 'unsupported_formats']],
     ['Dates and folders', ['bad_dates', 'folder_dates', 'stray_photos', 'gps_clock']],
     ['Duplicates and names', ['heic_jpg', 'duplicates', 'old_names']],
   ]);
@@ -498,6 +498,7 @@ test('Set date: eligible photos, the selection, the prefill, cameras, a change o
   const other = photo(6, 'Archive/2013-05-01 - Other', '2000-01-01 00.09.00.jpg');
   const none2 = photo(7, bbq, 'IMG_0.JPG', 'none');
   const rawNone = photo(8, bbq, 'DSC0002.ARW', 'none', 'raw');
+  assert.deepEqual(['clip.M4V', 'scan.tiff'].map((n) => setDateWhy(photo(9, bbq, n))), ['', 'SD2NAS doesn’t rewrite .tiff files']);
   // A photo with no date can be set (MYPR-611): it gets one written.
   assert.deepEqual([a, raw, none, heic, tif, other, rawNone].map(setDateEligible), [true, false, true, true, false, true, false]);
   assert.deepEqual([a, raw, none, tif, rawNone].map(setDateWhy), ['', 'RAW files can’t be rewritten', '', 'SD2NAS doesn’t rewrite .tif files', 'RAW files can’t be rewritten']);
@@ -772,7 +773,7 @@ test('a run that failed never says nothing was found', () => {
 test('a run stopped before it listed anything never says nothing was found', () => {
   const last = { finished_at: '2026-12-26T10:00:00Z', checked: 0, stopped: true, error: '' };
   const lists = Object.keys(CHECKS).filter((id) => !['silent_damage', 'damaged_pictures'].includes(id));
-  assert.ok(lists.length >= 8);
+  assert.ok(lists.length >= 9);
   for (const id of lists) {
     const sum = { id, open: 0, dismissed: 0, last };
     for (const s of [sum, { ...sum, last: { ...last, error: 'SD2NAS stopped before this run finished' } }]) {
@@ -870,4 +871,36 @@ test('GPS clock mismatch: an empty list is no clean result until every header is
   assert.equal(coverageLine(all), '');
   assert.equal(coverageLine(sum(10, null)), ''); // never run: "Not run yet" says it
   assert.equal(statusPill({}, sum(10, { ...at, error: 'x' })).text, 'Last run failed');
+});
+
+test('unsupported formats: sections, names and counts', () => {
+  const f = (id, folder, group, total, names, bytes = 10) => ({ id, state: 'open', folder: `Archive/${folder}`, group, detail: `${group} note`, total, bytes, members: [],
+    samples: names.map((n) => ({ rel_path: `Archive/${folder}/${n}` })) });
+  const ff = [f(1, '2014/Alps/Capture', 'rw2', 84, ['a.RW2', 'b.RW2', 'c.RW2']), f(2, 'Scans', 'tiff', 31, ['1.tiff']), f(3, '2012/Beach', 'rw2', 12, ['d.rw2']), f(4, '2012/Beach', 'm4v', 1, ['beach.m4v'])];
+  assert.deepEqual(formatSections(ff).map((s) => [s.title, s.note, s.files, s.findings.map((x) => x.id)]),
+    [['.rw2', 'rw2 note', 96, [3, 1]], ['.tiff', 'tiff note', 31, [2]], ['.m4v', 'm4v note', 1, [4]]]);
+  assert.deepEqual(ff.map(formatFiles), ['a.RW2, b.RW2, c.RW2 and 81 more', '1.tiff and 30 more', 'd.rw2 and 11 more', 'beach.m4v']);
+  const sum = { id: 'unsupported_formats', open: 4, dismissed: 1, groups: { rw2: 2, tiff: 1, m4v: 1 }, last: { ...last, checked: 5000 } };
+  assert.equal(CHECKS.unsupported_formats.summary(sum, ff), '128 files in 3 folders');
+  assert.equal(CHECKS.unsupported_formats.summary(sum, [{ ...ff[0], state: 'dismissed' }]), '3 formats'); // the Dismissed tab
+  assert.deepEqual([countLabel(sum), countClass(sum)], ['3 formats', 'warn']);
+  assert.equal(damagedOpen({ checks: [sum] }), 0); // never in the Archive badge
+  assert.deepEqual(reviewPhotos('unsupported_formats', ff), []);
+  const none = { ...sum, open: 0, dismissed: 0, groups: undefined };
+  assert.deepEqual(statusPill({}, none), { text: '✓ Nothing found', cls: 'ok' });
+  assert.equal(emptyTitle(none), 'No unsupported photos or videos found');
+  assert.match(emptyLine(none), /checked 5,000 files\.$/);
+  assert.equal(progressLine({ phase: 'folders', done: 1204, total: 0 }), '1,204 folders so far');
+});
+
+test('unsupported formats: folders that could not be read are named', () => {
+  const sum = (dirs, at, o = {}) => ({ id: 'unsupported_formats', open: 0, dismissed: 0, last: { ...last, checked: 9, unread_folders: dirs, unread_at: at }, ...o });
+  const one = sum(1, ['Archive/2014/Alps']);
+  assert.deepEqual(statusPill({}, one), { text: '1 folder not read', cls: 'warn' });
+  assert.equal(countLabel(one), 'Nothing found so far');
+  assert.equal(emptyTitle(one), 'No unsupported photos or videos found so far');
+  assert.equal(unreadLine(one), '1 folder couldn’t be read in the last run: 2014/Alps/. Files in it may be missing from this list; what an earlier run found there is kept. Check its permissions and the disk, then run this check again.');
+  assert.match(unreadLine(sum(7, ['Archive/A', 'Archive/B'])), /^7 folders couldn’t be read in the last run: A\/, B\/ and 5 more\. Files in them may be/);
+  assert.equal(statusPill({}, sum(1, ['Archive/A'], { open: 2 })).text, '2 open');
+  assert.match(unreadLine(sum(1, ['Archive/A'], { open: 2 })), /^1 folder couldn’t/);
 });

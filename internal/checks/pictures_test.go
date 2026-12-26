@@ -3,6 +3,7 @@ package checks
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/disintegration/imaging"
 
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/media"
@@ -127,6 +130,11 @@ func TestJudgePicture(t *testing.T) {
 		{"gap-both.tif", rawBad, nil, errBad, damaged, "decode,gap"},
 		{"fax.tif", tiffOf(data(32<<10), 3), errBad, errBad, unchecked, "unsupported"}, // neither knows all of it
 		{"good-fax.tif", tiffOf(data(32<<10), 4), errBad, nil, ok, ""},
+		{"planes.tif", planarTIFF(2, 3), errBad, errBad, unchecked, "unsupported"}, // Go doesn't know them, and ffmpeg may object to other things
+		{"good-planes.tif", planarTIFF(2, 3), nil, errBad, ok, ""},
+		{"pixels.tif", planarTIFF(1, 3), errBad, errBad, damaged, "decode"},
+		{"one-plane.tif", planarTIFF(2, 1), errBad, errBad, damaged, "decode"},
+		{"big.tif", bigTIFFOf(binary.LittleEndian, 16, 200), errBad, errBad, unchecked, "unsupported"},
 
 		{"good.heic", heic, nil, nil, ok, ""},
 		{"decode.heic", heic, errBad, nil, possible, "decode"},
@@ -708,6 +716,54 @@ func TestDamagedPicturesTriesStoppedDecodersAgain(t *testing.T) {
 }
 
 // TestJudgePictureStops: a scan of a large file ends when the run is stopped.
+// TestDamagedPicturesPlanesFromBefore: a TIFF with its colour planes apart
+// that version 1 of the check listed as damaged is checked again and goes.
+// Nothing else is read again.
+func TestDamagedPicturesPlanesFromBefore(t *testing.T) {
+	e := newEnv(t)
+	planes := e.archive("Archive/T/planes.tif", planarTIFF(2, 3), 0)
+	bad := e.archive("Archive/T/bad.tif", planarTIFF(1, 3), 0)
+	good := e.archive("Archive/T/good.JPG", noiseJPEG(t), 0)
+	for sha, verdict := range map[string]string{planes: catalog.PictureDamaged, bad: catalog.PictureDamaged, good: catalog.PictureOK} {
+		c := catalog.PictureCheck{SHA256: sha, Decoder: 1, CheckedAt: e.now, Verdict: verdict}
+		if verdict == catalog.PictureDamaged {
+			c.Detail = whyDecode
+		}
+		if err := e.db.PutPictureCheck(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.s = e.service() // the update
+	d := e.pictures()
+	for _, name := range []string{"planes.tif", "bad.tif"} {
+		d.strict[name], d.goErr[name] = errBad, errBad
+	}
+	sum := e.run(CheckDamagedPictures)
+	e.wantListed("after the update", CheckDamagedPictures, "bad.tif")
+	if slices.Contains(d.read, "good.JPG") || !slices.Contains(d.read, "planes.tif") {
+		t.Errorf("read %v", d.read)
+	}
+	if c := sum.Coverage; c.Files != 3 || c.Checked != 3 || c.Unchecked != 1 {
+		t.Errorf("coverage %+v", c)
+	}
+}
+
+// TestBigTIFFFromBefore: a BigTIFF that Broken files listed is read again
+// and goes, and isn't said to have no date instead.
+func TestBigTIFFFromBefore(t *testing.T) {
+	e := newEnv(t)
+	sha := e.archive("Archive/T/big.tif", bigTIFFOf(binary.LittleEndian, 16, 200), 0)
+	e.archive("Archive/T/none.tif", data(200), 0)
+	if err := e.db.PutAssetMetas(t.Context(), []catalog.AssetMeta{{SHA256: sha, Reader: 3, ReadAt: e.now, Problem: catalog.ProblemUnreadable, Detail: "It isn't a TIFF or RAW file: it has no TIFF header."}}); err != nil {
+		t.Fatal(err)
+	}
+	e.run(CheckBroken)
+	e.wantListed("after the update", CheckBroken, "none.tif")
+	e.archive("Archive/T/undated.tif", planarTIFF(1, 3), 0)
+	e.run(CheckBadDates)
+	e.wantListed("SD2NAS can't tell whether it has a date", CheckBadDates, "undated.tif")
+}
+
 func TestJudgePictureStops(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "a.arw")
 	if err := os.WriteFile(p, tiffOf(data(32<<10), 7), 0o644); err != nil {
@@ -748,6 +804,15 @@ func TestDamagedPicturesWithTheRealTools(t *testing.T) {
 	t.Cleanup(c.Close)
 	e.s.decoder = c
 	jpg, png, heic, raw := noiseJPEG(t), noisePNG(t), testHEIC(t), tiffOf(data(32<<10), 7)
+	img, err := imaging.Decode(bytes.NewReader(jpg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scan bytes.Buffer
+	if err := imaging.Encode(&scan, img, imaging.TIFF); err != nil { // compressed
+		t.Fatal(err)
+	}
+	tiff := scan.Bytes()
 	at := len(jpg) / 2 &^ 4095
 	over := bytes.Clone(jpg)
 	copy(over[at:], data(4<<10))
@@ -757,17 +822,21 @@ func TestDamagedPicturesWithTheRealTools(t *testing.T) {
 	e.archive("Archive/T/good.PNG", png, 0)
 	e.archive("Archive/T/good.HEIC", heic, 0)
 	e.archive("Archive/T/good.ARW", raw, 0)
+	e.archive("Archive/T/good.TIFF", tiff, 0)
+	e.archive("Archive/T/planes.tif", planarTIFF(2, 3), 0)
+	e.archive("Archive/T/pixels.tif", planarTIFF(1, 3), 0) // the same, but it says they aren't apart: it can't be read
+	e.archive("Archive/T/blank.tiff", blank(tiff, len(tiff)/2&^4095, 4<<10), 0)
 	e.archive("Archive/T/blank.JPG", blank(jpg, at, 4<<10), 0)
 	e.archive("Archive/T/over.JPG", over, 0)
 	e.archive("Archive/T/flipped.PNG", flipped, 0)
 	e.archive("Archive/T/zeros.HEIC", blank(heic, len(heic)-60, 16), 0)
 	e.archive("Archive/T/blank.ARW", blank(raw, 8<<10, 4<<10), 0)
 	sum := e.run(CheckDamagedPictures)
-	if sum.Last.Error != "" || sum.Coverage.Checked != 9 || sum.Coverage.Unchecked != 0 {
-		t.Fatalf("last %+v, coverage %+v; want all nine checked", sum.Last, sum.Coverage)
+	if sum.Last.Error != "" || sum.Coverage.Checked != 13 || sum.Coverage.Unchecked > 1 {
+		t.Fatalf("last %+v, coverage %+v; want all thirteen checked", sum.Last, sum.Coverage)
 	}
-	got := e.wantListed("with the real tools", CheckDamagedPictures, "blank.JPG", "over.JPG", "flipped.PNG", "zeros.HEIC", "blank.ARW")
-	for name, possible := range map[string]bool{"over.JPG": false, "flipped.PNG": false, "zeros.HEIC": true, "blank.ARW": true} {
+	got := e.wantListed("with the real tools", CheckDamagedPictures, "blank.JPG", "over.JPG", "flipped.PNG", "zeros.HEIC", "blank.ARW", "blank.tiff", "pixels.tif")
+	for name, possible := range map[string]bool{"over.JPG": false, "flipped.PNG": false, "blank.tiff": false, "zeros.HEIC": true, "blank.ARW": true} {
 		if got[name].Possible != possible {
 			t.Errorf("%s: possible %v, want %v", name, got[name].Possible, possible)
 		}

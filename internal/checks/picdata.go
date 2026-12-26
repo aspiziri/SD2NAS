@@ -198,22 +198,25 @@ func rawGap(r io.ReaderAt, size int64, format picFormat) (gap, ok bool, err erro
 }
 
 // tiffGap looks for a gap in the compressed picture data of a TIFF photo.
-// Uncompressed data may well be zeros: that is black. fax says that some of
-// it is fax-compressed (black and white scans).
-func tiffGap(r io.ReaderAt, size int64) (gap, fax bool, err error) {
+// Uncompressed data may well be zeros: that is black. odd says that it is in
+// a form the decoders may object to though it is good: fax-compressed (black
+// and white scans), or with its colour planes apart, which Go's decoder reads
+// as if they weren't.
+func tiffGap(r io.ReaderAt, size int64) (gap, odd bool, err error) {
 	t, h, err := walkTIFF(r, size)
 	if err != nil || h.Problem != "" {
 		return false, false, err
 	}
+	odd = t.planar
 	var data []span
 	for _, p := range t.data {
 		if p.compression > 1 {
 			data = append(data, p.span)
 		}
-		fax = fax || p.compression >= 2 && p.compression <= 4
+		odd = odd || p.compression >= 2 && p.compression <= 4
 	}
 	gap, err = hasGap(r, size, data, false)
-	return gap, fax, err
+	return gap, odd, err
 }
 
 // heicBad looks for what can't be in an HEIC file's HEVC data: a gap, or

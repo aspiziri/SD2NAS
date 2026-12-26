@@ -121,6 +121,12 @@ table.cams .st.ok { color: var(--ok); }
 .bgrid .file { display: flex; flex-direction: column; gap: 1px; padding: 8px 0; }
 .bgrid .file .mono { margin-left: 4px; }
 
+/* Unsupported formats: a row per folder, no thumbnail. */
+.ugrid { grid-template-columns: var(--hit) minmax(0, 1fr) 90px 90px; }
+.ugrid .file { display: flex; flex-direction: column; gap: 1px; padding: 8px 0; min-width: 0; }
+.ugrid .file > * { overflow-wrap: anywhere; }
+.ugrid .narrow { display: none; }
+
 /* Silent damage: one row per file, its copies beside it. */
 .sgrid { grid-template-columns: var(--hit) 72px minmax(0, 1fr) minmax(0, 1.2fr) 110px; align-items: start; padding-top: 8px; padding-bottom: 8px; }
 .sgrid .rthumb { width: 72px; margin-top: 2px; }
@@ -174,6 +180,9 @@ table.cams .st.ok { color: var(--ok); }
   .review .card-row .end { justify-content: flex-start; justify-self: start; }
   .review .card-row .end .rowact { padding-left: 0; }
   .dupgrid .file, .bgrid .file { padding: 0; }
+  .ugrid { grid-template-columns: var(--hit) minmax(0, 1fr); padding-top: 4px; padding-bottom: 8px; }
+  .ugrid > .num { display: none; } /* the count and size move under the path */
+  .ugrid .narrow { display: block; }
   .sgrid { grid-template-columns: var(--hit) 64px minmax(0, 1fr); row-gap: 4px; padding-top: 8px; padding-bottom: 8px; align-items: start; }
   .sgrid > :nth-child(n+3) { grid-column: 3; }
   .sgrid .rthumb { width: 64px; margin-top: 0; }

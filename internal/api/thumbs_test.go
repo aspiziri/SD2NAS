@@ -343,6 +343,14 @@ func TestVideoServesOriginal(t *testing.T) {
 	}
 }
 
+func TestVideoM4VPlaysAsMP4(t *testing.T) {
+	f := newFullServer(t)
+	rec := get(t, f.s, "/api/video/"+stageVideo(t, f, "Staging/2025-05-30/Videos/C0001.M4V", []byte("0123")))
+	if ct := rec.Header().Get("Content-Type"); rec.Code != http.StatusOK || ct != "video/mp4" {
+		t.Errorf("status %d, Content-Type %q; want 200, video/mp4", rec.Code, ct)
+	}
+}
+
 func TestVideoUnknownExtensionIsSniffed(t *testing.T) {
 	f := newFullServer(t)
 	sha := stageVideo(t, f, "Staging/2025-05-30/Videos/C0001.AVI", []byte("RIFF\x00\x00\x00\x00AVI LIST"))

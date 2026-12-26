@@ -667,12 +667,12 @@ func TestRealExiftoolARW(t *testing.T) {
 func TestRealFFmpegVideo(t *testing.T) {
 	ff := needTool(t, "ffmpeg")
 	dir := t.TempDir()
-	clips := []struct{ name, duration string }{{"long.mp4", "2"}, {"my clip.mp4", "2"}, {"short.mp4", "0.5"}}
+	clips := []struct{ name, duration, format string }{{"long.mp4", "2", "mp4"}, {"my clip.mp4", "2", "mp4"}, {"short.mp4", "0.5", "mp4"}, {"clip.m4v", "2", "ipod"}}
 	c := newCache(t, Config{})
 	for i, clip := range clips {
 		path := filepath.Join(dir, clip.name)
 		out, err := exec.Command(ff, "-nostdin", "-v", "error", "-f", "lavfi",
-			"-i", "testsrc=duration="+clip.duration+":size=320x240:rate=10", "-pix_fmt", "yuv420p", path).CombinedOutput()
+			"-i", "testsrc=duration="+clip.duration+":size=320x240:rate=10", "-pix_fmt", "yuv420p", "-f", clip.format, path).CombinedOutput()
 		if err != nil {
 			t.Fatalf("make %s: %v: %s", clip.name, err, out)
 		}

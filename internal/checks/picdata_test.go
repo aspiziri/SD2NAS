@@ -130,6 +130,38 @@ func tiffOf(strip []byte, compression uint16) []byte {
 	return b
 }
 
+// planarTIFF is an 8-bit RGB TIFF, one grey level per plane, with its
+// planes one after the other (planar 2), or said to be pixel by pixel (1).
+func planarTIFF(planar, samples uint16) []byte {
+	const w, h, at = 64, 64, 512
+	b := make([]byte, at, at+3*w*h)
+	le := binary.LittleEndian
+	copy(b, "II*\x00")
+	le.PutUint32(b[4:], 8)
+	entries := []struct {
+		tag, typ uint16
+		n, v     uint32
+	}{
+		{0x100, 3, 1, w}, {0x101, 3, 1, h}, {0x102, 3, 3, 400}, {0x103, 3, 1, 1}, {0x106, 3, 1, 2},
+		{0x111, 4, 3, 420}, {0x115, 3, 1, uint32(samples)}, {0x116, 3, 1, h}, {0x117, 4, 3, 440}, {0x11C, 3, 1, uint32(planar)},
+	}
+	le.PutUint16(b[8:], uint16(len(entries)))
+	for i, e := range entries {
+		p := b[10+12*i:]
+		le.PutUint16(p, e.tag)
+		le.PutUint16(p[2:], e.typ)
+		le.PutUint32(p[4:], e.n)
+		le.PutUint32(p[8:], e.v)
+	}
+	for i := range 3 {
+		le.PutUint16(b[400+2*i:], 8)
+		le.PutUint32(b[420+4*i:], uint32(at+i*w*h))
+		le.PutUint32(b[440+4*i:], w*h)
+		b = append(b, bytes.Repeat([]byte{byte(60 * (i + 1))}, w*h)...)
+	}
+	return b
+}
+
 func TestTIFFGaps(t *testing.T) {
 	good, bad := data(32<<10), blank(data(32<<10), 8<<10, 4<<10)
 	for _, tc := range []struct {
@@ -147,6 +179,23 @@ func TestTIFFGaps(t *testing.T) {
 		}
 		if got, ok, err := rawGap(bytes.NewReader(tc.b), int64(len(tc.b)), picTIFF); err != nil || !ok || got != tc.raw {
 			t.Errorf("%s, a RAW: %v, %v, %v; want %v", tc.name, got, ok, err, tc.raw)
+		}
+	}
+}
+
+// TestTIFFPlanes: only the first picture's layout counts, as only that one
+// is decoded.
+func TestTIFFPlanes(t *testing.T) {
+	const dirEnd = 10 + 12*10 // where the offset of the next directory is
+	first, second := planarTIFF(1, 3), planarTIFF(2, 3)
+	both := append(bytes.Clone(first), second[8:dirEnd+4]...)
+	binary.LittleEndian.PutUint32(both[dirEnd:], uint32(len(first)))
+	for name, tc := range map[string]struct {
+		b    []byte
+		want bool
+	}{"pixel by pixel": {first, false}, "plane by plane": {second, true}, "the second picture's planes": {both, false}} {
+		if _, odd, err := tiffGap(bytes.NewReader(tc.b), int64(len(tc.b))); err != nil || odd != tc.want {
+			t.Errorf("%s: %v, %v; want %v", name, odd, err, tc.want)
 		}
 	}
 }
