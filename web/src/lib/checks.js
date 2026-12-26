@@ -84,6 +84,23 @@ export const CHECKS = {
       help: 'It keeps what it has checked, and the next run carries on from there. With Run nightly on, that’s the next night. Time spent paused doesn’t count.' }],
     summary: (sum) => plural(sum.open, 'photo', 'photos') + (!sum.possible ? '' : sum.possible < sum.open ? `, ${formatCount(sum.possible)} of them possible` : ', possible only'),
   },
+  unsupported_formats: {
+    section: 'files',
+    title: 'Unsupported formats',
+    empty: 'No unsupported photos or videos found',
+    blurb: 'Photos and videos in the archive that SD2NAS doesn’t index, so no other check covers them.',
+    unit: ['folder', 'folders'],
+    // Findings are a folder and a format each, so the folders are counted
+    // from the list, and the formats where only the summary is known.
+    count: (sum) => plural(Object.keys(sum.groups ?? {}).length || sum.open, 'format', 'formats'),
+    lead: 'SD2NAS doesn’t index these formats: it can’t tell whether these files are duplicated, broken or already backed up from a card. The files themselves are untouched. Dismiss the folders you don’t need covered: more files of that format there won’t be pointed out.',
+    aside: 'Only photo and video formats SD2NAS knows by their extension are listed. Folders and files the archive scan skips (Settings) are left out here too.',
+    summary: (sum, findings) => {
+      const open = findings.filter((f) => f.state === 'open');
+      if (open.length !== sum.open) return CHECKS.unsupported_formats.count(sum);
+      return `${plural(open.reduce((n, f) => n + f.total, 0), 'file', 'files')} in ${plural(new Set(open.map((f) => f.folder)).size, 'folder', 'folders')}`;
+    },
+  },
   bad_dates: {
     section: 'dates',
     title: 'Bad capture dates',
@@ -194,8 +211,11 @@ export const checkTitle = (id) => CHECKS[id]?.title ?? id;
 // skipped counts the photos an error kept a check from reading when it last tried.
 const skipped = (sum) => sum?.coverage?.skipped ?? 0;
 
+// unreadFolders counts the folders Unsupported formats couldn't list in its last run.
+const unreadFolders = (sum) => sum?.last?.unread_folders ?? 0;
+
 // partly: files are left that a check never read, or skipped.
-const partly = (sum) => (sum.coverage?.checked ?? 0) < (sum.coverage?.files ?? 0) || skipped(sum) > 0;
+const partly = (sum) => unreadFolders(sum) > 0 || (sum.coverage?.checked ?? 0) < (sum.coverage?.files ?? 0) || skipped(sum) > 0;
 
 // nothingFound words an empty result.
 const nothingFound = (sum) => (partly(sum) ? 'Nothing found so far' : 'Nothing found');
@@ -214,7 +234,7 @@ export const noVerdict = (sum) => (failed(sum) ? 'Last run failed' : cutShort(su
 // "Not run yet", "Last run failed", "Last run stopped", "Nothing found". A purge or another check
 // can list damage before Silent damage ever ran, so what is open comes first.
 export function countLabel(sum) {
-  if (sum.open > 0) return plural(sum.open, ...(CHECKS[sum.id]?.unit ?? ['finding', 'findings']));
+  if (sum.open > 0) return CHECKS[sum.id]?.count?.(sum) ?? plural(sum.open, ...(CHECKS[sum.id]?.unit ?? ['finding', 'findings']));
   return noVerdict(sum) || (sum.last ? nothingFound(sum) : 'Not run yet');
 }
 
@@ -257,6 +277,7 @@ export function statusPill(st, sum) {
   if (!sum.last) return { text: 'Not run yet', cls: '' };
   if (noVerdict(sum)) return { text: noVerdict(sum), cls: failed(sum) ? 'bad' : '' };
   if (skipped(sum)) return { text: `${formatCount(skipped(sum))} skipped`, cls: 'warn' };
+  if (unreadFolders(sum)) return { text: `${plural(unreadFolders(sum), 'folder', 'folders')} not read`, cls: 'warn' };
   return { text: `✓ ${nothingFound(sum)}`, cls: 'ok' };
 }
 
@@ -307,7 +328,7 @@ export function emptyTitle(sum, running = false) {
   const { empty, resumes } = CHECKS[sum.id];
   if (!running && failed(sum)) return 'The last run failed';
   if (!running && cutShort(sum)) return 'The last run was stopped';
-  return resumes && partly(sum) ? `${empty} so far` : empty;
+  return (resumes || unreadFolders(sum)) && partly(sum) ? `${empty} so far` : empty;
 }
 
 // emptyLine is what the page says under that heading.
@@ -341,6 +362,13 @@ function skippedAdvice(s, disk) {
 export function unreadLine(sum) {
   const s = skipped(sum);
   if (s) return `SD2NAS skipped ${plural(s, 'photo', 'photos')} because of an error. ${skippedAdvice(s, sum.coverage.disk ?? 0)}`;
+  const dirs = unreadFolders(sum);
+  if (dirs) {
+    const at = (sum.last.unread_at ?? []).map((d) => `${bare(d)}/`);
+    const more = dirs - at.length;
+    const it = dirs === 1 ? 'it' : 'them';
+    return `${plural(dirs, 'folder', 'folders')} couldn’t be read in the last run: ${joinList(more > 0 ? [...at, `${formatCount(more)} more`] : at)}. Files in ${it} may be missing from this list; what an earlier run found there is kept. Check ${dirs === 1 ? 'its' : 'their'} permissions and the disk, then run this check again.`;
+  }
   const n = sum?.last?.unread ?? 0;
   if (!n) return '';
   return `${plural(n, 'file', 'files')} couldn’t be opened in the last run, so ${n === 1 ? 'it wasn’t' : 'they weren’t'} checked. Look at ${n === 1 ? 'its' : 'their'} permissions: SD2NAS’s log names ${n === 1 ? 'it' : 'them'} (on Unraid: Docker → SD2NAS → Logs).`;
@@ -366,6 +394,7 @@ export const PHASE_LABELS = {
   index: 'Reading the index',
   headers: 'Reading file headers',
   pictures: 'Comparing pictures',
+  folders: 'Listing folders',
   contents: 'Reading files',
   decoding: 'Reading pictures',
   checking: 'Checking',
@@ -392,6 +421,7 @@ export function progressLine(p) {
   if (p.paused_by === 'busy') return 'Waiting for an import or promote to finish. It carries on by itself.';
   if ((p.phase === 'headers' || p.phase === 'contents' || p.phase === 'purging') && p.total) return `${formatCount(p.done)} of ${plural(p.total, 'file', 'files')}`;
   if (p.phase === 'decoding' && p.total) return photosDone(p.done, p.total);
+  if (p.phase === 'folders') return `${plural(p.done, 'folder', 'folders')} so far`;
   if (p.phase === 'pictures' && p.total) return `${formatCount(p.done)} of ${plural(p.total, 'pair', 'pairs')} compared`;
   if (p.total) return `${formatCount(p.done)} of ${formatCount(p.total)}`;
   return PHASE_LABELS[p.phase] ? `${PHASE_LABELS[p.phase]}…` : 'Starting…';
@@ -862,6 +892,28 @@ export function strayWhere(f) {
   const [first, ...copies] = f.members.map((m) => m.rel_path.slice(f.folder.length + 1));
   const sub = first.slice(0, first.lastIndexOf('/') + 1);
   return [sub && `In ${sub}`, copies.length && `Also here as ${joinList(copies)}`].filter(Boolean).join(' · ');
+}
+
+// formatSections splits unsupported files into a section per extension, the
+// one with the most files first: { key, title, note, files, findings }.
+export function formatSections(findings) {
+  const by = new Map();
+  for (const f of findings) {
+    const sec = by.get(f.group) ?? { key: f.group, title: `.${f.group}`, note: f.detail ?? '', files: 0, findings: [] };
+    sec.files += f.total;
+    sec.findings.push(f);
+    by.set(f.group, sec);
+  }
+  const out = [...by.values()].sort((a, b) => b.files - a.files || a.key.localeCompare(b.key));
+  for (const sec of out) sec.findings.sort((a, b) => a.folder.localeCompare(b.folder));
+  return out;
+}
+
+// formatFiles names a folder's first files: "a.rw2, b.rw2, c.rw2 and 81 more".
+export function formatFiles(f) {
+  const names = (f.samples ?? []).map((m) => fileName(m.rel_path));
+  const more = f.total - names.length;
+  return `${names.join(', ')}${more > 0 ? ` and ${formatCount(more)} more` : ''}`;
 }
 
 // reviewPhotos is every thumbnail a check's list shows, in the order it shows

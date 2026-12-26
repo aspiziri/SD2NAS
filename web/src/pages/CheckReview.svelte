@@ -24,6 +24,7 @@
   import SilentList from '../components/review/SilentList.svelte';
   import PairsList from '../components/review/PairsList.svelte';
   import DatesList from '../components/review/DatesList.svelte';
+  import FormatsList from '../components/review/FormatsList.svelte';
   import StrayList from '../components/review/StrayList.svelte';
   import MismatchList from '../components/review/MismatchList.svelte';
   import FixedList from '../components/review/FixedList.svelte';
@@ -423,6 +424,8 @@
         <BrokenList {id} findings={shown} {selected} ontoggle={toggle} onview={view} />
       {:else if id === 'silent_damage'}
         <SilentList findings={shown} {selected} ontoggle={toggle} onview={view} />
+      {:else if id === 'unsupported_formats'}
+        <FormatsList findings={shown} {selected} ontoggle={toggle} />
       {:else if id === 'bad_dates'}
         <DatesList {groups} {selected} ontoggle={toggle} onselect={setSelected} ondismiss={shownChip === 'dismissed' ? null : dismissIds}
           onopen={shownChip === 'dismissed' ? openIds : null} onsetdate={setDate ? openSetDate : null} onview={view} bind:folded />
