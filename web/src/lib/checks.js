@@ -1156,7 +1156,7 @@ export function renameGroups(steps) {
   return out;
 }
 
-// shownSteps caps a change's steps for a card or a dialog: { shown, more }.
+// shownSteps caps a change's steps for a card or a dialog (max Infinity: all of them): { shown, more }.
 export function shownSteps(steps, max = 6) {
   const list = steps ?? [];
   return { shown: list.slice(0, max), more: Math.max(0, list.length - max) };
@@ -1192,6 +1192,15 @@ export function noGPSLine(files) {
   const n = (files ?? []).filter((f) => f.no_gps && !f.left).length;
   if (!n) return '';
   return `${plural(n, 'file has', 'files have')} no usable GPS time, so SD2NAS can’t tell whether ${n === 1 ? 'its' : 'their'} clock was right. ${n === 1 ? 'It is' : 'They are'} shifted with the others.`;
+}
+
+// clockAheadNote is what the dialog says above the files that a GPS clock
+// shift of secs moves, when the clock ran ahead (secs < 0): a right photo
+// taken long after its last GPS fix looks ahead just the same.
+export function clockAheadNote(secs) {
+  return secs < 0
+    ? "Check this list first. A photo whose time was already right can be in it, if it was taken long after the camera's last GPS fix."
+    : '';
 }
 
 // shiftLeft groups a plan's files left alone by reason: [{reason, n}].

@@ -15,7 +15,7 @@
   import { toast } from '../../lib/toast.svelte.js';
   import { parseAmount, secondsBetween, shiftWall, MAX_SHIFT } from '../../lib/shift.js';
   import { watchApply, resultOf, stallFor, WatchError } from '../../lib/applywatch.js';
-  import { leaf, changeToast, formatShift, shiftCameraLine, shiftLeft, noGPSLine, planBytes, shownSteps } from '../../lib/checks.js';
+  import { leaf, changeToast, formatShift, shiftCameraLine, shiftLeft, noGPSLine, clockAheadNote, planBytes, shownSteps } from '../../lib/checks.js';
   import Dialog from '../Dialog.svelte';
   import Thumb from '../Thumb.svelte';
 
@@ -104,7 +104,8 @@
   });
   const key = $derived(input ? JSON.stringify(input) : '');
   const current = $derived(!!plan && planKey === key && !previewing);
-  const steps = $derived(shownSteps(plan?.steps ?? [], 8));
+  // A GPS clock shift can take a photo along that was right (clockAheadNote), so its list is never cut short.
+  const steps = $derived(shownSteps(plan?.steps ?? [], clock ? Infinity : 8));
   // On a GPS clock finding which files stay doesn't depend on the shift, so that shows at once.
   const left = $derived(shiftLeft(clock ? (cam?.files ?? []).filter((f) => f.left).map((f) => ({ reason: f.left })) : plan?.left));
   const renamed = $derived((plan?.steps ?? []).filter((s) => s.to !== s.from).length);
@@ -255,6 +256,7 @@
       </div>
       {#if planError}<div class="note bad" role="alert">{planError}</div>{/if}
       {#if current}
+        {#if clock && clockAheadNote(amount.seconds)}<div class="note warn">{clockAheadNote(amount.seconds)}</div>{/if}
         <ul class="steps inset" aria-label="Old and new capture times">
           {#each steps.shown as s (s.seq)}
             <li>

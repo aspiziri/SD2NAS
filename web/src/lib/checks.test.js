@@ -443,6 +443,7 @@ test('old file names: tiers, reasons, groups and capped steps', async () => {
   assert.deepEqual(renameGroups(steps).map((g) => g.map((s) => s.seq)), [[1, 2], [3], [4]]);
   assert.deepEqual(shownSteps([1, 2, 3], 2), { shown: [1, 2], more: 1 });
   assert.deepEqual(shownSteps(undefined), { shown: [], more: 0 });
+  assert.deepEqual(shownSteps(Array(14).fill(0), Infinity), { shown: Array(14).fill(0), more: 0 }); // a GPS clock shift lists them all
   assert.match(lead(CHECKS.old_names, true, [{ id: 'rename_files' }]), /^Rename files…/);
   assert.match(lead(CHECKS.old_names, true, []), /dry run.*Show the Rename buttons/);
   assert.match(lead(CHECKS.old_names, false), /Let SD2NAS change the archive/);
@@ -450,7 +451,7 @@ test('old file names: tiers, reasons, groups and capped steps', async () => {
 });
 
 test('Shift times helpers (MYPR-588)', async () => {
-  const { formatShift, shiftCameraLine, shiftLeft, noGPSLine, planBytes, batchTitle } = await import('./checks.js');
+  const { formatShift, shiftCameraLine, shiftLeft, noGPSLine, clockAheadNote, planBytes, batchTitle } = await import('./checks.js');
   assert.equal(formatShift(1974 * 86400 + 3 * 3600), '+1974 days 3:00:00');
   assert.equal(formatShift(-5), '-0:00:05');
   assert.equal(formatShift(86400 + 61), '+1 day 0:01:01');
@@ -466,6 +467,8 @@ test('Shift times helpers (MYPR-588)', async () => {
     '2 files have no usable GPS time, so SD2NAS can’t tell whether their clock was right. They are shifted with the others.');
   assert.match(noGPSLine([{ no_gps: true }]), /^1 file has .* its clock was right\. It is shifted/);
   assert.equal(noGPSLine([{}]), '');
+  assert.match(clockAheadNote(-20 * 60), /^Check this list first\. A photo whose time was already right can be in it/);
+  assert.equal(clockAheadNote(20 * 60), ''); // the clock ran behind
   assert.equal(planBytes({ steps: [{ size: 10 }, { size: 5 }] }), 15);
   assert.equal(batchTitle({ check_id: 'shift_times', files: [{ rel_path: 'Archive/2015-06-21 - Lake Chelan/a.JPG' }] }), 'Shift times · 2015-06-21 - Lake Chelan');
   assert.equal(batchTitle({ check_id: 'duplicates', files: [] }), 'Exact duplicates');
