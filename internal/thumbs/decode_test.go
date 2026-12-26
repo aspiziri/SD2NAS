@@ -56,6 +56,13 @@ func overwritten(b []byte) []byte {
 	return b
 }
 
+// recoded is the baseline JPEG b with the start-of-frame marker of another
+// kind, after a fill byte.
+func recoded(b []byte, marker byte) []byte {
+	at := bytes.Index(b, []byte{0xFF, 0xC0})
+	return slices.Concat(b[:at], []byte{0xFF, 0xFF, marker}, b[at+2:])
+}
+
 func TestDecodeStrictArgsAndExitStatus(t *testing.T) {
 	var log bytes.Buffer
 	c, args := fakeCache(t, "decoded", Config{Log: slog.New(slog.NewTextHandler(&log, nil))})
@@ -66,7 +73,7 @@ func TestDecodeStrictArgsAndExitStatus(t *testing.T) {
 		t.Errorf("a good file's warnings were logged: %s", &log)
 	}
 	wantArgs(t, args, []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-threads", "1", "-err_detect", "explode",
-		"-max_pixels", "120000000", "-f", "image2", "-pattern_type", "none", "-c:v", "mjpeg", "-i", "file:" + p,
+		"-max_pixels", "132000000", "-f", "image2", "-pattern_type", "none", "-c:v", "mjpeg", "-i", "file:" + p,
 		"-frames:v", "1", "-an", "-sn", "-dn", "-progress", "pipe:1", "-f", "null", "-"})
 }
 
@@ -82,6 +89,10 @@ func TestDecodeStrictVerdicts(t *testing.T) {
 		{"decoded-nothing", "", jpg, ErrUndecodable},
 		{"decoded", "", hugePNG(20000, 20000), ErrTooLarge},
 		{"decoded", "", []byte("not a picture"), ErrUnsupported},
+		{"decoded", "", []byte{0xFF, 0xD8, 0xFF}, ErrUndecodable}, // too short to tell
+		{"decoded", "", nil, ErrUndecodable},
+		{"decoded", "", recoded(jpg, 0xC9), ErrUnsupported}, // arithmetic-coded
+		{"decoded", "", recoded(jpg, 0xC2), nil},
 		{"killed", "", jpg, ErrCutShort},
 	} {
 		if tc.mode == "killed" && runtime.GOOS == "windows" {
@@ -122,12 +133,24 @@ func TestDecodersNeedTheirTool(t *testing.T) {
 	p := writeSource(t, t.TempDir(), "a.jpg", noiseJPEG(t))
 	for name, err := range map[string]error{"strict": c.DecodeStrict(t.Context(), p), "heif": c.DecodeHEIF(t.Context(), p),
 		"previews": c.DecodePreviews(t.Context(), p)} {
+		wantIs(t, name+" without its tool", err, ErrUnavailable)
 		for _, about := range []error{nil, ErrUndecodable, ErrUnsupported, ErrTooLarge, ErrCutShort, ErrNoImage} {
 			if errors.Is(err, about) {
 				t.Errorf("%s without its tool: %v, which reads as %v", name, err, about)
 			}
 		}
 	}
+}
+
+// TestDecodersNeedTheCacheFolder: nor is a cache folder that is gone, or full.
+func TestDecodersNeedTheCacheFolder(t *testing.T) {
+	c, _ := fakeCache(t, "exif-preview", Config{})
+	if err := os.RemoveAll(c.cfg.Dir); err != nil {
+		t.Fatal(err)
+	}
+	p := writeSource(t, t.TempDir(), "a.arw", []byte("x"))
+	wantIs(t, "heif", c.DecodeHEIF(t.Context(), p), ErrUnavailable)
+	wantIs(t, "previews", c.DecodePreviews(t.Context(), p), ErrUnavailable)
 }
 
 func TestDecodeHEIFVerdicts(t *testing.T) {
@@ -163,6 +186,16 @@ func TestDecodePreviewsWithoutAny(t *testing.T) {
 	wantIs(t, "exiftool objects", c.DecodePreviews(t.Context(), p), ErrUndecodable)
 	c, _ = fakeCache(t, "exif-full-huge", Config{})
 	wantIs(t, "only a full-size preview, too large", c.DecodePreviews(t.Context(), p), ErrTooLarge)
+	c, _ = fakeCache(t, "exif-short", Config{})
+	wantIs(t, "a preview of 3 bytes", c.DecodePreviews(t.Context(), p), ErrUndecodable)
+	// exiftool dies on the file, also in a process of its own.
+	c, _ = fakeCache(t, "die", Config{})
+	wantIs(t, "exiftool dies", c.DecodePreviews(t.Context(), p), ErrCutShort)
+	if runtime.GOOS != "windows" {
+		c, _ = fakeCache(t, "killed", Config{})
+		wantIs(t, "exiftool is killed", c.DecodePreviews(t.Context(), p), ErrCutShort)
+		wantIs(t, "a lone exiftool is killed", c.DecodePreviews(t.Context(), writeSource(t, t.TempDir(), "a\nb.arw", []byte("x"))), ErrCutShort)
+	}
 }
 
 func TestDecodeGo(t *testing.T) {
@@ -186,6 +219,7 @@ func TestDecodeGo(t *testing.T) {
 		{"gif", g.Bytes(), nil},
 		{"jpeg cut short", jpg[:len(jpg)/2], ErrUndecodable},
 		{"jpeg with an unknown marker", lost, ErrUndecodable},
+		{"arithmetic-coded jpeg", recoded(jpg, 0xC9), ErrUnsupported},
 		{"png with a wrong checksum", flipped, ErrUndecodable},
 		{"another format", []byte("not a picture at all"), ErrUnsupported},
 		{"too large", hugePNG(20000, 20000), ErrTooLarge},
@@ -208,6 +242,12 @@ func TestRealDecoders(t *testing.T) {
 	jpg := noiseJPEG(t)
 	wantIs(t, "good JPEG", c.DecodeStrict(t.Context(), writeSource(t, dir, "good 100%d.jpg", jpg)), nil)
 	wantIs(t, "overwritten JPEG", c.DecodeStrict(t.Context(), writeSource(t, dir, "bad.jpg", overwritten(jpg))), ErrUndecodable)
+	// Within the limit, though not once ffmpeg has rounded the sides up.
+	var large bytes.Buffer
+	if err := jpeg.Encode(&large, image.NewGray(image.Rect(0, 0, 12000, 10000)), nil); err != nil {
+		t.Fatal(err)
+	}
+	wantIs(t, "120 megapixels", c.DecodeStrict(t.Context(), writeSource(t, dir, "large.jpg", large.Bytes())), nil)
 	var g bytes.Buffer
 	if err := gif.Encode(&g, noise(200, 200), nil); err != nil {
 		t.Fatal(err)
@@ -220,6 +260,10 @@ func TestRealDecoders(t *testing.T) {
 	raw = filepath.Join(dir, "bad.arw")
 	writeARW(t, raw, overwritten(jpg), 1)
 	wantIs(t, "overwritten preview", c.DecodePreviews(t.Context(), raw), ErrUndecodable)
+
+	raw = filepath.Join(dir, "short.arw")
+	writeARW(t, raw, []byte{0xFF, 0xD8, 0xFF}, 1)
+	wantIs(t, "preview of 3 bytes", c.DecodePreviews(t.Context(), raw), ErrUndecodable)
 
 	heic, err := os.ReadFile(filepath.Join("..", "..", "testdata", filepath.FromSlash(mt.IPhoneHEIC)))
 	if err != nil {

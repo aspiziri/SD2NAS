@@ -73,8 +73,11 @@ func (c *Cache) execTool(ctx context.Context, name string, args ...string) (out 
 	if err != nil {
 		// A tool that ran and exited non-zero rejected the file. A missing
 		// binary or a failure to start is not the file's fault.
-		if errors.As(err, new(*exec.ExitError)) {
+		switch {
+		case errors.As(err, new(*exec.ExitError)):
 			err = fmt.Errorf("%w: %w", ErrUndecodable, err)
+		case cmd.Process == nil:
+			err = fmt.Errorf("%w: %w", ErrUnavailable, err)
 		}
 		if msg != "" {
 			return nil, "", fmt.Errorf("%s: %w: %s", tool, err, msg)

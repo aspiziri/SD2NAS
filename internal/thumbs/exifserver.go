@@ -116,7 +116,7 @@ func (e *exifServer) run(ctx context.Context, args []string) (stdout []byte, std
 	}
 	fmt.Fprintf(&req, "-echo4\n%s\n-execute%d\n", marker, e.seq)
 	if _, err := io.WriteString(p.stdin, req.String()); err != nil {
-		return nil, "", fmt.Errorf("exiftool: send request: %w", err)
+		return nil, "", fmt.Errorf("exiftool: %w: send request: %w", errStopped, err) // it died since the last one
 	}
 	if e.afterWrite != nil {
 		e.afterWrite()
@@ -192,7 +192,7 @@ func (e *exifServer) start() error {
 		return fmt.Errorf("exiftool: %w", err)
 	}
 	if err := cmd.Start(); err != nil { // closes the pipes when it fails
-		return fmt.Errorf("exiftool: %w", err)
+		return fmt.Errorf("%w: exiftool: %w", ErrUnavailable, err)
 	}
 	p := &exifProc{cmd: cmd, stdin: stdin, stdoutPipe: stdout, stderrPipe: stderr,
 		stdout: bufio.NewReaderSize(stdout, 64<<10), stderr: bufio.NewReader(stderr),
