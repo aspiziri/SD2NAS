@@ -282,16 +282,16 @@ func TestSilentDamageHealthyCopies(t *testing.T) {
 // got to, and the next one goes on from there.
 func TestSilentDamageStopKeepsWhatItFound(t *testing.T) {
 	e := newEnv(t)
-	for i := range 3 {
-		good, bad := pair(i)
-		e.archive(fmt.Sprintf("Archive/T/%d.JPG", i), good, 0)
-		e.damage(fmt.Sprintf("Archive/T/%d.JPG", i), bad)
-	}
 	e.shortCycle()
-	e.silent(1) // finds one of the three
+	// The first is small enough to leave room in the same run for the second.
+	e.archive("Archive/T/0.JPG", []byte("ok"), 0)
+	e.damage("Archive/T/0.JPG", []byte("KO"))
+	good, bad := pair(1)
+	e.archive("Archive/T/1.JPG", good, 0)
+	e.damage("Archive/T/1.JPG", bad)
 	inner := e.s.hash
 	e.s.hash = func(ctx context.Context, p string) (string, error) {
-		if filepath.Base(p) == "2.JPG" {
+		if filepath.Base(p) == "1.JPG" {
 			if err := e.s.Cancel(CheckSilentDamage); err != nil {
 				t.Error(err)
 			}
@@ -300,15 +300,14 @@ func TestSilentDamageStopKeepsWhatItFound(t *testing.T) {
 		}
 		return inner(ctx, p)
 	}
-	e.silent(1)
 	got := e.silent(1)
 	sum, _ := e.s.Summary(CheckSilentDamage)
-	if !sum.Last.Stopped || len(got) != 2 || sum.Open != 2 {
-		t.Fatalf("after a stop: last %+v, findings %v; want the two it read", sum.Last, got)
+	if _, ok := got["Archive/T/0.JPG"]; !ok || !sum.Last.Stopped || len(got) != 1 || sum.Open != 1 {
+		t.Fatalf("after a stop: last %+v, findings %v; want the one it read", sum.Last, got)
 	}
 	e.s.hash = inner
-	if got := e.silent(1); len(got) != 3 {
-		t.Fatalf("after the next run: %v; want all three", got)
+	if got := e.silent(1); len(got) != 2 {
+		t.Fatalf("after the next run: %v; want both", got)
 	}
 }
 

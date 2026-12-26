@@ -225,6 +225,10 @@ func TestDamageBlocksSafeToFormat(t *testing.T) {
 		{"a copy that is damaged too", func(ctx context.Context, e env) error {
 			return e.d.RecordDamage(ctx, damagedFile(e.sha, e.copy.RelPath, e.copy.Size, e.copy.Mtime), later)
 		}, []string{"Archive/a.jpg", "Archive/b/x.jpg"}},
+		{"a copy that matched since, then went bad", func(ctx context.Context, e env) error {
+			return errors.Join(e.d.MarkVerified(ctx, e.copy.RelPath, e.sha, e.copy.Size, e.copy.Mtime, t0.Add(time.Minute)),
+				e.d.RecordDamage(ctx, damagedFile(e.sha, e.copy.RelPath, e.copy.Size, e.copy.Mtime), later))
+		}, []string{"Archive/a.jpg", "Archive/b/x.jpg"}},
 		{"a healthy copy moved to quarantine", func(ctx context.Context, e env) error {
 			f := qfile(e.sha, e.copy.RelPath, QuarantineRoot+"2026-12-08/b/x.jpg")
 			f.KeptSHA256, f.KeptRelPath = e.sha, "Archive/a.jpg"
