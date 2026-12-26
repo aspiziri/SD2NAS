@@ -744,14 +744,17 @@ test('damaged pictures: skipped photos never look like a clean run', () => {
   assert.equal(unreadLine(skip(10, 10, 0)), '');
 });
 
-test('a run that failed never shows a green pill', () => {
+test('a run that failed never says nothing was found', () => {
   const failed = { finished_at: '2026-12-26T10:00:00Z', checked: 0, error: 'the cache folder is missing' };
   for (const id of ['damaged_pictures', 'silent_damage', 'broken', 'duplicates']) {
     const sum = { id, open: 0, dismissed: 0, last: failed };
     assert.deepEqual(statusPill({}, sum), { text: 'Last run failed', cls: 'bad' });
+    assert.deepEqual([countLabel(sum), countClass(sum)], ['Last run failed', 'bad']); // the Archive page's row
     // What an earlier run found is still worth more.
+    assert.match(countLabel({ ...sum, open: 3 }), /^3 /);
     assert.equal(statusPill({}, { ...sum, open: 3 }).text, '3 open');
     assert.equal(statusPill({}, { ...sum, last: { ...failed, error: '' } }).cls, 'ok');
+    assert.equal(countLabel({ ...sum, last: { ...failed, error: 'SD2NAS stopped', stopped: true } }), 'Nothing found');
   }
   // After an outage that ended the run.
   assert.equal(statusPill({}, pictures(0, 14, failed, { coverage: { files: 14, checked: 0, skipped: 10, disk: 10 } })).text, 'Last run failed');
