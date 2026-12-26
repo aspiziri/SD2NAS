@@ -411,7 +411,7 @@ func (s *Service) readContent(ctx context.Context, p, want string) (string, erro
 		case diskError(err):
 			found = ""
 		default:
-			return "", errors.Join(errUnreadable, err)
+			return "", fmt.Errorf("%w: %w", errUnreadable, err)
 		}
 	}
 	return found, nil
