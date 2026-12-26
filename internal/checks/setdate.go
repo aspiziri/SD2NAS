@@ -35,6 +35,10 @@ import (
 // by capture time. A selection is either all dated or all undated: one
 // date can't mean "move by this much" for some photos and "this is when"
 // for others.
+//
+// Videos (MYPR-652) are listed only for a date that is wrong, so they are
+// always shifted, never written to. Their header is in UTC, so the shift
+// inside the file allows for daylight saving (headerShift).
 const (
 	ActionSetDate = "set_date"
 	// SetDateLabel is the quarantine batch the originals go to.
@@ -87,7 +91,7 @@ type setDateFile struct {
 	shiftFile
 	finding int64
 	reason  string
-	noDate  bool // no EXIF capture time (its catalog time is the file's modified time): Set date writes one
+	noDate  bool // no capture time inside it (its catalog time is the file's modified time): Set date writes one into a photo
 }
 
 // selected reads the photos of the owner's selection (the input's ids, or
@@ -101,10 +105,10 @@ func (d shiftDeps) selected(ctx context.Context, req archiveops.PlanRequest, in 
 	}
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 	if len(ids) > maxSetDate {
-		return nil, "", archiveops.BadInput("Pick at most %d photos.", maxSetDate)
+		return nil, "", archiveops.BadInput("Pick at most %d files.", maxSetDate)
 	}
 	if !slices.Contains(ids, req.Finding.ID) {
-		return nil, "", archiveops.BadInput("The photo the dialog opened on isn't in the selection. Open the dialog again.")
+		return nil, "", archiveops.BadInput("The file the dialog opened on isn't in the selection. Open the dialog again.")
 	}
 	rows, err := d.db.FindingsByID(ctx, CheckBadDates, ids)
 	if err != nil {
@@ -117,9 +121,9 @@ func (d shiftDeps) selected(ctx context.Context, req archiveops.PlanRequest, in 
 		row, ok := rows[id]
 		switch {
 		case !ok:
-			return nil, "", archiveops.Refuse("A photo you picked is no longer listed. Run the check again.")
+			return nil, "", archiveops.Refuse("A file you picked is no longer listed. Run the check again.")
 		case row.State != catalog.FindingOpen:
-			return nil, "", archiveops.Refuse("A photo you picked was dismissed or fixed already.")
+			return nil, "", archiveops.Refuse("A file you picked was dismissed or fixed already.")
 		case row.Folder != folder:
 			return nil, "", archiveops.BadInput("Set dates one folder at a time.")
 		}
@@ -151,7 +155,7 @@ func (d shiftDeps) selected(ctx context.Context, req archiveops.PlanRequest, in 
 			return nil, "", err
 		}
 		sf := setDateFile{shiftFile: shiftFile{a: a, meta: meta}, finding: f.ID, reason: f.Reason,
-			noDate: meta.CaptureTime.IsZero() || meta.CaptureSource != string(media.SourceExif)}
+			noDate: !hasCapture(meta)}
 		ext := strings.ToLower(strings.TrimPrefix(path.Ext(a.RelPath), "."))
 		switch {
 		case a.Kind == media.KindRaw:
@@ -160,6 +164,8 @@ func (d shiftDeps) selected(ctx context.Context, req archiveops.PlanRequest, in 
 			sf.left = fmt.Sprintf("SD2NAS doesn't rewrite .%s files.", ext)
 		case meta.Problem != catalog.ProblemNone:
 			sf.left = "The Broken files check found a problem with it."
+		case sf.noDate && a.Kind == media.KindVideo:
+			sf.left = "It has no date inside it, and SD2NAS writes dates only into photos."
 		}
 		out = append(out, sf)
 	}
@@ -241,16 +247,16 @@ func (d shiftDeps) planSetDate(ctx context.Context, req archiveops.PlanRequest) 
 	switch {
 	case dated == 0 && undated == 0:
 		if len(ff) == 1 {
-			return archiveops.Plan{}, archiveops.Refuse("This photo's date can't be set here. %s", ff[0].left)
+			return archiveops.Plan{}, archiveops.Refuse("This %s's date can't be set here. %s", nounOf(1, ff[0].a), ff[0].left)
 		}
-		return archiveops.Plan{}, archiveops.Refuse("None of these photos' dates can be set here.")
+		return archiveops.Plan{}, archiveops.Refuse("None of these files' dates can be set here.")
 	case dated > 0 && undated > 0:
 		return archiveops.Plan{}, archiveops.BadInput("%s", whyMixed)
 	case undated > 0:
 		return d.planWrite(ctx, folder, ff, in)
 	}
 	if in.Date != "" {
-		return archiveops.Plan{}, archiveops.BadInput("These photos have a date: give how far off it is. Open the dialog again.")
+		return archiveops.Plan{}, archiveops.BadInput("These files have a date: give how far off it is. Open the dialog again.")
 	}
 	if in.Seconds == nil {
 		return archiveops.Plan{}, archiveops.BadInput("Give the date and time it was really taken.")
@@ -265,14 +271,14 @@ func (d shiftDeps) planSetDate(ctx context.Context, req archiveops.PlanRequest) 
 	if in.Reference != "" || in.Actual != "" {
 		i := slices.IndexFunc(ff, func(f setDateFile) bool { return f.a.RelPath == in.Reference && f.left == "" })
 		if i < 0 {
-			return archiveops.Plan{}, archiveops.BadInput("The photo you picked isn't one of these, or can't be set here.")
+			return archiveops.Plan{}, archiveops.BadInput("The file you picked isn't one of these, or can't be set here.")
 		}
 		actual, err := time.Parse(catalog.CaptureLayout, in.Actual)
 		if err != nil {
 			return archiveops.Plan{}, archiveops.BadInput("Give the time it was really taken as a date and a time.")
 		}
 		if want := wallSeconds(actual) - wallSeconds(ff[i].meta.CaptureTime); want != secs {
-			return archiveops.Plan{}, archiveops.BadInput("The shift doesn't match the photo you picked. Open the dialog again.")
+			return archiveops.Plan{}, archiveops.BadInput("The shift doesn't match the file you picked. Open the dialog again.")
 		}
 	}
 	plan := archiveops.Plan{Left: []catalog.LeftOut{}}
@@ -294,9 +300,58 @@ func (d shiftDeps) planSetDate(ctx context.Context, req archiveops.PlanRequest) 
 	if len(ps) == 1 {
 		plan.Title = fmt.Sprintf("Set the capture date of %s to %s", path.Base(ps[0].f.a.RelPath), ps[0].newCapture.Format(noteLayout))
 	} else {
-		plan.Title = fmt.Sprintf("Set the capture dates of %d photos in %s by %s", len(ps), path.Base(folder), FormatShift(secs))
+		as := make([]catalog.Asset, len(ps))
+		for i, p := range ps {
+			as[i] = p.f.a
+		}
+		plan.Title = fmt.Sprintf("Set the capture dates of %d %s in %s by %s", len(ps), nounOf(len(ps), as...), path.Base(folder), FormatShift(secs))
 	}
 	return plan, nil
+}
+
+// nounOf words n of as: photos, videos, or files when there are both.
+func nounOf(n int, as ...catalog.Asset) string {
+	isVideo := func(a catalog.Asset) bool { return a.Kind == media.KindVideo }
+	switch {
+	case !slices.ContainsFunc(as, isVideo):
+		return plural(n, "photo", "photos")
+	case !slices.ContainsFunc(as, func(a catalog.Asset) bool { return !isVideo(a) }):
+		return plural(n, "video", "videos")
+	}
+	return plural(n, "file", "files")
+}
+
+// headerShift is how far the dates inside a file of kind kind move so that
+// its capture time t, a wall clock, moves by secs. A video's header is in
+// UTC: when only one of the two times is in daylight saving, moving it by
+// secs would leave the video an hour off the time the owner gave.
+func headerShift(kind media.Kind, t time.Time, secs int64) int64 {
+	if kind != media.KindVideo {
+		return secs
+	}
+	to := media.ShiftWall(t, time.Duration(secs)*time.Second)
+	return time.Date(to.Year(), to.Month(), to.Day(), to.Hour(), to.Minute(), to.Second(), 0, time.Local).Unix() - t.Unix()
+}
+
+// setDateShift is the shift of a Set date step: secs on the wall clock, and
+// inside its file (headerShift).
+func (d shiftDeps) setDateShift(ctx context.Context, cs catalog.Changeset, st catalog.ChangeStep) (header, secs int64, err error) {
+	if secs, err = shiftSeconds(cs); err != nil {
+		return 0, 0, err
+	}
+	as, err := d.db.AssetsByHash(ctx, []string{st.SHA256})
+	if err != nil {
+		return 0, 0, err
+	}
+	a, ok := as[st.SHA256]
+	if !ok || a.Kind != media.KindVideo {
+		return secs, secs, nil // verify refuses a file the index no longer lists
+	}
+	m, err := d.db.AssetMetaOf(ctx, st.SHA256)
+	if err != nil {
+		return 0, 0, err
+	}
+	return headerShift(a.Kind, m.CaptureTime, secs), secs, nil
 }
 
 // setDateAction is the Set date action on Bad capture dates findings. It
@@ -434,14 +489,18 @@ func writeAt(cs catalog.Changeset, st catalog.ChangeStep) (at time.Time, ok bool
 }
 
 // setDateArgs are exiftool's arguments for a Set date step: Shift times'
-// (args), or for a photo with no date writeArgs.
+// (shiftArgs), or for a photo with no date writeArgs.
 func (d shiftDeps) setDateArgs(cs catalog.Changeset, st catalog.ChangeStep, before archiveops.Tags) ([]string, error) {
 	at, ok, err := writeAt(cs, st)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		return d.args(cs, st, before)
+		header, _, err := d.setDateShift(context.Background(), cs, st)
+		if err != nil {
+			return nil, err
+		}
+		return shiftArgs(header, before)
 	}
 	return writeArgs(at, before)
 }
@@ -477,7 +536,11 @@ func (d shiftDeps) setDateVerify(ctx context.Context, req archiveops.VerifyReque
 		return archiveops.Verified{}, err
 	}
 	if !ok {
-		return d.verify(ctx, req)
+		header, secs, err := d.setDateShift(ctx, req.Changeset, req.Step)
+		if err != nil {
+			return archiveops.Verified{}, err
+		}
+		return d.verifyShift(ctx, req, header, secs)
 	}
 	return d.verifyWrite(ctx, req, at)
 }

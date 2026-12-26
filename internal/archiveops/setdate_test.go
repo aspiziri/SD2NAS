@@ -15,6 +15,7 @@ import (
 	"github.com/aspiziri/SD2NAS/internal/archiveops"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/checks"
+	"github.com/aspiziri/SD2NAS/internal/media"
 )
 
 // Set date on Bad capture dates (MYPR-608), against the real exiftool.
@@ -455,5 +456,50 @@ func TestSetDateWritesPastABrokenPreview(t *testing.T) {
 	}
 	if got, err := os.ReadFile(e.abs(rel)); err != nil || shaOf(got) != shaOf(b) {
 		t.Errorf("the original bytes aren't back: %v", err)
+	}
+}
+
+// A video dated by a reset clock (MYPR-652): Set date moves its header, in
+// UTC, so that the video then reads the time the owner gave, into daylight
+// saving too, and Revert brings the original back.
+func TestSetDateMovesAVideo(t *testing.T) {
+	la, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Skip(err)
+	}
+	was := time.Local
+	time.Local = la
+	t.Cleanup(func() { time.Local = was })
+	e := newShiftEnv(t)
+	ctx := t.Context()
+	const name, moved = "2000-01-01 00.04.00.MP4", "2014-07-04 13.04.00.MP4"
+	e.put(bbq+"/"+name, e.tagged("gopro.MP4", "-QuickTime:CreateDate=2000:01:01 08:04:00")) // UTC: 00:04 in Los Angeles
+	e.index()
+	open := e.badDates(catalog.FindingOpen)
+	f, ok := open[name]
+	if !ok || f.Reason != "reset" || f.Members[0].Capture != "2000-01-01T00:04:00" {
+		t.Fatalf("open findings: %+v", open)
+	}
+	secs := int64(time.Date(2014, 7, 4, 13, 4, 0, 0, time.UTC).Sub(time.Date(2000, 1, 1, 0, 4, 0, 0, time.UTC)) / time.Second)
+	input, _ := json.Marshal(checks.SetDateInput{Seconds: &secs, Reference: f.Members[0].RelPath, Actual: "2014-07-04T13:04:00"})
+	cs, err := e.ops.Preview(ctx, checks.ActionSetDate, f.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := e.ops.Apply(ctx, cs.ID); err != nil || res.Done != 1 {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	v, err := media.ReadVideoMeta(e.abs(bbq + "/" + moved))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.CreationTime.In(la).Format(time.DateTime); got != "2014-07-04 13:04:00" {
+		t.Errorf("the video reads %s", got)
+	}
+	if left := e.badDates(catalog.FindingOpen); len(left) != 0 {
+		t.Errorf("open after the apply: %+v", left)
+	}
+	if res, err := e.ops.Revert(ctx, cs.ID); err != nil || res.Done != 1 || !e.exists(bbq+"/"+name) {
+		t.Errorf("revert: %+v, %v", res, err)
 	}
 }
