@@ -893,19 +893,29 @@ export function clockOff(f) {
 const CLOCK_WHY = {
   zone: ': probably another time zone, not a wrong clock',
   day: ': its date was set wrong, or it writes GPS time with the wrong date',
-  loose: ', but not by the same amount each time: probably old GPS positions, not a wrong clock',
+  loose: ', but too few photos agree on the amount: probably old GPS positions, not a wrong clock',
 };
 
 // clockLine words a GPS clock finding: "38 of 64 photos carry GPS time. This
-// camera’s clock was 1 h 12 min ahead of it in 30 of them."
+// camera’s clock was 1 h 12 min ahead of it in 30 of them." After an earlier
+// shift it is about what that left: "After an earlier shift it was still …".
 export function clockLine(f) {
-  const { seconds, least, gps, off, photos } = f.clock;
+  const { seconds, least, gps, off, photos, after, rest } = f.clock;
+  const clock = after ? 'After an earlier shift, this camera’s clock was still' : 'This camera’s clock was';
+  const others = rest ? ` ${plural(rest, 'other is', 'others are')} off by another amount.` : '';
   const some = off < gps ? ` in ${formatCount(off)} of them` : '';
   const carry = `${formatCount(gps)} of ${plural(photos, 'photo', 'photos')} ${gps === 1 ? 'carries' : 'carry'} GPS time`;
-  if (f.reason === 'no_zone') return `${carry}, but no time zone. This camera’s clock was ${clockAmount(seconds)} ${seconds < 0 ? 'behind' : 'ahead of'} UTC${some}, which fits no time zone, so it was probably wrong by ${clockAmount(least)} or more.`;
+  if (f.reason === 'no_zone') return `${carry}, but no time zone. ${clock} ${clockAmount(seconds)} ${seconds < 0 ? 'behind' : 'ahead of'} UTC${some}, which fits no time zone, so it was probably wrong by ${clockAmount(least)} or more.${others}`;
   const zone = Math.round(seconds / 900) * 900; // zones are quarter hours apart
   const by = f.reason === 'zone' ? `${Math.abs(seconds - zone) < 60 ? 'exactly' : 'about'} ${clockAmount(zone)}` : `${f.reason === 'loose' ? 'about ' : ''}${clockAmount(seconds)}`;
-  return `${carry}. This camera’s clock was ${by} ${seconds < 0 ? 'behind' : 'ahead of'} it${some}${CLOCK_WHY[f.reason] ?? ''}.`;
+  return `${carry}. ${clock} ${by} ${seconds < 0 ? 'behind' : 'ahead of'} it${some}${CLOCK_WHY[f.reason] ?? ''}.${others}`;
+}
+
+// clockStuck says that Shift times can't correct any of a GPS clock finding's
+// photos; '' when it can.
+export function clockStuck(f) {
+  if (f.clock.shift !== 0) return '';
+  return `SD2NAS can’t shift ${f.clock.off === 1 ? 'this photo: it is a RAW file, or another' : 'these photos: they are RAW files, or others'} it never rewrites. Dismiss this to hide it.`;
 }
 
 // strayOff is the header line of a folder's stray photos: "4 of 13 dated files",

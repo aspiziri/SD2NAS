@@ -5,7 +5,7 @@ import {
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, copyLines, removals, removalBytes, removalCount,
   checkSections, orderedChecks, openGroups, handledLine, strayOff, strayFits, strayWhere, mediaNoun, brokenLabel, ingestLine, purgeTitle, purgeButton, purgeNotes, purgeToast, purgeLeft, actionToast, nightlyLine, damagedOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
   mismatchOff, folderWindow, cameraMatches, reviewPhotos, photoKey, SILENT_GROUPS, silentGroups, silentCopies, silentFound, coverageLine, coveragePercent, emptyLine, unreadLine, problemClass,
-  problemPill, runLabel, longRunNote, uncheckedLine, emptyTitle, noVerdict, clockAmount, clockOff, clockLine, leadOf,
+  problemPill, runLabel, longRunNote, uncheckedLine, emptyTitle, noVerdict, clockAmount, clockOff, clockLine, clockStuck, leadOf,
 } from './checks.js';
 
 const last = { finished_at: '2026-12-08T03:21:00Z', found: 1 };
@@ -799,7 +799,13 @@ test('GPS clock mismatch: the pill and the line', () => {
   assert.deepEqual(words(f('day', 86400)), ['Possible · 1 day ahead',
     '38 of 64 photos carry GPS time. This camera’s clock was 1 day ahead of it: its date was set wrong, or it writes GPS time with the wrong date.']);
   assert.deepEqual(words(f('loose', 780, { off: 20 })), ['Possible · about 13 min ahead',
-    '38 of 64 photos carry GPS time. This camera’s clock was about 13 min ahead of it in 20 of them, but not by the same amount each time: probably old GPS positions, not a wrong clock.']);
+    '38 of 64 photos carry GPS time. This camera’s clock was about 13 min ahead of it in 20 of them, but too few photos agree on the amount: probably old GPS positions, not a wrong clock.']);
+  // What an earlier shift left, and photos no shift can correct.
+  assert.deepEqual(words(f('clock', 2400, { off: 4, after: true, shift: 4, rest: 5 })), ['40 min ahead',
+    '38 of 64 photos carry GPS time. After an earlier shift, this camera’s clock was still 40 min ahead of it in 4 of them. 5 others are off by another amount.']);
+  assert.equal(clockStuck(f('clock', 4320, { shift: 7 })), '');
+  assert.match(clockStuck(f('clock', 4320, { shift: 0 })), /^SD2NAS can’t shift these photos: they are RAW files, .* Dismiss/);
+  assert.match(clockStuck(f('clock', 4320, { shift: 0, off: 1 })), /^SD2NAS can’t shift this photo: it is a RAW file, /);
   // The clock may be a few minutes off as well: half-hour and 45-minute zones the same way.
   assert.match(words(f('zone', 12600 - 200))[1], /was about 3 h 30 min ahead of it: probably another time zone/);
   assert.match(words(f('zone', 13500))[1], /was exactly 3 h 45 min ahead of it/);

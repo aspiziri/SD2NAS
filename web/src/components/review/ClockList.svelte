@@ -2,10 +2,11 @@
   // GPS clock mismatch: a card per folder and camera whose clock disagreed
   // with the GPS time in the same photos, laid out as Folder/date mismatch's
   // without the name: sample thumbnails, by how much, and the camera with
-  // its photos' dates. Shift times… corrects that camera's clock.
+  // its photos' dates. Shift times… corrects that camera's clock, unless none
+  // of the photos can be shifted: the card says so instead.
   import Thumb from '../Thumb.svelte';
   import { plural } from '../../lib/messages.js';
-  import { leaf, bare, extOf, fileName, clockOff, clockLine } from '../../lib/checks.js';
+  import { leaf, bare, extOf, fileName, clockOff, clockLine, clockStuck } from '../../lib/checks.js';
 
   let { findings, selected, ontoggle, actions = [], onaction = null, onopen = null, onview = null } = $props(); // onview(finding, member): show it full screen
   const shift = $derived(onaction ? actions.find((a) => a.id === 'shift_clock') : null);
@@ -15,6 +16,7 @@
   {@const on = selected.has(f.id)}
   {@const cam = f.cameras?.[0]}
   {@const name = `${leaf(f.folder)}, ${cam?.camera || 'Unknown camera'}`}
+  {@const stuck = clockStuck(f)}
   <div class="card flush mm" class:sel={on}>
     <div class="card-head tick">
       <button class="lpick" onclick={() => ontoggle(f.id)} aria-pressed={on} aria-label="{on ? 'Unselect' : 'Select'} {name}">
@@ -46,10 +48,12 @@
         </table>
       {/if}
     </div>
-    {#if shift || onopen}
+    {#if shift || stuck || onopen}
       <div class="card-foot">
         <span class="spacer"></span>
-        {#if shift}
+        {#if stuck}
+          <span>{stuck}</span>
+        {:else if shift}
           <span>{f.possible ? 'A camera’s clock wrong?' : 'Correct this camera’s clock'}</span>
           <button class="btn sm" onclick={() => onaction(shift.id, f)} aria-label="{shift.title}: {name}">{shift.title}…</button>
         {/if}
