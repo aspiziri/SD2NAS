@@ -36,9 +36,25 @@ func (s *Service) beginPass(trigger string, full bool) time.Time {
 	return s.status.Running.StartedAt
 }
 
-// runPass runs one pass with s.pass held, records it in archive_scans and
-// updates the status. It returns an error only for catalog failures; a
-// cancelled ctx sets Stopped.
+// endPass ends the running pass: last is its result, nil if it has none.
+// It frees s.pass in the same step, so once the status says that no pass is
+// running, another one can start.
+func (s *Service) endPass(last *ScanResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.userPaused = false // a Pause before the end must not hold the next pass
+	if last != nil {
+		s.status.Last = last
+	}
+	s.status.Running = nil
+	s.status.Version++
+	s.pass.Unlock()
+	s.reportLocked(true)
+}
+
+// runPass runs one pass, records it in archive_scans and updates the
+// status. s.pass is held by the caller; runPass frees it (endPass). It
+// returns an error only for catalog failures; a cancelled ctx sets Stopped.
 func (s *Service) runPass(ctx context.Context, trigger string, full bool) (ScanResult, error) {
 	started := s.beginPass(trigger, full)
 	dbctx := context.WithoutCancel(ctx)
@@ -56,12 +72,7 @@ func (s *Service) runPass(ctx context.Context, trigger string, full bool) (ScanR
 		id, err = s.db.StartArchiveScan(dbctx, trigger, rereadBefore, started)
 	}
 	if err != nil {
-		s.mu.Lock()
-		s.userPaused = false // a Pause before the failure must not hold the next pass
-		s.status.Running = nil
-		s.status.Version++
-		s.reportLocked(true)
-		s.mu.Unlock()
+		s.endPass(nil)
 		return ScanResult{}, err
 	}
 	s.progress(true, func(p *Progress) { p.Phase, p.Full = PhaseListing, full })
@@ -90,15 +101,9 @@ func (s *Service) runPass(ctx context.Context, trigger string, full bool) (ScanR
 	if cerr := s.refreshPendingFull(dbctx); cerr != nil {
 		err = errors.Join(err, cerr)
 	}
-	s.mu.Lock()
-	s.userPaused = false
 	last := r
 	last.log = nil
-	s.status.Last = &last
-	s.status.Running = nil
-	s.status.Version++
-	s.reportLocked(true)
-	s.mu.Unlock()
+	s.endPass(&last)
 	s.log.Info("archive scan", "trigger", trigger, "full", full, "stopped", r.Stopped, "skipped", r.Skipped,
 		"listed", r.Listed, "unchanged", r.Unchanged, "added", r.Added, "moved", r.Moved, "changed", r.Changed,
 		"reappeared", r.Reappeared, "recovered", r.Recovered, "missing", r.Missing, "copies", r.Copies, "damaged", r.Damaged,

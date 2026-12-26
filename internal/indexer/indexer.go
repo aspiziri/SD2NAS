@@ -155,7 +155,7 @@ type Service struct {
 	bgCancel context.CancelFunc
 	wg       sync.WaitGroup
 
-	pass sync.Mutex // held by the running pass
+	pass sync.Mutex // held by the running pass; endPass frees it
 
 	// mu guards closed and the status. notify runs under it and only
 	// publishes: never call a Service method from it.
@@ -371,7 +371,6 @@ func (s *Service) startPass(trigger string, full bool) bool {
 	s.reportLocked(true)
 	go func() {
 		defer s.wg.Done()
-		defer s.pass.Unlock()
 		if _, err := s.runPass(s.bgCtx, trigger, full); err != nil {
 			s.log.Error("archive scan failed", "trigger", trigger, "err", err)
 		}
@@ -405,8 +404,8 @@ func (s *Service) Rescan(ctx context.Context, trigger string, full bool) (ScanRe
 	defer stop()
 
 	s.pass.Lock()
-	defer s.pass.Unlock()
 	if s.bgCtx.Err() != nil { // Close ran while this waited: record nothing
+		s.pass.Unlock()
 		return ScanResult{}, ErrClosed
 	}
 	return s.runPass(ctx, trigger, full)
