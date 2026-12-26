@@ -150,7 +150,8 @@ func TestUnsupportedFormatsDismissed(t *testing.T) {
 	if err != nil || !ok || moved.Key != dir+" 2\nrw2" || moved.Folder != dir+" 2" || !strings.Contains(moved.Data, dir+" 2/a.rw2") {
 		t.Errorf("renamed: %+v, %v, %v", moved, ok, err)
 	}
-	// Gone files clear their finding.
+	// Gone files clear their finding, dismissed or not.
+	e.write("Archive/other.jpg", []byte("x"))
 	for _, n := range []string{"/a.rw2", "/b.rw2", "/c.orf"} {
 		if err := os.Remove(filepath.Join(e.photos, dir+n)); err != nil {
 			t.Fatal(err)
@@ -222,11 +223,26 @@ func TestUnsupportedFormatsNoArchive(t *testing.T) {
 	}{
 		"unreadable": {func(e *env) { e.unreadable("Archive") }, "Archive/ can't be read"},
 		"missing":    {func(e *env) { mustRemove(e, "Archive") }, "Archive/ isn't there"},
-		"empty": {func(e *env) { // a share that isn't mounted
-			mustRemove(e, "Archive")
-			if err := os.Mkdir(filepath.Join(e.photos, "Archive"), 0o755); err != nil {
+		"empty":      {unmount, "Is the photos share mounted?"},
+		"empty, and scanned": {func(e *env) { // what the archive scan leaves behind
+			unmount(e)
+			if err := e.db.MarkMissing(e.t.Context(), shaOf([]byte("jpg")), e.now); err != nil {
 				e.t.Fatal(err)
 			}
+		}, "Is the photos share mounted?"},
+		"only what the walk skips": {func(e *env) {
+			unmount(e)
+			e.write("Archive/@eaDir/a.jpg", []byte("thumbnail"))
+			e.write("Archive/@eaDir/b.rw2", []byte("x"))
+		}, "Is the photos share mounted?"},
+		"only other files": {func(e *env) {
+			unmount(e)
+			e.write("Archive/notes.txt", []byte("x"))
+		}, "Is the photos share mounted?"},
+		"one folder left, and it can't be read": {func(e *env) {
+			unmount(e)
+			e.write("Archive/lost+found/x", []byte("x"))
+			e.unreadable("Archive/lost+found")
 		}, "Is the photos share mounted?"},
 		"gone meanwhile": {func(e *env) {
 			e.s.readDir = func(p string) ([]os.DirEntry, error) {
@@ -251,9 +267,52 @@ func TestUnsupportedFormatsNoArchive(t *testing.T) {
 			e.wantUnsupported(name, want)
 		})
 	}
-	e := newEnv(t) // new, nothing in it: that is a clean result
+	e := newEnv(t) // new, no photos in it: that is a clean result
+	e.write("Archive/notes.txt", []byte("x"))
 	if sum := e.run(CheckUnsupported); sum.Last.Error != "" || sum.Open != 0 {
-		t.Errorf("an archive without files: %+v", sum.Last)
+		t.Errorf("an archive without photos: %+v", sum.Last)
+	}
+}
+
+// An archive that only ever held unsupported files has nothing in the
+// index to tell that they should be there. The findings do, dismissed too.
+func TestUnsupportedFormatsOnlyThose(t *testing.T) {
+	for _, dismiss := range []bool{false, true} {
+		e := newEnv(t)
+		e.write("Archive/A/a.rw2", []byte("x"))
+		e.run(CheckUnsupported)
+		state := catalog.FindingOpen
+		if dismiss {
+			state = catalog.FindingDismissed
+			if _, err := e.s.Dismiss(t.Context(), CheckUnsupported, []int64{e.findings(CheckUnsupported, catalog.FindingOpen)[0].ID}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		unmount(e)
+		if sum := e.run(CheckUnsupported); !strings.Contains(sum.Last.Error, "Is the photos share mounted?") {
+			t.Errorf("dismissed %v: last = %+v", dismiss, sum.Last)
+		}
+		if got := e.unsupported(state); got["Archive/A|rw2"] != 1 {
+			t.Errorf("dismissed %v: %v", dismiss, got)
+		}
+	}
+	// Nothing found yet, and the scan has marked every photo as missing.
+	e := newEnv(t)
+	sha := e.archive("Archive/A/b.jpg", []byte("jpg"), 0)
+	unmount(e)
+	if err := e.db.MarkMissing(t.Context(), sha, e.now); err != nil {
+		t.Fatal(err)
+	}
+	if sum := e.run(CheckUnsupported); !strings.Contains(sum.Last.Error, "Is the photos share mounted?") {
+		t.Errorf("no findings yet: last = %+v", sum.Last)
+	}
+}
+
+// unmount leaves an empty Archive/, as the mount point of a share does.
+func unmount(e *env) {
+	mustRemove(e, "Archive")
+	if err := os.Mkdir(filepath.Join(e.photos, "Archive"), 0o755); err != nil {
+		e.t.Fatal(err)
 	}
 }
 

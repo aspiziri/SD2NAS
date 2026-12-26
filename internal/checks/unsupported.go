@@ -38,6 +38,7 @@ type formatWalk struct {
 	r     *run
 	skip  catalog.ArchiveSkipRules
 	found map[string]*Finding // by key
+	media bool                // it saw a photo or video, in any format
 	// unread are the folders that couldn't be listed, or not in full.
 	unread []string
 }
@@ -63,10 +64,17 @@ func runUnsupported(r *run) ([]Finding, error) {
 		return nil, err
 	}
 	r.phase(PhaseChecking, 0)
-	if err := w.keepUnread(); err != nil {
+	r.res.UnreadFolders, r.res.UnreadAt = len(w.unread), w.unread[:min(len(w.unread), maxUnreadAt)]
+	old, err := r.s.unsupportedFindings(r.dbctx)
+	if err != nil {
 		return nil, err
 	}
-	r.res.UnreadFolders, r.res.UnreadAt = len(w.unread), w.unread[:min(len(w.unread), maxUnreadAt)]
+	if !w.media {
+		if err := r.s.neverHadMedia(r.dbctx, old); err != nil {
+			return nil, err
+		}
+	}
+	w.keepUnread(old)
 	var out []Finding
 	for _, key := range slices.Sorted(maps.Keys(w.found)) {
 		out = append(out, *w.found[key])
@@ -88,13 +96,6 @@ func (w *formatWalk) dir(rel string, depth int) error {
 	case err != nil:
 		w.cantRead(rel, err)
 		return nil
-	case depth == 0 && len(entries) == 0:
-		// The mount point of a share that isn't mounted looks like this.
-		if as, err := s.db.ArchivedAssets(w.r.dbctx); err != nil {
-			return err
-		} else if len(as) > 0 {
-			return errors.New("Archive/ is empty, but SD2NAS has indexed files in it. Is the photos share mounted?")
-		}
 	}
 	w.r.step(rel)
 	for _, e := range entries {
@@ -109,7 +110,10 @@ func (w *formatWalk) dir(rel string, depth int) error {
 			}
 		case e.Type().IsRegular() && !w.skip.File(name):
 			w.r.res.Checked++
-			if f, ok := s.rules.Unsupported(name); ok {
+			if _, ok := s.rules.KindOf(name); ok {
+				w.media = true
+			} else if f, ok := s.rules.Unsupported(name); ok {
+				w.media = true
 				w.file(rel, e, f)
 			}
 		}
@@ -149,16 +153,25 @@ func (w *formatWalk) cantRead(rel string, err error) {
 	w.r.s.log.Warn("unsupported formats: a folder can't be read", "path", rel, "err", err)
 }
 
-// keepUnread keeps the findings of an earlier run, dismissed ones too, for
-// the folders this one couldn't read and those inside them.
-func (w *formatWalk) keepUnread() error {
-	if len(w.unread) == 0 {
-		return nil
-	}
-	old, err := w.r.s.unsupportedFindings(w.r.dbctx)
+// neverHadMedia is an error when Archive/ had photos or videos before, by
+// the index or by old, the findings of an earlier run. A walk that sees none
+// then has probably seen the empty mount point of a share that isn't
+// mounted, and must not clear the list. Missing files count: the archive
+// scan, which runs first at night, has marked them all by now.
+func (s *Service) neverHadMedia(ctx context.Context, old []Finding) error {
+	c, err := s.db.ArchiveCounts(ctx)
 	if err != nil {
 		return err
 	}
+	if len(old) > 0 || c.Files+c.Missing+c.Ignored > 0 {
+		return errors.New("SD2NAS found no photos or videos in Archive/, but there were some before. Is the photos share mounted?")
+	}
+	return nil
+}
+
+// keepUnread keeps old, the findings of an earlier run, for the folders this
+// one couldn't read and those inside them.
+func (w *formatWalk) keepUnread(old []Finding) {
 	for _, f := range old {
 		if w.found[f.Key] == nil && slices.ContainsFunc(w.unread, func(dir string) bool {
 			return f.Folder == dir || strings.HasPrefix(f.Folder, dir+"/")
@@ -166,7 +179,6 @@ func (w *formatWalk) keepUnread() error {
 			w.found[f.Key] = &f
 		}
 	}
-	return nil
 }
 
 // unsupportedFindings are the stored findings, open and dismissed.

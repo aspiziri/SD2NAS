@@ -92,7 +92,7 @@ These files aren't in the catalog, so the check lists the folders itself (phase 
 - **What counts:** an extension in `media`'s list of known photo and video formats that the import rules (`media.DefaultRules`) don't have. Adding a format to the rules is enough to take it off the list; its findings, dismissed ones too, are dropped when the updated SD2NAS starts. Files made next to a photo or video (`.lrv`, `.thm`, `.lrf`), `.psd` and anything that isn't a photo or video are never listed. A card import is stricter: there every format it doesn't know blocks "safe to format".
 - **Dismissing** covers the folder and the format: more files of that format there aren't pointed out, another format or a subfolder is.
 - **A folder that can't be read** doesn't fail the run. The result has how many there were (`unread_folders`) and the first five (`unread_at`), the page names them, and what an earlier run found in or below them stays, open or dismissed. An empty list then says "so far", without a green check.
-- **`Archive/` missing, unreadable, or empty although files in it are indexed** (an unmounted share looks like that): the run fails and the findings stay as they were.
+- **`Archive/` missing or unreadable, or no photo or video in it although there were some before** (an unmounted share looks like that): the run fails and the findings stay as they were. "Before" is what the catalog lists under `Archive/`, missing files too, as the archive scan runs first at night and marks them all; or a finding of this check, open or dismissed. So a list of the last unsupported files in an archive without any other photo stays when they are deleted, until a photo is added.
 
 ### Damaged pictures: how a photo is judged
 
