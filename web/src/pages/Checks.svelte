@@ -8,7 +8,7 @@
   import { describeError, plural } from '../lib/messages.js';
   import { toast } from '../lib/toast.svelte.js';
   import { CHECKS, PURGE, checkTitle, checkSections, checkState, statusPill, runLine, runProblem, phaseSteps, progressPercent, progressLine,
-    coverageLine, coveragePercent, unreadLine, problemClass } from '../lib/checks.js';
+    coverageLine, coveragePercent, unreadLine, problemClass, runLabel, longRunNote, uncheckedLine } from '../lib/checks.js';
   import CheckOptions from '../components/CheckOptions.svelte';
   import Icon from '../components/Icon.svelte';
 
@@ -105,6 +105,8 @@
       {@const problem = runProblem(c)}
       {@const covered = coverageLine(c)}
       {@const unread = unreadLine(c)}
+      {@const longRun = longRunNote(c, run)}
+      {@const unchecked = uncheckedLine(c)}
       <section class="card flush chk">
         <div class="card-head">
           <div class="t">
@@ -123,7 +125,7 @@
             {:else if state === 'queued'}
               <button class="btn sm" disabled={busy === c.id} onclick={() => cancel(c.id)}>Cancel</button>
             {:else}
-              <button class="btn sm" class:primary={!c.last && !c.open} disabled={busy === c.id} onclick={() => runNow(c.id)}>Run now</button>
+              <button class="btn sm" class:primary={!c.last && !c.open} disabled={busy === c.id} onclick={() => runNow(c.id)}>{runLabel(c)}</button>
               {#if c.open + c.dismissed > 0 || c.last}
                 <a class="btn sm" class:primary={c.open > 0} href="/archive/checks/{c.id}">{c.open > 0 ? `Review ${c.open.toLocaleString('en-US')} →` : 'Review →'}</a>
               {/if}
@@ -131,7 +133,7 @@
           </div>
         </div>
 
-        {#if run || problem || covered || unread}<div class="card-body">
+        {#if run || problem || covered || unread || longRun || unchecked}<div class="card-body">
         {#if run}
           <div class="run">
             <div class="phases">
@@ -142,18 +144,21 @@
             <div class="bar" role="progressbar" aria-label="{checkTitle(c.id)} progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={progressPercent(run) ?? undefined}>
               <i style:width={progressPercent(run) === null ? '0%' : `${progressPercent(run)}%`}></i>
             </div>
-            <div class="line">{progressLine(run)}</div>
+            <div class="line">{progressLine(run)}{#if meta.resumes && c.open > 0 && !run.paused_by}{' · '}<a href="/archive/checks/{c.id}">{c.open.toLocaleString('en-US')} found so far</a>{/if}</div>
             {#if run.phase === 'headers'}<div class="muted small">The first run reads every file's header once. Later runs only read new files.</div>{/if}
+            {#if longRun}<div class="muted small">{longRun}</div>{/if}
             {#if run.current}<div class="mono muted">{run.current}</div>{/if}
           </div>
         {/if}
-        {#if covered}
+        {#if longRun && !run}<p class="muted small first">{longRun}</p>{/if}
+        {#if covered && !(run && meta.resumes)}
           <div class="run cover">
             {#if !run}<div class="bar" aria-hidden="true"><i style:width="{coveragePercent(c)}%"></i></div>{/if}
             <div class="line" class:muted={!!run}>{covered}</div>
-            {#if !c.nightly}<div class="muted small">Each run checks only part of the archive. Turn on Run nightly to cover all of it.</div>{/if}
+            {#if meta.partial && !c.nightly}<div class="muted small">Each run checks only part of the archive. Turn on Run nightly to cover all of it.</div>{/if}
           </div>
         {/if}
+        {#if unchecked && !run}<p class="muted small first">{unchecked}</p>{/if}
         {#if problem}<div class="note {problemClass(c)}">{problem}</div>{/if}
         {#if unread}<div class="note warn">{unread}</div>{/if}
         </div>{/if}
@@ -178,3 +183,7 @@
     {/each}
   {/each}
 {/if}
+
+<style>
+  .first { margin: 0; }
+</style>

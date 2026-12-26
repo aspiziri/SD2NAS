@@ -14,7 +14,7 @@
   import {
     CHECKS, checkTitle, checkState, progressPercent, runProblem, groupByFolder, defaultKeep, removals, removalBytes,
     removalCount, actionToast, localDay, leadOf, handledCount, changeToast, bare, setDatePick, setDateNote, changeFindings, revertSteps,
-    openGroups, handledLine, reviewPhotos, photoKey, dirOf, emptyLine, unreadLine, problemClass,
+    openGroups, handledLine, reviewPhotos, photoKey, dirOf, emptyLine, emptyTitle, unreadLine, problemClass, runLabel, coverageLine, uncheckedLine,
   } from '../lib/checks.js';
   import SelectionBar from '../components/SelectionBar.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -140,7 +140,7 @@
   async function runNow() {
     try {
       const res = await api(`/api/checks/${id}/run`, { method: 'POST' });
-      toast(res?.queued ? `${checkTitle(id)} is running. The list refreshes when it finishes.` : 'It is already queued or running.', res?.queued ? 'ok' : 'warn');
+      toast(res?.queued ? `${checkTitle(id)} is running. ${meta.resumes ? 'What it finds shows up here as it goes.' : 'The list refreshes when it finishes.'}` : 'It is already queued or running.', res?.queued ? 'ok' : 'warn');
     } catch (err) {
       toast(describeError(err), 'warn', 6000);
     }
@@ -293,7 +293,7 @@
   <div class="titlerow">
     <h1>{checkTitle(id)}</h1>
     <div class="acts">
-      <button class="btn" disabled={state !== 'idle'} onclick={runNow}>{state === 'queued' ? 'Queued' : state === 'idle' ? 'Run now' : 'Running…'}</button>
+      <button class="btn" disabled={state !== 'idle'} onclick={runNow}>{state === 'queued' ? 'Queued' : state === 'idle' ? runLabel(sum) : 'Running…'}</button>
     </div>
   </div>
   <p class="sub">
@@ -330,8 +330,11 @@
     </details>
   {/if}
   {#if running}
-    <div class="note">This check is running{progressPercent(running) !== null ? ` (${progressPercent(running)}%)` : ''}. The list below is from the last run and refreshes when it finishes.</div>
+    <div class="note">This check is running{progressPercent(running) !== null ? ` (${progressPercent(running)}%)` : ''}. {meta.resumes ? 'What it has found so far is listed below.' : 'The list below is from the last run and refreshes when it finishes.'}</div>
+  {:else if meta.resumes && sum && coverageLine(sum)}
+    <div class="note">{coverageLine(sum)}</div>
   {/if}
+  {#if !running && uncheckedLine(sum)}<p class="hint">{uncheckedLine(sum)}</p>{/if}
   {#if problem}<div class="note {problemClass(sum)}">{problem}</div>{/if}
   {#if unreadLine(sum)}<div class="note warn">{unreadLine(sum)}</div>{/if}
   {#if error && !gone}<div class="note bad" role="alert">{data ? "Couldn't refresh the list: " : ''}{error}</div>{/if}
@@ -362,7 +365,12 @@
     {#if !error}<p class="muted">Loading…</p>{/if}
   {:else if shown.length === 0}
     <div class="waiting">
-      {#if !sum?.last}
+      {#if running && meta.resumes && !sum?.open}
+        <h2>{emptyTitle(sum)}</h2>
+      {:else if shownChip === 'possible' && sum?.open > 0}
+        <h2>Nothing possible</h2>
+        <p class="muted">What is open is listed under Open.</p>
+      {:else if !sum?.last}
         <h2>Not run yet</h2>
         <p class="muted">Run it to see what it finds.</p>
         <button class="btn primary" disabled={state !== 'idle'} onclick={runNow}>Run now</button>
@@ -377,7 +385,7 @@
         {#if sum.resolved}<a class="btn" href="/archive/checks/quarantine">Open quarantine →</a>{/if}
         {#if sum.dismissed}<button class="btn" onclick={() => (chip = 'dismissed')}>See dismissed →</button>{/if}
       {:else}
-        <h2>{meta.empty}</h2>
+        <h2>{emptyTitle(sum)}</h2>
         <p class="muted">{emptyLine(sum)}</p>
       {/if}
     </div>
@@ -409,8 +417,8 @@
         <PairsList {groups} {selected} {keep} ontoggle={toggle} onselect={setSelected} onkeep={setKeep} onview={view} />
       {:else if id === 'duplicates'}
         <DuplicatesList {groups} {selected} {keep} ontoggle={toggle} onselect={setSelected} onkeep={setKeep} onkeeps={setKeeps} onview={view} />
-      {:else if id === 'broken'}
-        <BrokenList findings={shown} {selected} ontoggle={toggle} onview={view} />
+      {:else if id === 'broken' || id === 'damaged_pictures'}
+        <BrokenList {id} findings={shown} {selected} ontoggle={toggle} onview={view} />
       {:else if id === 'silent_damage'}
         <SilentList findings={shown} {selected} ontoggle={toggle} onview={view} />
       {:else if id === 'bad_dates'}

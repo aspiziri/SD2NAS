@@ -5,6 +5,7 @@ import {
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, copyLines, removals, removalBytes, removalCount,
   checkSections, orderedChecks, openGroups, handledLine, strayOff, strayFits, strayWhere, mediaNoun, brokenLabel, ingestLine, purgeTitle, purgeButton, purgeNotes, purgeToast, purgeLeft, actionToast, nightlyLine, damagedOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
   mismatchOff, folderWindow, cameraMatches, reviewPhotos, photoKey, SILENT_GROUPS, silentGroups, silentCopies, silentFound, coverageLine, coveragePercent, emptyLine, unreadLine, problemClass,
+  problemPill, runLabel, longRunNote, uncheckedLine, emptyTitle,
 } from './checks.js';
 
 const last = { finished_at: '2026-12-08T03:21:00Z', found: 1 };
@@ -277,9 +278,9 @@ test('a folder date that cannot exist', () => {
 
 test('checks under their sections, in the order the pages list them', () => {
   // The server's order is the nightly queue's.
-  const sums = ['heic_jpg', 'duplicates', 'broken', 'bad_dates', 'folder_dates', 'stray_photos', 'old_names', 'silent_damage'].map((id) => ({ id }));
+  const sums = ['heic_jpg', 'duplicates', 'broken', 'bad_dates', 'folder_dates', 'stray_photos', 'old_names', 'silent_damage', 'damaged_pictures'].map((id) => ({ id }));
   assert.deepEqual(checkSections(sums).map((s) => [s.title, s.checks.map((c) => c.id)]), [
-    ['Damaged or missed files', ['broken', 'silent_damage']],
+    ['Damaged or missed files', ['broken', 'silent_damage', 'damaged_pictures']],
     ['Dates and folders', ['bad_dates', 'folder_dates', 'stray_photos']],
     ['Duplicates and names', ['heic_jpg', 'duplicates', 'old_names']],
   ]);
@@ -635,4 +636,89 @@ test('reviewPhotos: the thumbnails a list shows, in its order', () => {
   const twice = [{ id: 7, folder: 'Archive/q', samples: [m('Archive/q/s.jpg')] }, { id: 8, folder: 'Archive/r', samples: [m('Archive/q/s.jpg')] }];
   assert.notEqual(reviewPhotos('old_names', twice)[0].key, reviewPhotos('old_names', twice)[1].key);
   assert.deepEqual(reviewPhotos('nope', dups), []);
+});
+
+// pictures is a Damaged pictures summary: checked of files photos, last run as given (null: never).
+const pictures = (checked, files, last, o = {}) => ({ id: 'damaged_pictures', open: 0, possible: 0, dismissed: 0, coverage: { files, checked }, last: last && { finished_at: '2026-12-26T10:00:00Z', ...last }, ...o });
+
+test('damaged pictures: possible ones never turn it red or add to the badge', () => {
+  const some = pictures(9, 9, {}, { open: 4, possible: 2 });
+  const only = pictures(9, 9, {}, { open: 2, possible: 2 });
+  assert.equal(countClass(some), 'bad');
+  assert.equal(countClass(only), 'warn');
+  assert.deepEqual(statusPill({}, some), { text: '4 open', cls: 'bad' });
+  assert.deepEqual(statusPill({}, only), { text: '2 open', cls: 'warn' });
+  assert.equal(damagedOpen({ checks: [some] }), 2);
+  assert.equal(damagedOpen({ checks: [only] }), 0);
+  assert.equal(CHECKS.damaged_pictures.summary(some), '4 photos, 2 of them possible');
+  assert.equal(CHECKS.damaged_pictures.summary(only), '2 photos, possible only');
+  assert.equal(CHECKS.damaged_pictures.summary({ ...some, possible: 0 }), '4 photos');
+  assert.deepEqual(problemPill('damaged_pictures', { possible: true }), { text: 'Possible', cls: 'warn' });
+  assert.deepEqual(problemPill('damaged_pictures', { possible: false }), { text: 'Damaged', cls: 'bad' });
+  assert.deepEqual(problemPill('broken', { reason: 'unreadable', members: [{ size: 1 }] }), { text: "Can't be read", cls: 'bad' });
+});
+
+test('damaged pictures: a run that was stopped or ran out of time goes on', () => {
+  const never = pictures(0, 131900, null);
+  assert.equal(statusPill({}, never).text, 'Not run yet');
+  assert.equal(runLabel(never), 'Run now');
+  assert.match(longRunNote(never), /^The first run reads every photo in full .* it keeps what it has checked\.$/);
+  assert.equal(coverageLine(never), '');
+
+  const stopped = pictures(11040, 131900, { stopped: true }, { open: 4 });
+  assert.deepEqual(statusPill({}, stopped), { text: '8% checked', cls: '' });
+  assert.equal(runLabel(stopped), 'Continue');
+  assert.equal(coverageLine(stopped), 'Stopped at 11,040 of 131,900 photos. Continue carries on from there.');
+  assert.equal(runProblem(stopped), ''); // nothing was lost
+  assert.equal(longRunNote(stopped), '');
+  // SD2NAS restarted: stopped, with an error that says so.
+  assert.equal(runProblem(pictures(11040, 131900, { stopped: true, error: 'SD2NAS stopped before this run finished' })), '');
+
+  const timeUp = pictures(11040, 131900, { time_up: true });
+  assert.equal(statusPill({}, timeUp).text, '8% checked');
+  assert.equal(runLabel(timeUp), 'Continue');
+  assert.equal(coverageLine(timeUp), 'The run reached its time limit at 11,040 of 131,900 photos. Continue carries on from there.');
+  assert.equal(coverageLine({ ...timeUp, nightly: true }), 'The run reached its time limit at 11,040 of 131,900 photos. Continue carries on from there, and so does the next nightly run.');
+
+  // All read, and later some new photos: nothing to go on with, just another run.
+  const done = pictures(131900, 131900, {});
+  assert.equal(statusPill({}, done).text, '✓ Nothing found');
+  assert.equal(coverageLine(done), '');
+  assert.equal(coverageLine(pictures(131900, 131950, {})), '131,900 of 131,950 photos checked');
+  assert.equal(runLabel(pictures(131900, 131950, {})), 'Run now');
+  // Stopped just as it had read the last one.
+  assert.equal(runLabel(pictures(131900, 131900, { stopped: true })), 'Run now');
+
+  // A failed run is a problem, and keeps what it checked.
+  assert.match(runProblem(pictures(5, 9, { error: 'ffmpeg is missing' })), /failed at .*: ffmpeg is missing\. What it has checked is kept, and the next run carries on from there\.$/);
+  // Silent damage's own text stays.
+  assert.equal(runLabel({ id: 'silent_damage', coverage: { files: 9, checked: 1 }, last: { stopped: true } }), 'Run now');
+});
+
+test('damaged pictures: progress, pause and empty states', () => {
+  const p = { phase: 'decoding', phases: ['index', 'headers', 'decoding', 'checking'], done: 11040, total: 131900, paused_by: '' };
+  assert.equal(progressLine(p), '11,040 of 131,900 photos');
+  assert.equal(phaseSteps(p)[2].label, 'Reading pictures');
+  assert.equal(progressLine({ ...p, paused_by: 'user' }), 'Paused at 11,040 of 131,900 photos. Press Resume to carry on. Other checks wait until then; Stop lets them run and keeps this progress.');
+  assert.match(progressLine({ ...p, paused_by: 'busy' }), /^Waiting for an import or promote/);
+  assert.equal(progressLine({ ...p, phase: 'headers', paused_by: 'user' }), 'Paused. Press Resume to carry on.');
+  const sum = pictures(11040, 131900, null);
+  assert.match(longRunNote(sum, p), /Later runs only read new photos\.$/);
+  assert.equal(longRunNote(sum, { ...p, phase: 'headers' }), '');
+  assert.equal(longRunNote({ id: 'broken', last: null }), '');
+
+  assert.equal(emptyTitle(sum), 'No damaged pictures found so far');
+  assert.equal(emptyLine(sum), 'Read 11,040 photos and found no damage. 120,860 haven’t been checked yet.');
+  const done = pictures(10, 10, {});
+  assert.equal(emptyTitle(done), 'No damaged pictures found');
+  assert.equal(emptyLine(done), 'Read 10 photos and found no damage.');
+  assert.equal(emptyTitle({ id: 'broken' }), 'No broken files found');
+  // Photos it can't tell about aren't called undamaged.
+  const some = { ...done, coverage: { files: 10, checked: 10, unchecked: 1 } };
+  assert.equal(emptyLine(some), 'Read 9 photos and found no damage.');
+  assert.match(uncheckedLine(some), /^SD2NAS can’t check 1 photo: /);
+  assert.equal(uncheckedLine(done), '');
+
+  const f = { id: 3, folder: 'Archive/T', members: [{ rel_path: 'Archive/T/a.jpg' }, { rel_path: 'Archive/U/a.jpg' }] };
+  assert.deepEqual(reviewPhotos('damaged_pictures', [f]).map((x) => x.rel_path), ['Archive/T/a.jpg']);
 });
