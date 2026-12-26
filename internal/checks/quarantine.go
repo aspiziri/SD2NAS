@@ -44,6 +44,9 @@ const (
 	whyBusy      = "A promote is writing into its folder. Try again when it finishes."
 	whyKeptGone  = "The copy to keep is no longer in the archive."
 	whyLastCopy  = "It's the last copy of this file in the archive."
+	whyKeptBad   = "The copy to keep is damaged, so this may be the last healthy one. See Silent damage."
+	whyOthersBad = "Every other copy of this file in the archive is damaged, so this may be the last healthy one. See Silent damage."
+	whyLastGood  = "The copy in the archive is damaged, so this may be the last healthy one."
 	whyOtherDisk = "The quarantine folder is on another disk, so it can't be moved there."
 	whyTaken     = "Something else is at its old path now."
 	whyQGone     = "It's no longer in the quarantine folder."
@@ -94,6 +97,7 @@ type onDisk struct {
 	size    int64
 	mtime   int64
 	primary bool // the asset's own path, not an archive copy
+	damaged bool // known to be damaged (silent damage): never the copy to rely on
 }
 
 // paths returns the catalogued archive paths of archived content sha;
@@ -115,7 +119,37 @@ func (s *Service) paths(ctx context.Context, sha string) ([]onDisk, error) {
 	for _, c := range copies {
 		out = append(out, onDisk{rel: c.RelPath, size: c.Size, mtime: c.Mtime})
 	}
+	damage, err := s.db.ArchiveDamagesOf(ctx, sha)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].damaged = slices.ContainsFunc(damage, func(d catalog.ArchiveDamage) bool { return d.RelPath == out[i].rel })
+	}
 	return out, nil
+}
+
+// anyDamaged reports whether one of a content's archive paths is known to be damaged.
+func anyDamaged(ps []onDisk) bool {
+	return slices.ContainsFunc(ps, func(d onDisk) bool { return d.damaged })
+}
+
+// sound reports whether the file at d, one of the archive paths ps of
+// content sha, can be relied on when another copy goes: it is there and not
+// known to be damaged. Once any path of the content is damaged, the others
+// are read in full before they are trusted.
+func (s *Service) sound(ctx context.Context, sha string, d onDisk, ps []onDisk) (bool, error) {
+	if d.damaged || !s.present(d, false) {
+		return false, nil
+	}
+	if !anyDamaged(ps) {
+		return true, nil
+	}
+	st, err := s.verify(ctx, catalog.ArchiveFile{RelPath: d.rel, SHA256: sha, Size: d.size, Mtime: d.mtime})
+	if errors.Is(err, errUnreadable) {
+		return false, nil
+	}
+	return st == readSame, err
 }
 
 // present reports whether the file at d.rel is there with its catalogued
@@ -246,19 +280,30 @@ func (s *Service) quarantineFinding(ctx context.Context, c *check, f Finding, re
 
 	// Never the last copy: one file to keep must still be in the archive.
 	var kept *Member
+	why := whyKeptGone
 	for i, k := range keep {
 		ps, err := s.paths(ctx, k.SHA256)
 		if err != nil {
 			s.log.Error("quarantine: read the copy to keep", "path", k.RelPath, "err", err)
 			continue
 		}
-		if j := slices.IndexFunc(ps, func(d onDisk) bool { return d.rel == k.RelPath }); j >= 0 && s.present(ps[j], false) {
+		j := slices.IndexFunc(ps, func(d onDisk) bool { return d.rel == k.RelPath })
+		if j < 0 || !s.present(ps[j], false) {
+			continue
+		}
+		ok, err := s.sound(ctx, k.SHA256, ps[j], ps)
+		if err != nil {
+			s.log.Error("quarantine: read the copy to keep", "path", k.RelPath, "err", err)
+			continue
+		}
+		if ok {
 			kept = &keep[i]
 			break
 		}
+		why = whyKeptBad
 	}
 	if len(keep) > 0 && kept == nil {
-		leave(remove, whyKeptGone)
+		leave(remove, why)
 		return 0
 	}
 	removing := map[string]bool{}
@@ -303,14 +348,26 @@ func (s *Service) quarantineFile(ctx context.Context, c *check, m Member, kept *
 	if here.primary {
 		// The asset moves to another copy of its content that stays, or
 		// (when the check may) leaves the archive.
+		bad := false // another copy is there, but damaged
 		for _, d := range ps {
 			if d.primary || removing[d.rel] || !s.present(d, false) {
+				continue
+			}
+			ok, err := s.sound(ctx, m.SHA256, d, ps)
+			if err != nil {
+				return "", err
+			}
+			if !ok {
+				bad = true
 				continue
 			}
 			move.NewPrimary = &catalog.ArchiveCopy{RelPath: d.rel, SHA256: m.SHA256, Size: d.size, Mtime: d.mtime}
 			break
 		}
 		if move.NewPrimary == nil {
+			if bad {
+				return whyOthersBad, nil
+			}
 			if c.act != actCull {
 				return whyLastCopy, nil
 			}
@@ -610,6 +667,20 @@ func (s *Service) finishRestore(ctx context.Context, f catalog.QuarantineFile, d
 		return err // the file is back in Archive/; the indexer records it at its next pass
 	}
 	s.pruneDirs(path.Dir(f.QPath))
+	// Back beside a damaged copy, it is read at once: a healthy one lifts
+	// the "safe to format" block, a damaged one is listed too.
+	ps, err := s.paths(ctx, f.SHA256)
+	if err != nil || !anyDamaged(ps) {
+		return err
+	}
+	for _, d := range ps {
+		if d.rel != f.RelPath {
+			continue
+		}
+		if _, err := s.verify(ctx, catalog.ArchiveFile{RelPath: d.rel, SHA256: f.SHA256, Size: d.size, Mtime: d.mtime}); err != nil {
+			s.log.Warn("read a restored file beside its damaged copy; the next Silent damage run reads it", "path", d.rel, "err", err)
+		}
+	}
 	return nil
 }
 
@@ -618,6 +689,7 @@ type PurgePlan struct {
 	Purgeable int                      `json:"purgeable"`
 	Bytes     int64                    `json:"bytes"`
 	KeptGone  []catalog.QuarantineFile `json:"kept_gone"` // their kept copy is no longer in the archive: left out
+	LastGood  []catalog.QuarantineFile `json:"last_good"` // the archive's copy is damaged, so they may be the last healthy ones: left out
 	Missing   int                      `json:"missing"`   // already gone from the quarantine folder: only forgotten
 }
 
@@ -628,7 +700,7 @@ type purgeItem struct {
 
 // plan sorts files into what a purge deletes and what it leaves out.
 func (s *Service) plan(ctx context.Context, files []catalog.QuarantineFile) (PurgePlan, []purgeItem, error) {
-	p := PurgePlan{KeptGone: []catalog.QuarantineFile{}}
+	p := PurgePlan{KeptGone: []catalog.QuarantineFile{}, LastGood: []catalog.QuarantineFile{}}
 	var todo []purgeItem
 	for _, f := range files {
 		present, _ := s.inQuarantine(f)
@@ -637,15 +709,17 @@ func (s *Service) plan(ctx context.Context, files []catalog.QuarantineFile) (Pur
 			todo = append(todo, purgeItem{f: f, missing: true})
 			continue
 		}
-		if f.KeptSHA256 != "" {
-			ok, err := s.keptInArchive(ctx, f)
-			if err != nil {
-				return PurgePlan{}, nil, err
-			}
-			if !ok {
-				p.KeptGone = append(p.KeptGone, f)
-				continue
-			}
+		needed, err := s.neededFor(ctx, f)
+		if err != nil {
+			return PurgePlan{}, nil, err
+		}
+		if needed == whyKeptGone {
+			p.KeptGone = append(p.KeptGone, f)
+			continue
+		}
+		if needed != "" {
+			p.LastGood = append(p.LastGood, f)
+			continue
 		}
 		p.Purgeable++
 		p.Bytes += f.Size
@@ -654,19 +728,51 @@ func (s *Service) plan(ctx context.Context, files []catalog.QuarantineFile) (Pur
 	return p, todo, nil
 }
 
-// keptInArchive reports whether the content f was removed in favour of is
-// still in the archive: archived, at a path that is on disk.
-func (s *Service) keptInArchive(ctx context.Context, f catalog.QuarantineFile) (bool, error) {
-	ps, err := s.paths(ctx, f.KeptSHA256)
-	if err != nil {
-		return false, err
-	}
-	for _, d := range ps {
-		if s.present(d, false) {
-			return true, nil
+// neededFor is why f must not be purged; "" when it can be:
+//   - whyKeptGone: the content it was removed in favour of is no longer in
+//     the archive (archived, at a path that is on disk);
+//   - whyLastGood: that content, or f's own, is in the archive but damaged,
+//     with no copy there that reads as it should, and f isn't damaged itself.
+//     Several such files stay even when one of them would do.
+func (s *Service) neededFor(ctx context.Context, f catalog.QuarantineFile) (string, error) {
+	bad := false
+	for _, sha := range slices.Compact([]string{f.KeptSHA256, f.SHA256}) {
+		if sha == "" {
+			continue
+		}
+		ps, err := s.paths(ctx, sha)
+		if err != nil {
+			return "", err
+		}
+		there, ok := false, false
+		for _, d := range ps {
+			if !s.present(d, false) {
+				continue
+			}
+			there = true
+			if ok, err = s.sound(ctx, sha, d, ps); err != nil {
+				return "", err
+			}
+			if ok {
+				break
+			}
+		}
+		switch {
+		case ok:
+		case sha == f.KeptSHA256 && !there:
+			return whyKeptGone, nil
+		case there, anyDamaged(ps):
+			bad = true
 		}
 	}
-	return false, nil
+	if !bad {
+		return "", nil
+	}
+	healthy, err := s.quarantinedHealthy(ctx, f)
+	if err != nil || !healthy {
+		return "", err
+	}
+	return whyLastGood, nil
 }
 
 // PurgePreview says what purging ids would do.
@@ -680,7 +786,7 @@ func (s *Service) PurgePreview(ctx context.Context, ids []int64) (PurgePlan, err
 }
 
 // Purge deletes quarantined files ids for good, except those whose kept
-// copy is gone from the archive. A culled asset stays culled, so a card
+// copy is gone from the archive and those that may be the last healthy copy. A culled asset stays culled, so a card
 // holding it doesn't import it again.
 func (s *Service) Purge(ctx context.Context, ids []int64) (MoveResult, error) {
 	files, err := s.quarantineFiles(ctx, ids)
@@ -696,6 +802,9 @@ func (s *Service) Purge(ctx context.Context, ids []int64) (MoveResult, error) {
 	res := MoveResult{Left: []Left{}}
 	for _, f := range plan.KeptGone {
 		res.Left = append(res.Left, Left{RelPath: f.RelPath, Reason: whyKeptGone})
+	}
+	for _, f := range plan.LastGood {
+		res.Left = append(res.Left, Left{RelPath: f.RelPath, Reason: whyLastGood})
 	}
 	var gone []string
 	dbctx := context.WithoutCancel(ctx)

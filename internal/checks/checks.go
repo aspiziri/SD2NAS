@@ -40,6 +40,7 @@ const (
 	PhaseIndex    = "index"    // reading the catalog
 	PhaseHeaders  = "headers"  // the header pass: new content only
 	PhasePictures = "pictures" // comparing thumbnails (HEIC/JPG)
+	PhaseContents = "contents" // reading whole files (silent damage)
 	PhaseChecking = "checking" // applying the rule
 )
 
@@ -92,14 +93,19 @@ type option struct {
 
 // check is one rule.
 type check struct {
-	id      string
-	title   string
-	headers bool // needs the header pass
-	pics    bool // compares pictures (shows the pictures phase)
-	grouped bool // its findings carry a Group; Summary.Groups counts the open ones
-	options []option
-	act     action // what quarantining a finding does; actNone: Dismiss only
-	run     func(*run) ([]Finding, error)
+	id       string
+	title    string
+	headers  bool // needs the header pass
+	pics     bool // compares pictures (shows the pictures phase)
+	contents bool // reads a part of the archive in full on each run (shows the contents phase); Summary.Coverage says how much
+	grouped  bool // its findings carry a Group; Summary.Groups counts the open ones
+	options  []option
+	act      action // what quarantining a finding does; actNone: Dismiss only
+	run      func(*run) ([]Finding, error)
+	// stored lists what the catalog knows so far, for a check that records
+	// what it finds as it goes: a stopped run lists that. nil: a stopped
+	// run's findings are dropped.
+	stored func(*run) ([]Finding, error)
 }
 
 type action int
@@ -115,10 +121,11 @@ type RunResult struct {
 	Trigger    string    `json:"trigger"`
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at"`
-	Checked    int       `json:"checked"`         // files (or folders) the rule looked at
-	Read       int       `json:"read"`            // files whose headers this run read
-	Found      int       `json:"found"`           // findings (open, possible or dismissed)
-	Error      string    `json:"error,omitempty"` // the run failed; the findings are the previous run's
+	Checked    int       `json:"checked"`          // files (or folders) the rule looked at
+	Read       int       `json:"read"`             // files whose headers this run read
+	Found      int       `json:"found"`            // findings (open, possible or dismissed)
+	Unread     int       `json:"unread,omitempty"` // silent damage: files SD2NAS wasn't able to open or read, for a reason other than the disk
+	Error      string    `json:"error,omitempty"`  // the run failed; the findings are the previous run's
 	Stopped    bool      `json:"stopped,omitempty"`
 }
 
@@ -131,9 +138,16 @@ type Summary struct {
 	Possible  int            `json:"possible"`
 	Dismissed int            `json:"dismissed"`
 	Resolved  int            `json:"resolved"`
-	Fixed     int            `json:"fixed"`            // fixed by a change to the archive (the Fixed tab)
-	Groups    map[string]int `json:"groups,omitempty"` // open findings by Finding.Group, for a check that groups them
-	Last      *RunResult     `json:"last"`             // nil before the first run
+	Fixed     int            `json:"fixed"`              // fixed by a change to the archive (the Fixed tab)
+	Groups    map[string]int `json:"groups,omitempty"`   // open findings by Finding.Group, for a check that groups them
+	Coverage  *Coverage      `json:"coverage,omitempty"` // for a check that covers the archive over many runs
+	Last      *RunResult     `json:"last"`               // nil before the first run
+}
+
+// Coverage is how much of the archive a check has read so far.
+type Coverage struct {
+	Files   int `json:"files"`   // under Archive/, copies included
+	Checked int `json:"checked"` // of those, read in full at least once since they were indexed
 }
 
 // Progress is the running check.
@@ -180,6 +194,7 @@ type Service struct {
 	busy    func() bool
 	thumbs  Thumbnailer
 	removed func([]string)
+	hash    func(context.Context, string) (string, error) // media.HashFileContext; a seam for tests
 	now     func() time.Time
 	log     *slog.Logger
 	rules   media.Rules
@@ -216,7 +231,7 @@ func New(cfg Config) (*Service, error) {
 		return nil, errors.New("checks: no photos root")
 	}
 	s := &Service{db: cfg.DB, photos: cfg.PhotosRoot, lock: cfg.Lock, held: cfg.Held, busy: cfg.Busy, thumbs: cfg.Thumbs,
-		removed: cfg.Removed, now: cfg.Now, log: cfg.Log, rules: media.DefaultRules(),
+		removed: cfg.Removed, hash: media.HashFileContext, now: cfg.Now, log: cfg.Log, rules: media.DefaultRules(),
 		wake: make(chan struct{}, 1), idleEvery: 2 * time.Second}
 	if s.now == nil {
 		s.now = time.Now
@@ -255,9 +270,10 @@ func New(cfg Config) (*Service, error) {
 	return s, nil
 }
 
-// allChecks is every check in the order the UI lists them.
+// allChecks is every check in the order the nightly queue runs them: the one
+// that reads whole files last, so it holds up no other.
 func allChecks() []*check {
-	return []*check{heicJPGCheck(), duplicatesCheck(), brokenCheck(), badDatesCheck(), folderDatesCheck(), strayPhotosCheck(), oldNamesCheck()}
+	return []*check{heicJPGCheck(), duplicatesCheck(), brokenCheck(), badDatesCheck(), folderDatesCheck(), strayPhotosCheck(), oldNamesCheck(), silentDamageCheck()}
 }
 
 // IDs returns every check id in list order.
@@ -296,6 +312,12 @@ func (s *Service) refresh(ctx context.Context) error {
 			Open: n.Open, Possible: n.Possible, Dismissed: n.Dismissed, Resolved: n.Resolved, Fixed: n.Fixed}
 		if c.grouped {
 			if sum.Groups, err = s.db.OpenFindingGroups(ctx, c.id); err != nil {
+				return err
+			}
+		}
+		if c.contents {
+			sum.Coverage = &Coverage{}
+			if sum.Coverage.Files, sum.Coverage.Checked, err = s.db.ArchiveCoverage(ctx); err != nil {
 				return err
 			}
 		}
@@ -523,7 +545,7 @@ func (s *Service) enqueue(id, trigger string) (bool, error) {
 }
 
 // Cancel takes check id off the queue, or stops it when it is running (its
-// findings stay those of the run before).
+// findings stay those of the run before, unless the check stores them as it goes).
 func (s *Service) Cancel(id string) error {
 	if _, ok := s.byID[id]; !ok {
 		return ErrUnknownCheck
@@ -632,6 +654,9 @@ func (s *Service) work() {
 		if c.pics {
 			phases = append(phases, PhasePictures)
 		}
+		if c.contents {
+			phases = append(phases, PhaseContents)
+		}
 		phases = append(phases, PhaseChecking)
 		s.status.Running = &Progress{Check: c.id, Trigger: j.trigger, StartedAt: s.now(), Phases: phases, Phase: PhaseIndex}
 		s.reportLocked(true)
@@ -654,8 +679,8 @@ func (s *Service) execute(ctx context.Context, c *check, trigger string) {
 	}
 	configs, err := s.db.CheckConfigs(dbctx)
 	var found []Finding
+	r := &run{s: s, ctx: ctx, dbctx: dbctx, c: c, opts: c.effective(configs[c.id].Options, s.log), res: &res}
 	if err == nil {
-		r := &run{s: s, ctx: ctx, dbctx: dbctx, c: c, opts: c.effective(configs[c.id].Options, s.log), res: &res}
 		found, err = r.start()
 	}
 	res.FinishedAt = s.now()
@@ -665,27 +690,22 @@ func (s *Service) execute(ctx context.Context, c *check, trigger string) {
 		if s.bgCtx.Err() != nil {
 			res.Error = msgInterrupted
 		}
+		if c.stored == nil {
+			break
+		}
+		if found, err = c.stored(r); err == nil {
+			err = s.store(dbctx, c, found, &res)
+		}
+		if err != nil {
+			s.log.Error("list what a stopped check found", "check", c.id, "err", err) // the next run lists it
+		}
 	case err != nil:
 		res.Error = err.Error()
 		s.log.Error("check failed", "check", c.id, "err", err)
 	default:
-		in := make([]catalog.FindingInput, 0, len(found))
-		for _, f := range found {
-			b, merr := json.Marshal(f)
-			if merr != nil {
-				err = merr
-				break
-			}
-			in = append(in, catalog.FindingInput{Key: f.Key, Possible: f.Possible, Folder: f.Folder, Data: string(b)})
-		}
-		if err == nil {
-			err = s.db.ReplaceFindings(dbctx, c.id, in, res.StartedAt, res.FinishedAt)
-		}
-		if err != nil {
+		if err := s.store(dbctx, c, found, &res); err != nil {
 			res.Error = err.Error()
 			s.log.Error("store a check's findings", "check", c.id, "err", err)
-		} else {
-			res.Found = len(found)
 		}
 	}
 	b, err := json.Marshal(res)
@@ -703,6 +723,23 @@ func (s *Service) execute(ctx context.Context, c *check, trigger string) {
 	if err := s.refresh(dbctx); err != nil {
 		s.log.Error("refresh the checks", "err", err)
 	}
+}
+
+// store replaces check c's findings with found, the result of the run res.
+func (s *Service) store(ctx context.Context, c *check, found []Finding, res *RunResult) error {
+	in := make([]catalog.FindingInput, 0, len(found))
+	for _, f := range found {
+		b, err := json.Marshal(f)
+		if err != nil {
+			return err
+		}
+		in = append(in, catalog.FindingInput{Key: f.Key, Possible: f.Possible, Folder: f.Folder, Data: string(b)})
+	}
+	if err := s.db.ReplaceFindings(ctx, c.id, in, res.StartedAt, res.FinishedAt); err != nil {
+		return err
+	}
+	res.Found = len(found)
+	return nil
 }
 
 // run is one running check.
@@ -764,6 +801,15 @@ func (r *run) step(current string) {
 	r.s.status.Running.Done++
 	r.s.status.Running.Current = current
 	r.s.reportLocked(false)
+}
+
+// more adds n steps to the phase's total: work the run came upon.
+func (r *run) more(n int) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if r.s.status.Running != nil {
+		r.s.status.Running.Total += n
+	}
 }
 
 // wait returns when the run may go on: not paused by the owner and no
