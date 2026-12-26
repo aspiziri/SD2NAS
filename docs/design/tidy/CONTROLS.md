@@ -181,6 +181,9 @@ Labels in `{braces}` are computed. "→" means it navigates.
 | MismatchList | Rename folder… | changes on, has a suggested name | card footer, left |
 | MismatchList | Copy (suggested name) | changes off, has a suggested name | card footer, left |
 | MismatchList | Open again | Dismissed tab | card footer, right |
+| ClockList | row tick | always | folder card header |
+| ClockList | Shift times… | Open tab, changes on | card footer, right |
+| ClockList | Open again | Dismissed tab | card footer, right |
 | PairsList | folder checkbox (tri-state) | always | folder card header |
 | PairsList | pair tick | always | pair card top row |
 | PairsList | Swap | always | pair card footer |

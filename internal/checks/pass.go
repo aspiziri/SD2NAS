@@ -120,10 +120,9 @@ func (s *Service) readAsset(ctx context.Context, a catalog.Asset) (catalog.Asset
 
 // readMeta reads what the metadata checks need from a file that isn't
 // broken: an image's EXIF (capture time and its zone, camera, size,
-// Software, GPS time), a
-// video's container header (capture time, size, duration). A file whose
-// metadata can't be read keeps empty fields: it has no date, which is
-// what the bad-dates check looks for.
+// Software, GPS time), a video's container header (capture time, size,
+// duration). A file whose metadata can't be read keeps empty fields: it has
+// no date, which is what the bad-dates check looks for.
 func readMeta(p string, kind media.Kind, m *catalog.AssetMeta) {
 	if kind == media.KindVideo {
 		v, err := media.ReadVideoMeta(p)
