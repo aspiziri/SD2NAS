@@ -461,13 +461,17 @@ ALTER TABLE quarantine     ADD COLUMN verified_at TEXT;
 // the way through told, once per content hash and version of the check
 // (decoder). verdict is ok, damaged, possible or unchecked (SD2NAS can't
 // tell); detail holds the check's codes for why. The first run takes hours,
-// so each result is stored as it comes.
+// so each result is stored as it comes. again says why the next run tries the
+// photo once more, after those it never read: 'stopped' (a decoder was, so
+// the result is worth less) or 'error' (the photo was skipped because of an
+// error; decoder is 0, and verdict means nothing unless an earlier version's).
 const schemaV14 = `
 CREATE TABLE picture_checks (
   sha256     BLOB PRIMARY KEY CHECK (length(sha256) = 32),
   decoder    INTEGER NOT NULL,
   checked_at TEXT NOT NULL,
   verdict    TEXT NOT NULL CHECK (verdict IN ('ok','damaged','possible','unchecked')),
-  detail     TEXT NOT NULL DEFAULT ''
+  detail     TEXT NOT NULL DEFAULT '',
+  again      TEXT NOT NULL DEFAULT '' CHECK (again IN ('','stopped','error'))
 );
 `

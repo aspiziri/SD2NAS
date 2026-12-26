@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -106,7 +109,8 @@ func TestJudgePicture(t *testing.T) {
 		{"form.jpg", jpg, form, nil, unchecked, "unsupported"},
 		{"form-gap.jpg", gap, errBad, form, damaged, "decode,gap"},
 		{"slow.jpg", jpg, slow, nil, unchecked, "timeout"},
-		{"slow-go.jpg", jpg, slow, errBad, possible, "decode"},
+		{"slow-go.jpg", jpg, slow, errBad, possible, "decode,timeout"},
+		{"slow-gap.jpg", gap, slow, nil, possible, "gap,timeout"},
 
 		{"good.png", png, nil, nil, ok, ""},
 		{"checksum.png", pngBad, nil, nil, damaged, "decode"},
@@ -121,6 +125,8 @@ func TestJudgePicture(t *testing.T) {
 		{"neither.tif", raw, errBad, form, unchecked, "unsupported"},
 		{"gap.tif", rawBad, nil, nil, possible, "gap"},
 		{"gap-both.tif", rawBad, nil, errBad, damaged, "decode,gap"},
+		{"fax.tif", tiffOf(data(32<<10), 3), errBad, errBad, unchecked, "unsupported"}, // neither knows all of it
+		{"good-fax.tif", tiffOf(data(32<<10), 4), errBad, nil, ok, ""},
 
 		{"good.heic", heic, nil, nil, ok, ""},
 		{"decode.heic", heic, errBad, nil, possible, "decode"},
@@ -463,7 +469,7 @@ func TestDamagedPicturesFailsWithoutItsTool(t *testing.T) {
 	e := newEnv(t)
 	d := e.pictures()
 	d.strict["0.JPG"] = errBad
-	d.strict["1.JPG"] = errors.New(`ffmpeg: exec: "ffmpeg": executable file not found in $PATH`)
+	d.strict["1.JPG"] = fmt.Errorf("%w: ffmpeg: %w", thumbs.ErrUnavailable, fs.ErrNotExist)
 	for i := range 3 {
 		e.archive("Archive/T/"+string(rune('0'+i))+".JPG", photo(t, i), 0)
 	}
@@ -477,6 +483,210 @@ func TestDamagedPicturesFailsWithoutItsTool(t *testing.T) {
 	e.s.decoder = nil
 	if sum = e.run(CheckDamagedPictures); sum.Last.Error == "" {
 		t.Error("a run without a decoder didn't fail")
+	}
+}
+
+// TestDamagedPicturesNeedsItsCacheFolder: a cache folder that is gone reads
+// as a missing file, but it isn't the photo that is missing.
+func TestDamagedPicturesNeedsItsCacheFolder(t *testing.T) {
+	needTool(t, "heif-thumbnailer")
+	e := newEnv(t)
+	dir := t.TempDir()
+	c, err := thumbs.New(thumbs.Config{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	e.s.decoder = c
+	e.archive("Archive/T/0.HEIC", testHEIC(t), 0)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if sum := e.run(CheckDamagedPictures); !strings.Contains(sum.Last.Error, "can't run") || sum.Coverage.Checked != 0 {
+		t.Errorf("last %+v, coverage %+v; want the run to say the cache folder is gone", sum.Last, sum.Coverage)
+	}
+}
+
+// TestDamagedPicturesSkipsAPhotoItCantRead: an error about one photo says
+// nothing about it, doesn't end the run, and is counted; the next run comes
+// to it last.
+func TestDamagedPicturesSkipsAPhotoItCantRead(t *testing.T) {
+	disk := &fs.PathError{Op: "read", Path: "1.JPG", Err: syscall.EIO}
+	for _, tc := range []struct {
+		name   string
+		fail   func(e *env, d *fakeDecoder)
+		silent []string
+	}{
+		{"an error nobody expects", func(_ *env, d *fakeDecoder) { d.strict["1.JPG"] = errors.New("exiftool: out of step") }, nil},
+		{"a passing disk error", func(_ *env, d *fakeDecoder) { d.strict["1.JPG"] = disk }, nil},
+		{"not readable by SD2NAS", func(e *env, _ *fakeDecoder) { e.hashFails("1.JPG", fs.ErrPermission) }, nil},
+		{"a lasting disk error", func(e *env, _ *fakeDecoder) { e.hashFails("1.JPG", disk) }, []string{"1.JPG"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			d := e.pictures()
+			hash := e.s.hash
+			for i := range 3 {
+				e.archive("Archive/T/"+string(rune('0'+i))+".JPG", photo(t, i), 0)
+			}
+			tc.fail(e, d)
+			sum := e.run(CheckDamagedPictures)
+			left := 1 - len(tc.silent) // a damaged file is Silent damage's to try again
+			if want := (Coverage{Files: 2 + left, Checked: 2, Skipped: 1}); sum.Last.Error != "" || *sum.Coverage != want {
+				t.Fatalf("last %+v, coverage %+v; want %+v and no error", sum.Last, sum.Coverage, want)
+			}
+			e.wantListed("skipped", CheckDamagedPictures)
+			e.wantListed("skipped", CheckSilentDamage, tc.silent...)
+
+			// It works again, and there is a new photo.
+			delete(d.strict, "1.JPG")
+			e.s.hash = hash
+			e.run(CheckSilentDamage)
+			e.archive("Archive/T/9.JPG", photo(t, 9), 0)
+			d.read = nil
+			sum = e.run(CheckDamagedPictures)
+			if !slices.Equal(d.read, []string{"9.JPG", "1.JPG"}) || *sum.Coverage != (Coverage{Files: 4, Checked: 4}) {
+				t.Errorf("read %v, coverage %+v; want the new photo first, then the skipped one", d.read, sum.Coverage)
+			}
+		})
+	}
+}
+
+// hashFails makes reading the file called name in full fail with err.
+func (e *env) hashFails(name string, err error) {
+	inner := e.s.hash
+	e.s.hash = func(ctx context.Context, p string) (string, error) {
+		if filepath.Base(p) == name {
+			return "", err
+		}
+		return inner(ctx, p)
+	}
+}
+
+// TestDamagedPicturesTriesTheCopyToo: an error with one file leaves the photo
+// to its copy.
+func TestDamagedPicturesTriesTheCopyToo(t *testing.T) {
+	e := newEnv(t)
+	d := e.pictures()
+	sha := e.archive("Archive/T/0.JPG", photo(t, 0), 0)
+	e.copyOf(sha, "Archive/U/copy.JPG", photo(t, 0))
+	d.strict["0.JPG"] = errors.New("odd")
+	if sum := e.run(CheckDamagedPictures); *sum.Coverage != (Coverage{Files: 1, Checked: 1}) {
+		t.Errorf("coverage %+v; want the photo checked on its copy", sum.Coverage)
+	}
+}
+
+// TestDamagedPicturesStopsWhenTheDiskIsGone: many errors in a row end the
+// run, and the next one starts with other photos. Files SD2NAS may not read
+// are no sign of that.
+func TestDamagedPicturesStopsWhenTheDiskIsGone(t *testing.T) {
+	setup := func(t *testing.T) (*env, *fakeDecoder) {
+		e := newEnv(t)
+		d := e.pictures()
+		for i := range maxFailed + 3 {
+			e.archive(fmt.Sprintf("Archive/T/%02d.JPG", i), photo(t, i), 0)
+		}
+		return e, d
+	}
+	fail := func(d *fakeDecoder, err error, from, to int) {
+		for i := from; i < to; i++ {
+			d.strict[fmt.Sprintf("%02d.JPG", i)] = err
+		}
+	}
+	e, d := setup(t)
+	fail(d, errors.New("no answer"), 0, maxFailed)
+	sum := e.run(CheckDamagedPictures)
+	if !strings.HasPrefix(sum.Last.Error, "10 photos in a row couldn't be read") || !strings.Contains(sum.Last.Error, "09.JPG: no answer") || sum.Coverage.Skipped != maxFailed || sum.Coverage.Checked != 0 {
+		t.Errorf("last %+v, coverage %+v; want the run ended after %d", sum.Last, sum.Coverage, maxFailed)
+	}
+	d.read, d.strict = nil, map[string]error{}
+	sum = e.run(CheckDamagedPictures)
+	if !slices.Equal(d.read[:4], []string{"10.JPG", "11.JPG", "12.JPG", "00.JPG"}) || *sum.Coverage != (Coverage{Files: maxFailed + 3, Checked: maxFailed + 3}) {
+		t.Errorf("read %v, coverage %+v; want those not tried first", d.read, sum.Coverage)
+	}
+
+	e, d = setup(t)
+	fail(d, errors.New("no answer"), 0, maxFailed+3)
+	delete(d.strict, "05.JPG")
+	if sum = e.run(CheckDamagedPictures); sum.Last.Error != "" || sum.Coverage.Checked != 1 {
+		t.Errorf("one that worked in between: last %+v, coverage %+v; want the run to go on", sum.Last, sum.Coverage)
+	}
+
+	e, d = setup(t)
+	fail(d, fs.ErrPermission, 0, maxFailed+2)
+	if sum = e.run(CheckDamagedPictures); sum.Last.Error != "" || sum.Coverage.Checked != 1 || sum.Coverage.Skipped != maxFailed+2 {
+		t.Errorf("no permission: last %+v, coverage %+v; want the last photo reached", sum.Last, sum.Coverage)
+	}
+
+	// The whole share goes away: that isn't 13 photos somebody moved.
+	e, d = setup(t)
+	d.during = func(string) {
+		if err := os.Rename(filepath.Join(e.photos, "Archive"), filepath.Join(e.photos, "gone")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Error(err)
+		}
+	}
+	if sum = e.run(CheckDamagedPictures); !strings.Contains(sum.Last.Error, "Is the photos share mounted?") {
+		t.Errorf("without Archive/: last %+v, coverage %+v; want an error", sum.Last, sum.Coverage)
+	}
+}
+
+// TestDamagedPicturesTriesStoppedDecodersAgain: once per run, after the
+// photos never read.
+func TestDamagedPicturesTriesStoppedDecodersAgain(t *testing.T) {
+	e := newEnv(t)
+	d := e.pictures()
+	d.strict["0.JPG"] = thumbs.ErrCutShort
+	d.strict["1.JPG"], d.goErr["1.JPG"] = thumbs.ErrCutShort, errBad
+	for i := range 3 {
+		e.archive("Archive/T/"+string(rune('0'+i))+".JPG", photo(t, i), 0)
+	}
+	sum := e.run(CheckDamagedPictures)
+	if *sum.Coverage != (Coverage{Files: 3, Checked: 3, Unchecked: 1}) || len(d.read) != 3 {
+		t.Fatalf("coverage %+v, read %v", sum.Coverage, d.read)
+	}
+	e.wantListed("what the other decoder found", CheckDamagedPictures, "1.JPG")
+
+	e.archive("Archive/T/9.JPG", photo(t, 9), 0)
+	d.read = nil
+	d.during = func(string) {
+		if p := e.s.Status().Running; p.Done > p.Total {
+			t.Errorf("%d of %d done", p.Done, p.Total)
+		}
+	}
+	sum = e.run(CheckDamagedPictures)
+	if !slices.Equal(d.read, []string{"9.JPG", "0.JPG", "1.JPG"}) || sum.Coverage.Unchecked != 1 {
+		t.Errorf("read %v, coverage %+v; want the new photo first, then each once", d.read, sum.Coverage)
+	}
+
+	// Out of time with only these left: there is nothing to continue with.
+	d.during = func(string) { e.now = e.now.Add(3 * time.Hour) }
+	if sum = e.run(CheckDamagedPictures); sum.Last.TimeUp || sum.Last.Error != "" {
+		t.Errorf("last %+v; want an ordinary end", sum.Last)
+	}
+
+	d.during, d.strict, d.goErr, d.read = nil, map[string]error{}, map[string]error{}, nil
+	sum = e.run(CheckDamagedPictures)
+	if len(d.read) != 2 || *sum.Coverage != (Coverage{Files: 4, Checked: 4}) {
+		t.Errorf("read %v, coverage %+v; want both settled", d.read, sum.Coverage)
+	}
+	e.wantListed("once both decoders finished", CheckDamagedPictures)
+	d.read = nil
+	if e.run(CheckDamagedPictures); len(d.read) != 0 {
+		t.Errorf("read %v again", d.read)
+	}
+}
+
+// TestJudgePictureStops: a scan of a large file ends when the run is stopped.
+func TestJudgePictureStops(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "a.arw")
+	if err := os.WriteFile(p, tiffOf(data(32<<10), 7), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	s := &Service{decoder: &fakeDecoder{}}
+	if verdict, _, err := s.judgePicture(ctx, p, media.KindRaw); !errors.Is(err, context.Canceled) {
+		t.Errorf("%q, %v; want it stopped", verdict, err)
 	}
 }
 

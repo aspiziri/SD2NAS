@@ -3,6 +3,7 @@ package catalog
 import (
 	"database/sql"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,8 +36,8 @@ func TestMigrateV13ToV14(t *testing.T) {
 	if fs, err := d.ArchiveFiles(t.Context()); err != nil || len(fs) != 1 || fs[0].VerifiedAt.IsZero() {
 		t.Errorf("files after the migration: %+v, %v; want the one from before, still verified", fs, err)
 	}
-	if photos, checked, unchecked, err := d.PictureCoverage(t.Context(), 1); photos != 1 || checked != 0 || unchecked != 0 || err != nil {
-		t.Errorf("coverage: %d photos, %d checked, %d unchecked, %v; want one photo, not checked yet", photos, checked, unchecked, err)
+	if n, err := d.PictureCoverage(t.Context(), 1); n != (PictureCount{Photos: 1}) || err != nil {
+		t.Errorf("coverage: %+v, %v; want one photo, not checked yet", n, err)
 	}
 }
 
@@ -93,15 +94,15 @@ func TestPictureChecks(t *testing.T) {
 	if c := bad[0].Check; c.SHA256 != a || c.Verdict != PictureDamaged || c.Detail != "decode" || c.Decoder != 1 || !c.CheckedAt.Equal(t0) || bad[0].State != StateArchived {
 		t.Errorf("problem: %+v", bad[0])
 	}
-	if photos, checked, unchecked, err := d.PictureCoverage(ctx, 1); photos != 2 || checked != 2 || unchecked != 1 || err != nil {
-		t.Errorf("coverage: %d, %d, %d, %v; want 2 photos, 2 checked, 1 it can't tell", photos, checked, unchecked, err)
+	if n, err := d.PictureCoverage(ctx, 1); n != (PictureCount{Photos: 2, Checked: 2, Unchecked: 1}) || err != nil {
+		t.Errorf("coverage: %+v, %v; want 2 photos, 2 checked, 1 it can't tell", n, err)
 	}
 
 	// A newer version of the check redoes all; the old result stands until then.
 	want("with a newer decoder", paths(d.PicturesToCheck(ctx, 2)), "Archive/a.jpg", "Archive/b.jpg")
 	want("problems from the older one", paths(d.PictureProblems(ctx)), "Archive/a.jpg")
-	if _, checked, unchecked, _ := d.PictureCoverage(ctx, 2); checked != 0 || unchecked != 0 {
-		t.Errorf("coverage with a newer decoder: %d checked, %d unchecked; want none", checked, unchecked)
+	if n, _ := d.PictureCoverage(ctx, 2); n != (PictureCount{Photos: 2}) {
+		t.Errorf("coverage with a newer decoder: %+v; want none checked", n)
 	}
 	put(a, 2, PictureOK, "")
 	want("problems once redone", paths(d.PictureProblems(ctx)))
@@ -125,5 +126,69 @@ func TestPicturesSkipDamagedFiles(t *testing.T) {
 	}
 	if ps, err := d.PicturesToCheck(t.Context(), 1); err != nil || len(ps) != 1 {
 		t.Fatalf("to check: %+v, %v; want the photo, for its copy", ps, err)
+	}
+}
+
+// TestPicturesToTryAgain: a photo skipped because of an error, or whose
+// decoder was stopped, comes after those never tried, longest ago first.
+func TestPicturesToTryAgain(t *testing.T) {
+	d := openTest(t)
+	ctx := t.Context()
+	var shas []string
+	for i, name := range []string{"a", "b", "c", "d"} {
+		shas = append(shas, archivedAt(t, d, byte(i+1), "Archive/"+name+".jpg", 0))
+	}
+	want := func(when string, names ...string) {
+		t.Helper()
+		ps, err := d.PicturesToCheck(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, p := range ps {
+			got = append(got, p.RelPath[len("Archive/"):len("Archive/")+1])
+		}
+		if !slices.Equal(got, names) {
+			t.Errorf("%s: %v, want %v", when, got, names)
+		}
+	}
+	skip := func(i, hours int) {
+		t.Helper()
+		if err := d.SkipPicture(ctx, shas[i], t0.Add(time.Duration(hours)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put := func(i, hours int, verdict string, stopped bool) {
+		t.Helper()
+		if err := d.PutPictureCheck(ctx, PictureCheck{SHA256: shas[i], Decoder: 1, CheckedAt: t0.Add(time.Duration(hours) * time.Hour), Verdict: verdict, Stopped: stopped}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	skip(0, 2)
+	put(1, 1, PictureUnchecked, true)
+	want("one skipped, one stopped", "c", "d", "b", "a")
+	if n, err := d.PictureCoverage(ctx, 1); n != (PictureCount{Photos: 4, Checked: 1, Unchecked: 1, Skipped: 1}) || err != nil {
+		t.Errorf("coverage: %+v, %v", n, err)
+	}
+
+	// Damage found earlier stays listed when a later try is skipped.
+	put(2, 3, PicturePossible, true)
+	skip(2, 4)
+	if ps, err := d.PictureProblems(ctx); err != nil || len(ps) != 1 || ps[0].SHA256 != shas[2] {
+		t.Errorf("problems: %+v, %v; want the one found before it was skipped", ps, err)
+	}
+	if n, err := d.PictureCoverage(ctx, 1); n != (PictureCount{Photos: 4, Checked: 1, Unchecked: 1, Skipped: 2}) || err != nil {
+		t.Errorf("coverage: %+v, %v; want the skipped one no longer counted as checked", n, err)
+	}
+	put(0, 5, PictureOK, false)
+	put(1, 5, PictureOK, false)
+	want("two settled", "d", "c")
+
+	// The disk can't read a photo's only file: Silent damage's to try again,
+	// but still skipped here.
+	recordDamage(t, d, damagedFile(shas[2], "Archive/c.jpg", 3, 3000), t0)
+	want("a disk error", "d")
+	if n, err := d.PictureCoverage(ctx, 1); n != (PictureCount{Photos: 3, Checked: 2, Skipped: 1}) || err != nil {
+		t.Errorf("coverage after a disk error: %+v, %v", n, err)
 	}
 }

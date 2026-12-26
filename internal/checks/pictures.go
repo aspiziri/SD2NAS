@@ -3,6 +3,8 @@ package checks
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"slices"
@@ -25,7 +27,8 @@ const pictureDecoder = 1
 
 // PictureDecoder reads a photo's picture all the way through. Each method
 // returns nil when it could, or an error wrapping one of the errors thumbs
-// says decoding returns; any other fails the run (a missing tool).
+// says decoding returns. ErrUnavailable fails the run; for any other error the
+// photo is skipped.
 type PictureDecoder interface {
 	DecodeStrict(ctx context.Context, path string) error   // ffmpeg: JPEG, TIFF, GIF
 	DecodeGo(ctx context.Context, path string) error       // JPEG, PNG, TIFF, GIF
@@ -41,7 +44,7 @@ const (
 	whyPreview     = "preview"     // the preview inside a RAW file can't be decoded
 	whyTooLarge    = "too_large"   // unchecked: more pixels than SD2NAS decodes
 	whyUnsupported = "unsupported" // unchecked: a form of picture SD2NAS can't decode
-	whyTimeout     = "timeout"     // unchecked: the decoder took too long
+	whyTimeout     = "timeout"     // a decoder took too long or died: the next run tries again
 )
 
 // damagedPicturesCheck decodes every photo once per content hash. That
@@ -52,9 +55,9 @@ func damagedPicturesCheck() *check {
 	return &check{id: CheckDamagedPictures, title: "Damaged pictures", headers: true, decodes: true,
 		options: []option{{key: "minutes", def: 120, min: 10, max: 1440}},
 		run:     runDamagedPictures, stored: pictureFindings,
-		coverage: func(ctx context.Context, db *catalog.DB) (c Coverage, err error) {
-			c.Files, c.Checked, c.Unchecked, err = db.PictureCoverage(ctx, pictureDecoder)
-			return c, err
+		coverage: func(ctx context.Context, db *catalog.DB) (Coverage, error) {
+			n, err := db.PictureCoverage(ctx, pictureDecoder)
+			return Coverage{Files: n.Photos, Checked: n.Checked, Unchecked: n.Unchecked, Skipped: n.Skipped}, err
 		}}
 }
 
@@ -66,11 +69,11 @@ func runDamagedPictures(r *run) ([]Finding, error) {
 	if err != nil {
 		return nil, err
 	}
-	total, checked, _, err := r.s.db.PictureCoverage(r.dbctx, pictureDecoder)
+	n, err := r.s.db.PictureCoverage(r.dbctx, pictureDecoder)
 	if err != nil {
 		return nil, err
 	}
-	r.phaseFrom(PhaseDecoding, checked, total)
+	r.phaseFrom(PhaseDecoding, n.Checked, n.Photos)
 	l := &lister{r: r, dirty: true} // what an interrupted run stored but didn't list
 	r.paused = l.list
 	err = r.checkPictures(todo, l)
@@ -88,18 +91,26 @@ func runDamagedPictures(r *run) ([]Finding, error) {
 	return pictureFindings(r)
 }
 
+// maxFailed photos skipped in a row end a run: the disk is probably gone, and
+// each try can take it a minute.
+const maxFailed = 10
+
 // checkPictures checks the photos of todo until the run's time is up. Time
-// spent paused, or waiting for an import or promote, doesn't count.
+// spent paused, or waiting for an import or promote, doesn't count. A photo
+// an error keeps from being checked is skipped: the next run comes to it
+// after those never tried, so it holds up no other.
 func (r *run) checkPictures(todo []catalog.Picture, l *lister) error {
 	end := r.s.now().Add(time.Duration(r.intOpt("minutes")) * time.Minute)
-	for _, p := range todo {
+	failed := 0 // in a row
+	for i, p := range todo {
 		held := r.s.now()
 		if err := r.wait(); err != nil {
 			return err
 		}
 		end = end.Add(r.s.now().Sub(held))
 		if !r.s.now().Before(end) {
-			r.res.TimeUp = true
+			// With only stopped decoders left to try again, all is read.
+			r.res.TimeUp = slices.ContainsFunc(todo[i:], func(p catalog.Picture) bool { return p.Check.Decoder < pictureDecoder })
 			return nil
 		}
 		if l.due() {
@@ -107,8 +118,25 @@ func (r *run) checkPictures(todo []catalog.Picture, l *lister) error {
 				return err
 			}
 		}
-		if err := r.checkPicture(p, l); err != nil {
+		read, skip, err := r.checkPicture(p, l)
+		if err != nil {
 			return err
+		}
+		if skip != nil {
+			r.s.log.Warn("damaged pictures: photo skipped", "path", p.RelPath, "err", skip)
+			if err := r.s.db.SkipPicture(r.dbctx, p.SHA256, r.s.now()); err != nil {
+				return err
+			}
+		}
+		switch {
+		case skip == nil && read:
+			failed = 0
+		case skip == nil || errors.Is(skip, fs.ErrPermission): // no sign of trouble with the disk
+		default:
+			if failed++; failed == maxFailed {
+				return fmt.Errorf("%d photos in a row couldn't be read or decoded, so the run ended. Check that the disk is available. The last one was %s: %w",
+					failed, p.RelPath, skip)
+			}
 		}
 	}
 	return nil
@@ -117,11 +145,13 @@ func (r *run) checkPictures(todo []catalog.Picture, l *lister) error {
 // checkPicture checks photo p on the first of its files that holds the
 // content it should, and stores the result. That result is about the
 // content, so a file is read in full first: one that doesn't match its hash
-// is recorded as silent damage and says nothing about the photo.
-func (r *run) checkPicture(p catalog.Picture, l *lister) error {
+// is recorded as silent damage and says nothing about the photo. read says
+// that a file was read; skip is the error that kept p from being checked,
+// nil also when its files are gone, being changed or damaged.
+func (r *run) checkPicture(p catalog.Picture, l *lister) (read bool, skip, err error) {
 	files, err := r.s.db.ArchiveFilesOf(r.dbctx, p.SHA256)
 	if err != nil {
-		return err
+		return false, nil, err
 	}
 	slices.SortStableFunc(files, func(a, b catalog.ArchiveFile) int { // the asset's own path first
 		switch {
@@ -133,64 +163,120 @@ func (r *run) checkPicture(p catalog.Picture, l *lister) error {
 		return 1
 	})
 	for _, f := range files {
-		if f.Damaged {
+		if f.Damaged || r.s.held != nil && r.s.held(f.RelPath) {
 			continue
 		}
 		r.at(f.RelPath)
-		st, err := r.verify(f)
+		st, fault, err := r.readPicture(f, l)
 		if err != nil {
-			return err
+			return false, nil, err
 		}
-		if st == readDamaged {
-			l.dirty = true
+		if st != readNot {
+			r.res.Checked++
 		}
-		if st != readSame {
+		read = read || fault == nil && st != readNot
+		verdict, why := "", ""
+		if fault == nil && st == readSame {
+			if verdict, why, fault, err = r.judgeFile(f, l); err != nil {
+				return false, nil, err
+			}
+		}
+		if verdict == "" {
+			if skip == nil {
+				skip = fault
+			}
 			continue
 		}
-		verdict, why, err := r.s.judgePicture(r.ctx, r.s.abs(f.RelPath), f.Kind)
-		if errors.Is(err, fs.ErrNotExist) || !r.s.present(onDisk{rel: f.RelPath, size: f.Size, mtime: f.Mtime}, true) {
-			continue // it went away or was changed meanwhile: the indexer's
-		}
-		if err != nil && !diskError(err) {
-			return err
-		}
-		if err != nil || verdict == catalog.PictureDamaged || verdict == catalog.PicturePossible {
-			// Was that the photo, or the disk giving out since it was read?
-			st, err := r.s.verify(r.ctx, f)
-			if err != nil && !errors.Is(err, errUnreadable) {
-				return err
-			}
-			if err != nil || st != readSame {
-				l.dirty = l.dirty || st == readDamaged
-				continue
-			}
-			l.dirty = true
-			r.s.log.Warn("picture damaged", "path", f.RelPath, "verdict", verdict, "why", why)
-		}
 		if err := r.s.db.PutPictureCheck(r.dbctx, catalog.PictureCheck{SHA256: p.SHA256, Decoder: pictureDecoder,
-			CheckedAt: r.s.now(), Verdict: verdict, Detail: why}); err != nil {
-			return err
+			CheckedAt: r.s.now(), Verdict: verdict, Detail: why, Stopped: slices.Contains(strings.Split(why, ","), whyTimeout)}); err != nil {
+			return false, nil, err
 		}
-		r.step(f.RelPath)
-		return nil
+		if p.Check.Decoder < pictureDecoder { // else it counted as done before
+			r.step(f.RelPath)
+		}
+		return true, nil, nil
 	}
-	return nil // none can be read now: the next run tries again
+	return read, skip, nil // none can be read now: the next run tries again
+}
+
+// readPicture reads f in full. fault is an error that kept it from being
+// read; err ends the run.
+func (r *run) readPicture(f catalog.ArchiveFile, l *lister) (st readState, fault, err error) {
+	st, found, err := r.s.readFile(r.ctx, f)
+	switch {
+	case errors.Is(err, errUnreadable):
+		return readNot, err, nil
+	case err != nil:
+		return readNot, nil, err
+	case st == readDamaged:
+		l.dirty = true
+		if found == "" {
+			fault = errors.New("a disk error")
+		}
+	case st == readNot:
+		fault, err = r.missing(f)
+	}
+	return st, fault, err
+}
+
+// missing says why f isn't there as catalogued: nil when it went away or was
+// changed, which is the indexer's; fault when that can't be told; err when
+// all of Archive/ is gone.
+func (r *run) missing(f catalog.ArchiveFile) (fault, err error) {
+	switch r.s.look(onDisk{rel: f.RelPath, size: f.Size, mtime: f.Mtime}, true) {
+	case unfitGone:
+		return nil, r.s.archiveThere()
+	case unfitUnread:
+		_, fault = os.Lstat(r.s.abs(f.RelPath))
+	}
+	return fault, nil
+}
+
+// judgeFile judges the photo in f, which was just read and holds the content
+// it should. No verdict: f says nothing now, because of fault or because it
+// was changed or damaged meanwhile.
+func (r *run) judgeFile(f catalog.ArchiveFile, l *lister) (verdict, why string, fault, err error) {
+	verdict, why, fault = r.s.judgePicture(r.ctx, r.s.abs(f.RelPath), f.Kind)
+	switch {
+	case r.ctx.Err() != nil:
+		return "", "", nil, r.ctx.Err()
+	case errors.Is(fault, thumbs.ErrUnavailable):
+		return "", "", nil, fault
+	case !r.s.present(onDisk{rel: f.RelPath, size: f.Size, mtime: f.Mtime}, true):
+		fault, err = r.missing(f)
+		return "", "", fault, err
+	case fault == nil && verdict != catalog.PictureDamaged && verdict != catalog.PicturePossible,
+		fault != nil && !diskError(fault):
+		return verdict, why, fault, nil
+	}
+	// Was that the photo, or the disk giving out since it was read?
+	st, again, err := r.readPicture(f, l)
+	if err != nil || again != nil || st != readSame {
+		return "", "", again, err
+	}
+	if fault != nil { // the disk, but it passed
+		return "", "", fault, nil
+	}
+	l.dirty = true
+	r.s.log.Warn("picture damaged", "path", f.RelPath, "verdict", verdict, "why", why)
+	return verdict, why, nil, nil
 }
 
 // judgePicture reads the photo at path all the way through and returns a
 // verdict (catalog.Picture…) with the reasons for it. An error isn't about
 // the picture.
 func (s *Service) judgePicture(ctx context.Context, path string, kind media.Kind) (verdict, why string, err error) {
-	f, err := os.Open(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return "", "", err
 	}
-	defer f.Close()
-	fi, err := f.Stat()
+	defer file.Close()
+	fi, err := file.Stat()
 	if err != nil {
 		return "", "", err
 	}
 	size := fi.Size()
+	f := stoppable{ctx, file}
 	format, err := formatOf(f, size)
 	if err != nil {
 		return "", "", err
@@ -208,11 +294,25 @@ func (s *Service) judgePicture(ctx context.Context, path string, kind media.Kind
 	return s.judgeImage(ctx, f, size, path, format)
 }
 
+// stoppable is a reader that a stop of the run ends, so that no scan of a
+// large file holds it up.
+type stoppable struct {
+	ctx context.Context
+	r   io.ReaderAt
+}
+
+func (s stoppable) ReadAt(b []byte, off int64) (int, error) {
+	if err := s.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return s.r.ReadAt(b, off)
+}
+
 // judgeImage judges a JPEG, TIFF or GIF. Go decodes it only when something
 // is wrong, or first for TIFF and GIF, which ffmpeg knows less well.
-func (s *Service) judgeImage(ctx context.Context, f *os.File, size int64, path string, format picFormat) (string, string, error) {
+func (s *Service) judgeImage(ctx context.Context, f io.ReaderAt, size int64, path string, format picFormat) (string, string, error) {
 	var (
-		gap           bool
+		gap, fax      bool
 		err           error
 		first, second = s.decoder.DecodeStrict, s.decoder.DecodeGo
 	)
@@ -220,7 +320,7 @@ func (s *Service) judgeImage(ctx context.Context, f *os.File, size int64, path s
 	case picJPEG:
 		gap, err = jpegGap(f, size)
 	case picTIFF:
-		gap, err = tiffGap(f, size)
+		gap, fax, err = tiffGap(f, size)
 		first, second = second, first
 	case picGIF:
 		first, second = second, first
@@ -228,22 +328,31 @@ func (s *Service) judgeImage(ctx context.Context, f *os.File, size int64, path s
 	if err != nil {
 		return "", "", err
 	}
-	a, err := decoded(first(ctx, path))
+	decode := func(by func(context.Context, string) error) (decoding, error) {
+		d, err := decoded(by(ctx, path))
+		if d.bad && fax { // neither decoder knows all kinds of fax compression
+			d = decoding{why: whyUnsupported}
+		}
+		return d, err
+	}
+	a, err := decode(first)
 	if err != nil {
 		return "", "", err
 	}
 	if a.why == whyTooLarge || a.ok && !gap {
 		return a.verdict()
 	}
-	b, err := decoded(second(ctx, path))
+	b, err := decode(second)
 	if err != nil {
 		return "", "", err
 	}
+	// A listed photo is tried again when one of the two never had its say.
+	stopped := a.why == whyTimeout || b.why == whyTimeout
 	switch {
 	case a.bad && (b.bad || gap) || b.bad && gap:
 		return catalog.PictureDamaged, whys(whyDecode, a.bad || b.bad, whyGap, gap), nil
 	case gap:
-		return catalog.PicturePossible, whyGap, nil
+		return catalog.PicturePossible, whys(whyGap, true, whyTimeout, stopped), nil
 	case format != picJPEG && b.ok: // Go's TIFF and GIF decoders know fewer forms
 		return catalog.PictureOK, "", nil
 	case a.bad && b.ok:
@@ -251,14 +360,14 @@ func (s *Service) judgeImage(ctx context.Context, f *os.File, size int64, path s
 	case a.bad: // the second can't tell: it may well be a form neither knows
 		return b.verdict()
 	case b.bad && (a.why != whyUnsupported || format == picJPEG):
-		return catalog.PicturePossible, whyDecode, nil
+		return catalog.PicturePossible, whys(whyDecode, true, whyTimeout, stopped), nil
 	}
 	return a.verdict()
 }
 
 // judgePNG judges a PNG: its own checksums tell damage from a form that Go
 // objects to.
-func (s *Service) judgePNG(ctx context.Context, f *os.File, size int64, path string) (string, string, error) {
+func (s *Service) judgePNG(ctx context.Context, f io.ReaderAt, size int64, path string) (string, string, error) {
 	bad, err := pngBadCRC(f, size)
 	if err != nil {
 		return "", "", err
@@ -275,7 +384,7 @@ func (s *Service) judgePNG(ctx context.Context, f *os.File, size int64, path str
 
 // judgeHEIC judges an HEIC photo. The rules were only tried on photos
 // damaged on purpose, so nothing here is more than possible damage.
-func (s *Service) judgeHEIC(ctx context.Context, f *os.File, size int64, path string) (string, string, error) {
+func (s *Service) judgeHEIC(ctx context.Context, f io.ReaderAt, size int64, path string) (string, string, error) {
 	bad, err := heicBad(f, size)
 	if err != nil {
 		return "", "", err
@@ -293,7 +402,7 @@ func (s *Service) judgeHEIC(ctx context.Context, f *os.File, size int64, path st
 // judgeRAW judges a RAW file by the gaps in its data and its previews. The
 // RAW picture itself isn't decoded, so nothing here is more than possible
 // damage, and "ok" doesn't mean the RAW data is.
-func (s *Service) judgeRAW(ctx context.Context, f *os.File, size int64, path string, format picFormat) (string, string, error) {
+func (s *Service) judgeRAW(ctx context.Context, f io.ReaderAt, size int64, path string, format picFormat) (string, string, error) {
 	gap, looked, err := rawGap(f, size, format)
 	if err != nil {
 		return "", "", err

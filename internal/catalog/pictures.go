@@ -21,13 +21,15 @@ const (
 	PictureUnchecked = "unchecked" // SD2NAS can't tell: format not supported, too large, took too long
 )
 
-// PictureCheck is the result for one content hash.
+// PictureCheck is the result for one content hash. Stopped: a decoder was
+// stopped before it finished, so the photo is tried again.
 type PictureCheck struct {
 	SHA256    string
 	Decoder   int // the version of the check that wrote it
 	CheckedAt time.Time
 	Verdict   string
 	Detail    string // codes owned by internal/checks
+	Stopped   bool
 }
 
 // Picture is a photo the check covers, with its result; a zero Check: none yet.
@@ -39,11 +41,14 @@ type Picture struct {
 // pictures is every photo the damaged pictures check covers: an archived
 // image or RAW file that Broken files doesn't list, with at least one file
 // in the archive that isn't known to be damaged (Silent damage lists those).
-var pictures = `assets a LEFT JOIN picture_checks p ON p.sha256 = a.sha256
+var pictures = allPictures + ` AND ` + goodFile
+
+const allPictures = `assets a LEFT JOIN picture_checks p ON p.sha256 = a.sha256
 	WHERE a.state = 'archived' AND a.kind IN ('image','raw') AND a.rel_path >= 'Archive/' AND a.rel_path < 'Archive0'
-	AND NOT EXISTS (SELECT 1 FROM asset_meta m WHERE m.sha256 = a.sha256 AND m.problem != '')
-	AND (NOT ` + damagedAt("a") + ` OR EXISTS (SELECT 1 FROM archive_copies c WHERE c.sha256 = a.sha256
-		AND c.rel_path >= 'Archive/' AND c.rel_path < 'Archive0' AND NOT ` + damagedAt("c") + `))`
+	AND NOT EXISTS (SELECT 1 FROM asset_meta m WHERE m.sha256 = a.sha256 AND m.problem != '')`
+
+var goodFile = `(NOT ` + damagedAt("a") + ` OR EXISTS (SELECT 1 FROM archive_copies c WHERE c.sha256 = a.sha256
+	AND c.rel_path >= 'Archive/' AND c.rel_path < 'Archive0' AND NOT ` + damagedAt("c") + `))`
 
 // PutPictureCheck stores c, replacing an earlier result for the same content.
 func (d *DB) PutPictureCheck(ctx context.Context, c PictureCheck) error {
@@ -51,44 +56,66 @@ func (d *DB) PutPictureCheck(ctx context.Context, c PictureCheck) error {
 	if err != nil {
 		return err
 	}
-	if _, err := d.db.ExecContext(ctx, `INSERT INTO picture_checks (sha256, decoder, checked_at, verdict, detail) VALUES (?,?,?,?,?)
+	again := ""
+	if c.Stopped {
+		again = "stopped"
+	}
+	if _, err := d.db.ExecContext(ctx, `INSERT INTO picture_checks (sha256, decoder, checked_at, verdict, detail, again) VALUES (?,?,?,?,?,?)
 		ON CONFLICT(sha256) DO UPDATE SET decoder = excluded.decoder, checked_at = excluded.checked_at,
-		verdict = excluded.verdict, detail = excluded.detail`,
-		sha, c.Decoder, formatTime(c.CheckedAt), c.Verdict, c.Detail); err != nil {
+		verdict = excluded.verdict, detail = excluded.detail, again = excluded.again`,
+		sha, c.Decoder, formatTime(c.CheckedAt), c.Verdict, c.Detail, again); err != nil {
 		return fmt.Errorf("put picture check %s: %w", c.SHA256, err)
 	}
 	return nil
 }
 
+// SkipPicture records that an error kept the photo with content sha from
+// being checked at now: later runs come to it after those they never tried.
+// It is no result: what an earlier one found stays listed.
+func (d *DB) SkipPicture(ctx context.Context, sha string, now time.Time) error {
+	b, err := hexToBlob(sha)
+	if err != nil {
+		return err
+	}
+	if _, err := d.db.ExecContext(ctx, `INSERT INTO picture_checks (sha256, decoder, checked_at, verdict, again) VALUES (?,0,?,'unchecked','error')
+		ON CONFLICT(sha256) DO UPDATE SET decoder = 0, checked_at = excluded.checked_at, again = 'error'`, b, formatTime(now)); err != nil {
+		return fmt.Errorf("skip picture %s: %w", sha, err)
+	}
+	return nil
+}
+
 // PicturesToCheck returns the photos without a result from decoder or a
-// newer version, by path.
+// newer version, by path; then those to try again, tried longest ago first.
 func (d *DB) PicturesToCheck(ctx context.Context, decoder int) ([]Picture, error) {
-	return d.pictures(ctx, "pictures to check", "AND (p.sha256 IS NULL OR p.decoder < ?)", decoder)
+	// Those never tried have no time here, and NULL sorts first.
+	return d.pictures(ctx, "pictures to check", `AND (p.sha256 IS NULL OR p.decoder < ? OR p.again != '')
+		ORDER BY CASE WHEN p.again != '' THEN p.checked_at END, a.rel_path`, decoder)
 }
 
 // PictureProblems returns the photos whose picture is damaged or possibly
 // damaged, by path; a result from an older version counts until it is replaced.
 func (d *DB) PictureProblems(ctx context.Context) ([]Picture, error) {
-	return d.pictures(ctx, "picture problems", "AND p.verdict IN ('damaged','possible')")
+	return d.pictures(ctx, "picture problems", "AND p.verdict IN ('damaged','possible') ORDER BY a.rel_path")
 }
 
 func (d *DB) pictures(ctx context.Context, what, where string, args ...any) ([]Picture, error) {
 	rows, err := d.db.QueryContext(ctx, `SELECT a.sha256, a.size, a.kind, a.capture_time, a.tz_offset, a.state,
-		a.rel_path, a.mtime, a.first_ingest, a.updated_at, p.decoder, p.checked_at, p.verdict, p.detail
-		FROM `+pictures+" "+where+" ORDER BY a.rel_path", args...)
+		a.rel_path, a.mtime, a.first_ingest, a.updated_at, p.decoder, p.checked_at, p.verdict, p.detail, p.again
+		FROM `+pictures+" "+where, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	var out []Picture
 	for rows.Next() {
 		var (
-			x                        Picture
-			decoder                  sql.NullInt64
-			checked, verdict, detail sql.NullString
+			x                               Picture
+			decoder                         sql.NullInt64
+			checked, verdict, detail, again sql.NullString
 		)
-		x.Asset, err = scanAsset(scanMore{rows, []any{&decoder, &checked, &verdict, &detail}})
+		x.Asset, err = scanAsset(scanMore{rows, []any{&decoder, &checked, &verdict, &detail, &again}})
 		if err == nil && decoder.Valid {
-			x.Check = PictureCheck{SHA256: x.SHA256, Decoder: int(decoder.Int64), Verdict: verdict.String, Detail: detail.String}
+			x.Check = PictureCheck{SHA256: x.SHA256, Decoder: int(decoder.Int64), Verdict: verdict.String, Detail: detail.String,
+				Stopped: again.String == "stopped"}
 			x.Check.CheckedAt, err = parseTime(checked.String)
 		}
 		if err != nil {
@@ -110,14 +137,21 @@ type scanMore struct {
 
 func (m scanMore) Scan(dst ...any) error { return m.s.Scan(append(dst, m.more...)...) }
 
-// PictureCoverage returns how many photos the damaged pictures check covers,
-// how many of them have a result from decoder or newer, and for how many
-// that result is that SD2NAS can't tell.
-func (d *DB) PictureCoverage(ctx context.Context, decoder int) (photos, checked, unchecked int, err error) {
-	if err := d.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN p.decoder >= ? THEN 1 END),
-		COUNT(CASE WHEN p.decoder >= ? AND p.verdict = 'unchecked' THEN 1 END) FROM `+pictures, decoder, decoder).
-		Scan(&photos, &checked, &unchecked); err != nil {
-		return 0, 0, 0, fmt.Errorf("picture coverage: %w", err)
+// PictureCount is how far the damaged pictures check is.
+type PictureCount struct {
+	Photos    int // the photos it covers
+	Checked   int // of those, with a result
+	Unchecked int // of those with a result, that it can't tell
+	Skipped   int // photos the last try skipped because of an error, those whose only file the disk can't read included
+}
+
+// PictureCoverage counts the photos; only results from decoder or newer count.
+func (d *DB) PictureCoverage(ctx context.Context, decoder int) (n PictureCount, err error) {
+	if err := d.db.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN good THEN 1 END), COUNT(CASE WHEN good AND decoder >= ? THEN 1 END),
+		COUNT(CASE WHEN good AND decoder >= ? AND verdict = 'unchecked' THEN 1 END), COUNT(CASE WHEN again = 'error' THEN 1 END)
+		FROM (SELECT p.decoder, p.verdict, p.again, `+goodFile+` AS good FROM `+allPictures+`)`, decoder, decoder).
+		Scan(&n.Photos, &n.Checked, &n.Unchecked, &n.Skipped); err != nil {
+		return PictureCount{}, fmt.Errorf("picture coverage: %w", err)
 	}
-	return photos, checked, unchecked, nil
+	return n, nil
 }

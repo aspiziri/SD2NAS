@@ -2,9 +2,11 @@ package checks
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"hash/crc32"
 	"io"
+	"slices"
 
 	"github.com/aspiziri/SD2NAS/internal/media"
 )
@@ -37,13 +39,21 @@ func hasGap(r io.ReaderAt, size int64, data []span, ends bool) (bool, error) {
 	if len(data) == 0 {
 		return false, nil
 	}
+	data = disjoint(data)
 	found := false
-	judge := func(run span) {
+	judge := func(run span) { // the runs come in order
+
 		from, to := (run.from+sector-1)/sector*sector, run.to/sector*sector
 		if to-from < gapMin || from-run.from > gapSlack || run.to-to > gapSlack {
 			return
 		}
+		for len(data) > 0 && data[0].to <= from {
+			data = data[1:] // before this gap, so before the next ones too
+		}
 		for _, d := range data {
+			if d.from >= to {
+				return
+			}
 			lo, hi := max(from, d.from), min(to, d.to)
 			if hi-lo >= sector && (ends || d.to-hi > gapSlack || hi-lo >= padMin) {
 				found = true
@@ -83,6 +93,25 @@ func hasGap(r io.ReaderAt, size int64, data []span, ends bool) (bool, error) {
 		judge(span{start, size})
 	}
 	return found, nil
+}
+
+// disjoint returns data in order, with pieces that overlap made one: a file
+// can name the same bytes many times over. Pieces that only touch stay
+// apart, since each may end in padding.
+func disjoint(data []span) []span {
+	data = slices.SortedFunc(slices.Values(data), func(a, b span) int { return cmp.Compare(a.from, b.from) })
+	n := 0
+	for _, d := range data {
+		switch {
+		case d.to <= d.from:
+		case n > 0 && d.from < data[n-1].to:
+			data[n-1].to = max(data[n-1].to, d.to)
+		default:
+			data[n] = d
+			n++
+		}
+	}
+	return data[:n]
 }
 
 // picture formats, by what a file starts with.
@@ -169,19 +198,22 @@ func rawGap(r io.ReaderAt, size int64, format picFormat) (gap, ok bool, err erro
 }
 
 // tiffGap looks for a gap in the compressed picture data of a TIFF photo.
-// Uncompressed data may well be zeros: that is black.
-func tiffGap(r io.ReaderAt, size int64) (bool, error) {
+// Uncompressed data may well be zeros: that is black. fax says that some of
+// it is fax-compressed (black and white scans).
+func tiffGap(r io.ReaderAt, size int64) (gap, fax bool, err error) {
 	t, h, err := walkTIFF(r, size)
 	if err != nil || h.Problem != "" {
-		return false, err
+		return false, false, err
 	}
 	var data []span
 	for _, p := range t.data {
 		if p.compression > 1 {
 			data = append(data, p.span)
 		}
+		fax = fax || p.compression >= 2 && p.compression <= 4
 	}
-	return hasGap(r, size, data, false)
+	gap, err = hasGap(r, size, data, false)
+	return gap, fax, err
 }
 
 // heicBad looks for what can't be in an HEIC file's HEVC data: a gap, or

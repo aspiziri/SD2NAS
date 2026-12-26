@@ -8,7 +8,9 @@ import (
 	"image/jpeg"
 	gopng "image/png"
 	"math/rand"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/aspiziri/SD2NAS/internal/media"
 )
@@ -140,7 +142,7 @@ func TestTIFFGaps(t *testing.T) {
 		{"compressed with a gap", tiffOf(bad, 5), true, true},
 		{"uncompressed with a black part", tiffOf(bad, 1), false, true},
 	} {
-		if got, err := tiffGap(bytes.NewReader(tc.b), int64(len(tc.b))); err != nil || got != tc.tiff {
+		if got, _, err := tiffGap(bytes.NewReader(tc.b), int64(len(tc.b))); err != nil || got != tc.tiff {
 			t.Errorf("%s, a photo: %v, %v; want %v", tc.name, got, err, tc.tiff)
 		}
 		if got, ok, err := rawGap(bytes.NewReader(tc.b), int64(len(tc.b)), picTIFF); err != nil || !ok || got != tc.raw {
@@ -205,5 +207,45 @@ func TestPNGBadCRC(t *testing.T) {
 	ihdr := len(pngSig) + 25
 	if bad(append(append(bytes.Clone(good[:ihdr]), note...), good[ihdr:]...)) {
 		t.Error("a wrong checksum outside the picture is called damage")
+	}
+}
+
+// TestHasGapOverlappingPieces: pieces a crafted file names many times over
+// are looked at once, and those that only touch keep their padding.
+func TestHasGapOverlappingPieces(t *testing.T) {
+	const k = 1 << 10
+	got := disjoint([]span{{50, 60}, {0, 10}, {5, 20}, {0, 10}, {20, 30}, {52, 55}, {70, 70}})
+	if want := []span{{0, 20}, {20, 30}, {50, 60}}; !slices.Equal(got, want) {
+		t.Errorf("disjoint: %v, want %v", got, want)
+	}
+	b := blank(data(256*k), 56*k, 8*k)
+	for _, tc := range []struct {
+		name string
+		in   []span
+		want bool
+	}{
+		{"padding between two strips", []span{{64 * k, 128 * k}, {0, 64 * k}}, false},
+		{"inside the second of two that overlap", []span{{40 * k, 128 * k}, {0, 50 * k}}, true},
+		{"unsorted, the last one hit", []span{{200 * k, 210 * k}, {0, 10 * k}, {50 * k, 70 * k}}, true},
+	} {
+		if got, err := hasGap(bytes.NewReader(b), int64(len(b)), tc.in, false); err != nil || got != tc.want {
+			t.Errorf("%s: %v, %v; want %v", tc.name, got, err, tc.want)
+		}
+	}
+
+	// 4,000 gaps and a million pieces none of them is in.
+	b = bytes.Repeat(append(make([]byte, 4*k), bytes.Repeat([]byte{1}, 4*k)...), 4000)
+	var in []span
+	for off := int64(0); off < int64(len(b)); off += 8 * k {
+		for i := range int64(250) {
+			in = append(in, span{off + 4*k + 2*i, off + 4*k + 2*i + 1})
+		}
+	}
+	start := time.Now()
+	if got, err := hasGap(bytes.NewReader(b), int64(len(b)), in, true); got || err != nil {
+		t.Errorf("many pieces: %v, %v", got, err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("many pieces took %v", d)
 	}
 }

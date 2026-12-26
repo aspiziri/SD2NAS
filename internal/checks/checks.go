@@ -160,6 +160,7 @@ type Coverage struct {
 	Files     int `json:"files"`               // silent damage: files under Archive/, copies included; damaged pictures: photos, each content once
 	Checked   int `json:"checked"`             // of those, read in full at least once since they were indexed; photos with a result
 	Unchecked int `json:"unchecked,omitempty"` // damaged pictures: of Checked, photos SD2NAS can't decode (format, size, time)
+	Skipped   int `json:"skipped,omitempty"`   // damaged pictures: photos an error kept from being checked when last tried
 }
 
 // Progress is the running check, or the running purge.
@@ -814,11 +815,8 @@ func (r *run) start() ([]Finding, error) {
 	if err := r.wait(); err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(filepath.Join(r.s.photos, ArchiveDir)); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, errors.New("Archive/ isn't there. Is the photos share mounted?")
-		}
-		return nil, fmt.Errorf("Archive/ can't be read: %w", err)
+	if err := r.s.archiveThere(); err != nil {
+		return nil, err
 	}
 	if r.c.headers {
 		if err := r.readHeaders(); err != nil {
@@ -826,6 +824,18 @@ func (r *run) start() ([]Finding, error) {
 		}
 	}
 	return r.c.run(r)
+}
+
+// archiveThere returns an error for the owner when Archive/ can't be reached.
+func (s *Service) archiveThere() error {
+	_, err := os.Stat(filepath.Join(s.photos, ArchiveDir))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return errors.New("Archive/ isn't there. Is the photos share mounted?")
+	case err != nil:
+		return fmt.Errorf("Archive/ can't be read: %w", err)
+	}
+	return nil
 }
 
 // phase moves the running check to phase p with total steps (0: unknown).
