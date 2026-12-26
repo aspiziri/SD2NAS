@@ -19,7 +19,8 @@ import (
 // differ by the time zone. Where the photos say which zone the camera was
 // set to, the rest of the difference is the clock's error, but one that
 // another time zone explains is only possible: the clock was probably right
-// for another place. Where they don't, a difference that some zone explains
+// for another place. So is one of exactly a day, or one the photos agree on
+// too loosely. Where they don't, a difference that some zone explains
 // is what a right clock looks like and isn't listed, so a clock wrong by
 // whole hours can't be noticed. One that no zone explains is possible.
 const CheckGPSClock = "gps_clock"
@@ -27,6 +28,8 @@ const CheckGPSClock = "gps_clock"
 // Reasons of a GPS clock finding.
 const (
 	clockWrong  = "clock"   // the photos name their zone, and no other explains the difference
+	clockLoose  = "loose"   // possible: the same, but they agree too little on how far (old GPS fixes look like this)
+	clockDay    = "day"     // possible: exactly a day, which a GPS date written in local time looks like
 	clockZone   = "zone"    // possible: another zone explains it
 	clockNoZone = "no_zone" // possible: the photos name no zone, and none explains it
 )
@@ -34,6 +37,10 @@ const (
 const (
 	// minGPS is how many photos with a GPS time of their own a camera needs in a folder.
 	minGPS = 3
+	// sureGPS: a clock is wrong for certain only if minGPS of them agree this
+	// closely on how far. Photos taken a while after the last fix are off by
+	// how old it was, and a few of those easily agree to within GPSTolerance.
+	sureGPS = time.Minute
 	// gpsReceiverOff: a camera this far ahead of GPS time has a wrong
 	// receiver, not a wrong clock. GPS counts 1,024 weeks and starts again,
 	// so an old one is 19.6 years behind; one that never had a fix says 1980.
@@ -45,6 +52,7 @@ type ClockOff struct {
 	Seconds int64 `json:"seconds"`         // how far ahead of GPS time (negative: behind); no_zone: of UTC, the camera's zone included
 	Least   int64 `json:"least,omitempty"` // no_zone: how far off it was at least, whatever its zone (seconds)
 	GPS     int   `json:"gps"`             // photos with GPS time
+	Off     int   `json:"off"`             // of those, the ones off by Seconds: what Shift times corrects
 	Photos  int   `json:"photos"`          // the camera's dated photos in the folder
 }
 
@@ -111,10 +119,17 @@ func runGPSClock(r *run) ([]Finding, error) {
 		if !ok {
 			continue
 		}
-		off.GPS, off.Photos = len(g.dated), g.photos
+		var wrong []datedFile
+		for i, t := range g.times {
+			if t.left(reason, off) == "" {
+				wrong = append(wrong, g.dated[i])
+			}
+		}
+		off.GPS, off.Off, off.Photos = len(g.dated), len(wrong), g.photos
 		slices.SortFunc(g.dated, byDate)
+		slices.SortFunc(wrong, byDate)
 		out = append(out, Finding{Key: key, Folder: g.folder, Reason: reason, Possible: reason != clockWrong, Members: []Member{},
-			Clock: &off, Cameras: cameras(g.dated), Samples: samples(g.dated)})
+			Clock: &off, Cameras: cameras(g.dated), Samples: samples(wrong)})
 	}
 	return out, nil
 }
@@ -165,9 +180,16 @@ func judgeClock(times []clockTime) (reason string, off ClockOff, ok bool) {
 		}
 	}
 	for reason, ds := range by {
-		same := sameAmount(ds)
+		same := sameAmount(ds, media.GPSTolerance)
 		if 2*len(same) <= len(fixes) {
 			continue
+		}
+		if reason == clockWrong {
+			if sure := sameAmount(same, sureGPS); len(sure) >= minGPS {
+				same = sure
+			} else {
+				reason = clockLoose
+			}
 		}
 		d := same[len(same)/2]
 		off = ClockOff{Seconds: int64(d / time.Second)}
@@ -189,19 +211,49 @@ func (t clockTime) reason() string {
 		return clockZone
 	case fits:
 		return ""
+	case t.zoned && ((t.wall-t.zone).Abs()-24*time.Hour).Abs() <= media.GPSTolerance:
+		return clockDay
 	case t.zoned:
 		return clockWrong
 	}
 	return clockNoZone
 }
 
-// sameAmount is the most of ds that lie within GPSTolerance of each other, in order.
-func sameAmount(ds []time.Duration) []time.Duration {
+// Why Shift times leaves a photo with GPS time alone.
+const (
+	leftAgrees = "Its time already agrees with GPS time."
+	leftFits   = "It gives no time zone, and its time fits one, so its clock may have been right."
+	leftOther  = "Its clock was off by a different amount."
+)
+
+// left says why a finding of off, for reason, isn't about the photo;
+// "" = the photo is off by that amount.
+func (t clockTime) left(reason string, off ClockOff) string {
+	amount := time.Duration(off.Seconds) * time.Second
+	miss := (t.wall - t.zone - amount).Abs()
+	switch {
+	case t.zoned && (t.wall-t.zone).Abs() <= media.GPSTolerance:
+		return leftAgrees
+	case !t.zoned && zoneMiss(t.wall) <= media.GPSTolerance:
+		return leftFits
+	case reason == clockNoZone: // the amount is off UTC
+		miss = (t.wall - amount).Abs()
+	case !t.zoned: // whatever its zone was
+		miss = zoneMiss(t.wall - amount)
+	}
+	if miss > media.GPSTolerance {
+		return leftOther
+	}
+	return ""
+}
+
+// sameAmount is the most of ds that lie within d of each other, in order.
+func sameAmount(ds []time.Duration, d time.Duration) []time.Duration {
 	slices.Sort(ds)
 	var best []time.Duration
 	from := 0
 	for to := range ds {
-		for ds[to]-ds[from] > media.GPSTolerance {
+		for ds[to]-ds[from] > d {
 			from++
 		}
 		if to-from+1 > len(best) {

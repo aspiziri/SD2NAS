@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -62,6 +63,12 @@ func TestJudgeClock(t *testing.T) {
 	same := func(n int, ahead time.Duration, zone string) []photo {
 		return slices.Repeat([]photo{{ahead, zone}}, n)
 	}
+	each := func(zone string, ahead ...time.Duration) (out []photo) {
+		for _, d := range ahead {
+			out = append(out, photo{d, zone})
+		}
+		return out
+	}
 	for name, c := range map[string]struct {
 		photos []photo
 		reason string // "" = nothing to list
@@ -77,7 +84,14 @@ func TestJudgeClock(t *testing.T) {
 		"a half-hour zone":               {same(5, 5*h+30*mn, "+02:00"), clockZone, ClockOff{Seconds: 210 * 60}},
 		"a 45-minute zone":               {same(5, 5*h+45*mn, "+02:00"), clockZone, ClockOff{Seconds: 225 * 60}},
 		"whole hours no zone is":         {same(5, 20*h, "+02:00"), clockWrong, ClockOff{Seconds: 18 * 3600}},
-		"a day":                          {same(5, 26*h, "+02:00"), clockWrong, ClockOff{Seconds: 86400}},
+		"a day":                          {same(5, 26*h, "+02:00"), clockDay, ClockOff{Seconds: 86400}},
+		"a day behind, and 4 min":        {same(5, -22*h-4*mn, "+02:00"), clockDay, ClockOff{Seconds: -86400 - 4*60}},
+		"a day and six minutes":          {same(5, 26*h+6*mn, "+02:00"), clockWrong, ClockOff{Seconds: 86400 + 6*60}},
+		"two days":                       {same(5, 50*h, "+02:00"), clockWrong, ClockOff{Seconds: 2 * 86400}},
+		"old fixes, loosely alike":       {each("+02:00", 2*h+11*mn, 2*h+13*mn, 2*h+15*mn), clockLoose, ClockOff{Seconds: 13 * 60}},
+		"old fixes, two of them close":   {each("+02:00", 2*h+11*mn, 2*h+11*mn+30*time.Second, 2*h+14*mn), clockLoose, ClockOff{Seconds: 11*60 + 30}},
+		"old fixes among right ones":     {each("+02:00", 2*h, 2*h+12*mn, 2*h+15*mn), clockLoose, ClockOff{Seconds: 15 * 60}},
+		"three close, two a little off":  {each("+02:00", 3*h+12*mn, 3*h+12*mn+30*time.Second, 3*h+13*mn, 3*h+15*mn, 3*h+16*mn+50*time.Second), clockWrong, ClockOff{Seconds: 72*60 + 30}},
 		"no zone given, right in one":    {same(5, 2*h, ""), "", ClockOff{}},
 		"no zone given, half an hour":    {same(5, -3*h-30*mn-2*mn, ""), "", ClockOff{}},
 		"no zone given, 45 minutes":      {same(5, 5*h+45*mn, ""), "", ClockOff{}},
@@ -185,7 +199,7 @@ func TestGPSClock(t *testing.T) {
 		t.Fatalf("findings = %+v", got)
 	}
 	f := got[coast+"\n"+canon]
-	if f.Possible || f.Reason != clockWrong || f.Folder != coast || f.Clock == nil || *f.Clock != (ClockOff{Seconds: 72 * 60, GPS: 4, Photos: 5}) ||
+	if f.Possible || f.Reason != clockWrong || f.Folder != coast || f.Clock == nil || *f.Clock != (ClockOff{Seconds: 72 * 60, GPS: 4, Off: 4, Photos: 5}) ||
 		len(f.Cameras) != 1 || f.Cameras[0] != (Camera{Camera: canon, Files: 4, From: "2018-07-21", To: "2018-07-21"}) || len(f.Samples) != 4 {
 		t.Errorf("the wrong clock = %+v, %+v", f, f.Clock)
 	}
@@ -283,6 +297,130 @@ func TestShiftKeepsGPSTime(t *testing.T) {
 	after := map[string]any{"XMP:XMP-exif:GPSDateTime": "2018:07:21 13:00:00Z", "EXIF:GPS:GPSDateStamp": "2018:07:21", "EXIF:GPS:GPSLatitude": "1"}
 	if got := gpsMoved(before, after); len(got) != 1 || !strings.Contains(got[0], "XMP-exif:GPSDateTime") {
 		t.Errorf("moved: %v", got)
+	}
+}
+
+// Shift times corrects only the photos that show the finding's difference:
+// one whose own GPS time agrees, or is off by another amount, stays. One
+// with no GPS time to go by is shifted, and marked.
+func TestShiftClockLeavesTheRest(t *testing.T) {
+	const canon = "Canon EOS 6D"
+	type photo struct {
+		ahead time.Duration
+		zone  string
+		left  string // "" = shifted
+	}
+	most := func(ahead time.Duration, zone string) []photo { return slices.Repeat([]photo{{ahead, zone, ""}}, 9) }
+	for name, c := range map[string]struct {
+		reason string
+		secs   int64
+		photos []photo
+	}{
+		"definite": {clockWrong, 72 * 60, append(most(3*h+12*mn, "+02:00"), []photo{
+			{3*h + 12*mn, "+02:00", ""}, {3*h + 12*mn, "+02:00", ""}, {3*h + 12*mn, "+02:00", ""}, {3*h + 16*mn, "+02:00", ""}, {4*h + 12*mn, "+03:00", ""},
+			{2 * h, "+02:00", leftAgrees}, {2*h + 5*mn, "+02:00", leftAgrees}, {3*h + 30*mn, "+02:00", leftOther},
+			{h + 12*mn, "", ""}, {2 * h, "", leftFits}, {h + 40*mn, "", leftOther}}...)},
+		"another zone": {clockZone, -3600, append(most(h, "+02:00"), []photo{
+			{h, "+02:00", ""}, {h, "+02:00", ""}, {h, "+02:00", ""}, {2 * h, "+02:00", leftAgrees}, {3 * h, "+02:00", leftOther}, {h, "", leftFits}}...)},
+		"no zone": {clockNoZone, 72 * 60, append(most(h+12*mn, ""), []photo{
+			{h + 12*mn, "", ""}, {h + 12*mn, "", ""}, {h + 12*mn, "", ""}, {h + 12*mn, "", ""}, {h, "", leftFits}, {2*h + 12*mn, "", leftOther}, {h, "+01:00", leftAgrees}}...)},
+		"loose": {clockLoose, 14 * 60, []photo{
+			{2*h + 11*mn, "+02:00", ""}, {2*h + 12*mn + 30*time.Second, "+02:00", ""}, {2*h + 14*mn, "+02:00", ""}, {2*h + 15*mn + 30*time.Second, "+02:00", ""}, {2*h + 40*mn, "+02:00", leftOther}, {2 * h, "+02:00", leftAgrees}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			const folder = "Archive/Coast"
+			var shifted []string
+			left := map[string]string{}
+			for i, p := range c.photos {
+				rel := fmt.Sprintf("%s/c%02d.JPG", folder, i)
+				e.gpsPhoto(rel, canon, i, p.ahead, p.zone)
+				if p.left == "" {
+					shifted = append(shifted, rel)
+				} else {
+					left[rel] = p.left
+				}
+			}
+			off := len(shifted)
+			e.gpsPhoto(folder+"/raw.ARW", canon, 50, 2*h, "+02:00")
+			left[folder+"/raw.ARW"] = "RAW files are never rewritten."
+			e.putDated(folder+"/x.JPG", canon, "2018-07-23 09:00:00") // no GPS time
+			e.gpsPhoto(folder+"/y.JPG", canon, 51, 1024*7*24*h, "")   // one that can't be used
+			noGPS := []string{folder + "/x.JPG", folder + "/y.JPG"}
+			shifted = append(shifted, noGPS...)
+
+			f := e.gpsClocks()[folder+"\n"+canon]
+			if f.Reason != c.reason || f.Clock.Seconds != c.secs || f.Clock.Off != off {
+				t.Fatalf("finding = %s %+v; want %s, %d off by %d", f.Reason, f.Clock, c.reason, off, c.secs)
+			}
+			for _, s := range f.Samples {
+				if !slices.Contains(shifted, s.RelPath) {
+					t.Errorf("%s is shown, and isn't off", s.RelPath)
+				}
+			}
+			rows, err := e.db.FindingsByID(t.Context(), CheckGPSClock, []int64{f.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := shiftDeps{db: e.db, photos: e.photos, now: func() time.Time { return e.now }, clock: true}
+			x, err := d.inspect(t.Context(), archiveops.PlanRequest{Finding: rows[f.ID]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := x.(ShiftInspect)
+			if (in.Suggest != 0) != (c.reason == clockWrong) || in.Cameras[0].Shiftable != len(shifted) {
+				t.Errorf("suggests %d, %d shiftable", in.Suggest, in.Cameras[0].Shiftable)
+			}
+			for _, sf := range in.Cameras[0].Files {
+				if sf.Left != left[sf.RelPath] || sf.NoGPS != slices.Contains(noGPS, sf.RelPath) {
+					t.Errorf("%s: left %q, no GPS %v; want %q", sf.RelPath, sf.Left, sf.NoGPS, left[sf.RelPath])
+				}
+			}
+			plan, err := d.plan(t.Context(), archiveops.PlanRequest{Finding: rows[f.ID], Input: shiftIn(canon, -72*60, "", "")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var from []string
+			for _, s := range plan.Steps {
+				from = append(from, s.From)
+			}
+			slices.Sort(from)
+			slices.Sort(shifted)
+			got := map[string]string{}
+			for _, l := range plan.Left {
+				got[l.Path] = l.Reason
+			}
+			if !slices.Equal(from, shifted) || !maps.Equal(got, left) {
+				t.Errorf("shifts %v, want %v; leaves %v, want %v", from, shifted, got, left)
+			}
+		})
+	}
+}
+
+// SD2NAS reads no camera from a video, so a finding on photos that name none
+// must not take the folder's videos for theirs.
+func TestShiftClockNoCameraLeavesVideos(t *testing.T) {
+	e := newEnv(t)
+	const folder = "Archive/Coast"
+	for i := range 3 {
+		e.gpsPhoto(fmt.Sprintf("%s/c%d.JPG", folder, i), "", i, 3*h+12*mn, "+02:00")
+	}
+	e.putDated(folder+"/IMG_1.MOV", "", "2018-07-21 15:00:00")
+	e.putDated(folder+"/nogps.JPG", "", "2018-07-21 15:00:00")
+	f := e.gpsClocks()[folder+"\n"]
+	rows, err := e.db.FindingsByID(t.Context(), CheckGPSClock, []int64{f.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := shiftDeps{db: e.db, photos: e.photos, now: func() time.Time { return e.now }, clock: true}
+	plan, err := d.plan(t.Context(), archiveops.PlanRequest{Finding: rows[f.ID], Input: shiftIn("", -72*60, "", "")})
+	if err != nil || len(plan.Steps) != 4 || len(plan.Left) != 0 {
+		t.Errorf("plan = %+v, %v", plan, err)
+	}
+	for _, s := range plan.Steps {
+		if strings.HasSuffix(s.From, ".MOV") {
+			t.Errorf("shifts the video %s", s.From)
+		}
 	}
 }
 

@@ -30,34 +30,42 @@ func (e *shiftEnv) clocks(state string) []checks.Finding {
 
 // The end-to-end run: a camera 1 h 12 min ahead of its GPS time is listed;
 // Shift times by what the check suggests moves every date but the GPS's, in
-// EXIF and in XMP; the next run lists it no more; Revert brings the files
-// and the finding back.
+// EXIF and in XMP, and leaves the same camera's photos that were right as
+// they are; the next run lists it no more; Revert brings the files and the
+// finding back.
 func TestShiftClockEndToEnd(t *testing.T) {
 	e := newShiftEnv(t)
 	ctx := t.Context()
 	const folder = "Archive/Coast" // no date in its name: this check needs none
-	orig := map[string][]byte{}
-	for i := range 4 {
-		rel := fmt.Sprintf("%s/2018-07-21 15.%d.00.JPG", folder, 12+i)
+	orig, right := map[string][]byte{}, map[string][]byte{}
+	for i := range 7 {
+		hour, files := 15, orig
+		if i >= 4 { // somebody set the clock right
+			hour, files = 13, right
+		}
+		rel := fmt.Sprintf("%s/2018-07-21 %d.%d.00.JPG", folder, hour, 12+i)
+		gps := fmt.Sprintf("12:0%d:00", i)
+		if i >= 4 {
+			gps = fmt.Sprintf("11:%d:00", 12+i)
+		}
 		src := filepath.Join(t.TempDir(), "x.JPG")
 		if err := os.WriteFile(src, fixture(t, "iphone.JPG"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := exec.Command("exiftool", "-q", "-overwrite_original", fmt.Sprintf("-AllDates=2018:07:21 15:%d:00", 12+i),
-			"-OffsetTime*=+02:00", "-GPSDateStamp=2018:07:21", fmt.Sprintf("-GPSTimeStamp=12:0%d:00", i),
-			fmt.Sprintf("-XMP-exif:GPSDateTime=2018:07:21 12:0%d:00Z", i), src).CombinedOutput(); err != nil {
+		if out, err := exec.Command("exiftool", "-q", "-overwrite_original", fmt.Sprintf("-AllDates=2018:07:21 %d:%d:00", hour, 12+i),
+			"-OffsetTime*=+02:00", "-GPSDateStamp=2018:07:21", "-GPSTimeStamp="+gps, "-XMP-exif:GPSDateTime=2018:07:21 "+gps+"Z", src).CombinedOutput(); err != nil {
 			t.Fatalf("exiftool: %v: %s", err, out)
 		}
 		b, err := os.ReadFile(src)
 		if err != nil {
 			t.Fatal(err)
 		}
-		orig[rel] = b
+		files[rel] = b
 		e.put(rel, b)
 	}
 	e.index()
 	ff := e.clocks(catalog.FindingOpen)
-	if len(ff) != 1 || ff[0].Possible || ff[0].Clock.Seconds != 72*60 {
+	if len(ff) != 1 || ff[0].Possible || ff[0].Clock.Seconds != 72*60 || ff[0].Clock.Off != 4 || ff[0].Clock.GPS != 7 {
 		t.Fatalf("findings = %+v", ff)
 	}
 	f := ff[0]
@@ -94,6 +102,15 @@ func TestShiftClockEndToEnd(t *testing.T) {
 		delete(now, "Composite:GPSDateTime")
 		t.Log("\n" + compareShifted(t, st.To, was, now, -72*60))
 	}
+	stay := func(when string) {
+		t.Helper()
+		for rel, b := range right {
+			if !e.exists(rel) || sha(t, e.abs(rel)) != shaOf(b) {
+				t.Errorf("%s: %s was right, and changed", when, rel)
+			}
+		}
+	}
+	stay("after the shift")
 	if !e.exists(folder + "/2018-07-21 14.00.00.JPG") {
 		t.Errorf("not renamed to the new time: %v", e.paths(folder))
 	}
@@ -108,6 +125,7 @@ func TestShiftClockEndToEnd(t *testing.T) {
 	if res, err := e.ops.Revert(ctx, cs.ID); err != nil || res.Done != 4 {
 		t.Fatalf("revert: %+v, %v", res, err)
 	}
+	stay("after the revert")
 	for rel, b := range orig {
 		if !e.exists(rel) || sha(t, e.abs(rel)) != shaOf(b) {
 			t.Errorf("%s isn't its original", rel)

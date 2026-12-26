@@ -116,6 +116,9 @@ type ShiftFile struct {
 	Kind    media.Kind `json:"kind"`
 	Capture string     `json:"capture"`        // its capture time by the camera's clock, 2006-01-02T15:04:05
 	Left    string     `json:"left,omitempty"` // why Shift times leaves it alone
+	// NoGPS: on a GPS clock finding, a file it shifts that has no GPS time to
+	// go by, so whether its clock was right can't be told.
+	NoGPS bool `json:"no_gps,omitempty"`
 }
 
 // ShiftInspect is what the Shift times dialog shows: the folder's dated files by camera.
@@ -141,10 +144,14 @@ type shiftFile struct {
 	a    catalog.Asset
 	meta catalog.AssetMeta
 	left string
+
+	noGPS bool // ShiftFile.NoGPS
 }
 
-// target reads the folder a finding is about and its dated files, for a GPS
-// clock finding its camera's only.
+// target reads the folder a finding is about and its dated files. For a GPS
+// clock finding that's its camera's only, and those whose own GPS time
+// doesn't show the finding's difference are left alone. SD2NAS reads no
+// camera from videos, so files that name none are never the videos.
 func (d shiftDeps) target(ctx context.Context, row catalog.Finding) (folder string, ff []shiftFile, err error) {
 	if !d.clock {
 		ff, err = d.files(ctx, row.Key, func(rel string) string { df, _ := folderOf(rel); return df.path })
@@ -154,13 +161,28 @@ func (d shiftDeps) target(ctx context.Context, row catalog.Finding) (folder stri
 	if err != nil {
 		return "", nil, err
 	}
-	if len(f.Cameras) != 1 {
-		return "", nil, fmt.Errorf("GPS clock finding %d has %d cameras", f.ID, len(f.Cameras))
+	if len(f.Cameras) != 1 || f.Clock == nil {
+		return "", nil, fmt.Errorf("GPS clock finding %d has %d cameras, clock %v", f.ID, len(f.Cameras), f.Clock)
 	}
 	if ff, err = d.files(ctx, f.Folder, clockFolder); err != nil {
 		return "", nil, err
 	}
-	return f.Folder, slices.DeleteFunc(ff, func(x shiftFile) bool { return x.meta.Camera != f.Cameras[0].Camera }), nil
+	camera := f.Cameras[0].Camera
+	ff = slices.DeleteFunc(ff, func(x shiftFile) bool {
+		return x.meta.Camera != camera || camera == "" && x.a.Kind == media.KindVideo
+	})
+	for i := range ff {
+		x := &ff[i]
+		if x.left != "" {
+			continue
+		}
+		if t, ok := clockTimeOf(x.meta); ok {
+			x.left = t.left(f.Reason, *f.Clock)
+		} else {
+			x.noGPS = true
+		}
+	}
+	return f.Folder, ff, nil
 }
 
 // files reads the dated files of folder, as the check counts them:
@@ -217,7 +239,7 @@ func (d shiftDeps) inspect(ctx context.Context, req archiveops.PlanRequest) (any
 		if err != nil {
 			return nil, err
 		}
-		if f.Reason == clockWrong && f.Clock != nil {
+		if f.Reason == clockWrong {
 			out.Suggest = -f.Clock.Seconds
 		}
 	}
@@ -231,7 +253,7 @@ func (d shiftDeps) inspect(ctx context.Context, req archiveops.PlanRequest) (any
 		}
 		c := &out.Cameras[i]
 		c.Files = append(c.Files, ShiftFile{RelPath: f.a.RelPath, SHA256: f.a.SHA256, Kind: f.a.Kind,
-			Capture: f.meta.CaptureTime.Format(catalog.CaptureLayout), Left: f.left})
+			Capture: f.meta.CaptureTime.Format(catalog.CaptureLayout), Left: f.left, NoGPS: f.noGPS})
 		if f.left == "" {
 			c.Shiftable++
 		}
@@ -306,8 +328,8 @@ func cameraName(c string) string {
 }
 
 // plan shifts the chosen camera's files of the finding's folder by the
-// shift (rewriteSteps names each step). Files Shift times never rewrites
-// are left alone, with why.
+// shift (rewriteSteps names each step). Files Shift times never rewrites,
+// and those target rules out, are left alone, with why.
 func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiveops.Plan, error) {
 	folder, ff, err := d.target(ctx, req.Finding)
 	if err != nil {
