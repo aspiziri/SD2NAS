@@ -191,8 +191,14 @@ export function checkSections(sums) {
 
 export const checkTitle = (id) => CHECKS[id]?.title ?? id;
 
-// nothingFound words an empty result: "so far" while files are left that a partial check never read.
-const nothingFound = (sum) => (sum.coverage && sum.coverage.checked < sum.coverage.files ? 'Nothing found so far' : 'Nothing found');
+// skipped counts the photos an error kept a check from reading when it last tried.
+const skipped = (sum) => sum?.coverage?.skipped ?? 0;
+
+// partly: files are left that a check never read, or skipped.
+const partly = (sum) => (sum.coverage?.checked ?? 0) < (sum.coverage?.files ?? 0) || skipped(sum) > 0;
+
+// nothingFound words an empty result.
+const nothingFound = (sum) => (partly(sum) ? 'Nothing found so far' : 'Nothing found');
 
 // countLabel is a summary's count as the Archive card shows it: "312 pairs",
 // "Not run yet", "Nothing found". A purge or another check can list damage
@@ -238,6 +244,7 @@ export function statusPill(st, sum) {
   if (unfinished(sum)) return { text: `${coveragePercent(sum)}% checked`, cls: '' };
   if (sum.open > 0) return { text: `${formatCount(sum.open)} open`, cls: openClass(sum) };
   if (!sum.last) return { text: 'Not run yet', cls: '' };
+  if (skipped(sum)) return { text: `${formatCount(skipped(sum))} skipped`, cls: 'warn' };
   return { text: `✓ ${nothingFound(sum)}`, cls: 'ok' };
 }
 
@@ -279,13 +286,13 @@ export function longRunNote(sum, run = null) {
 export function uncheckedLine(sum) {
   const n = sum?.coverage?.unchecked ?? 0;
   if (!n) return '';
-  return `SD2NAS can’t check ${plural(n, 'photo', 'photos')}: a format it can’t decode, more than 120 megapixels, or one that took too long.`;
+  return `SD2NAS can’t check ${plural(n, 'photo', 'photos')}: a format it can’t decode, more than 120 megapixels, or a decoder that took too long or stopped. The next run tries the last kind again.`;
 }
 
 // emptyTitle is a check's empty heading, "so far" while photos are left to read.
 export function emptyTitle(sum) {
   const { empty, resumes } = CHECKS[sum.id];
-  return resumes && (sum.coverage?.checked ?? 0) < (sum.coverage?.files ?? 0) ? `${empty} so far` : empty;
+  return resumes && partly(sum) ? `${empty} so far` : empty;
 }
 
 // emptyLine is what the page says under that heading.
@@ -301,8 +308,13 @@ export function emptyLine(sum) {
   return `The ${plural(c.checked, 'file', 'files')} checked so far ${c.checked === 1 ? 'matches' : 'match'}. ${formatCount(left)} ${left === 1 ? 'hasn’t' : 'haven’t'} been checked yet.`;
 }
 
-// unreadLine words the files the last run couldn't open, for a reason other than the disk; '' when none.
+// unreadLine words the files the last run couldn't open, for a reason other
+// than the disk, or the photos a check skipped because of any error; '' when none.
 export function unreadLine(sum) {
+  const s = skipped(sum);
+  if (s) {
+    return `SD2NAS skipped ${plural(s, 'photo', 'photos')} because of an error. Later runs try ${s === 1 ? 'it' : 'them'} again, after the photos they haven’t read yet. If this number grows, check the disk: SD2NAS’s log says what went wrong (on Unraid: Docker → SD2NAS → Logs).`;
+  }
   const n = sum?.last?.unread ?? 0;
   if (!n) return '';
   return `${plural(n, 'file', 'files')} couldn’t be opened in the last run, so ${n === 1 ? 'it wasn’t' : 'they weren’t'} checked. Look at ${n === 1 ? 'its' : 'their'} permissions: SD2NAS’s log names ${n === 1 ? 'it' : 'them'} (on Unraid: Docker → SD2NAS → Logs).`;

@@ -716,9 +716,25 @@ test('damaged pictures: progress, pause and empty states', () => {
   // Photos it can't tell about aren't called undamaged.
   const some = { ...done, coverage: { files: 10, checked: 10, unchecked: 1 } };
   assert.equal(emptyLine(some), 'Read 9 photos and found no damage.');
-  assert.match(uncheckedLine(some), /^SD2NAS can’t check 1 photo: /);
+  assert.match(uncheckedLine(some), /^SD2NAS can’t check 1 photo: .* tries the last kind again\.$/);
   assert.equal(uncheckedLine(done), '');
 
   const f = { id: 3, folder: 'Archive/T', members: [{ rel_path: 'Archive/T/a.jpg' }, { rel_path: 'Archive/U/a.jpg' }] };
   assert.deepEqual(reviewPhotos('damaged_pictures', [f]).map((x) => x.rel_path), ['Archive/T/a.jpg']);
+});
+
+test('damaged pictures: skipped photos never look like a clean run', () => {
+  const skip = (checked, files, n, o) => pictures(checked, files, {}, { coverage: { files, checked, skipped: n }, ...o });
+  const one = skip(9, 10, 1);
+  assert.deepEqual(statusPill({}, one), { text: '1 skipped', cls: 'warn' });
+  assert.match(unreadLine(one), /^SD2NAS skipped 1 photo because of an error\. Later runs try it again, .* check the disk/);
+  // The disk can't read them, so Silent damage has them and they don't count as left.
+  const disk = skip(10, 10, 1200);
+  assert.deepEqual(statusPill({}, disk), { text: '1,200 skipped', cls: 'warn' });
+  assert.match(unreadLine(disk), /^SD2NAS skipped 1,200 photos .* try them again/);
+  assert.equal(countLabel(disk), 'Nothing found so far');
+  assert.equal(emptyTitle(disk), 'No damaged pictures found so far');
+  // What it found comes first, and a run with none skipped says nothing.
+  assert.equal(statusPill({}, skip(9, 10, 1, { open: 2 })).text, '2 open');
+  assert.equal(unreadLine(skip(10, 10, 0)), '');
 });
