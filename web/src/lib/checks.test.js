@@ -5,7 +5,7 @@ import {
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, copyLines, removals, removalBytes, removalCount,
   checkSections, orderedChecks, openGroups, handledLine, strayOff, strayFits, strayWhere, mediaNoun, brokenLabel, ingestLine, purgeTitle, purgeButton, purgeNotes, purgeToast, purgeLeft, actionToast, nightlyLine, damagedOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
   mismatchOff, folderWindow, cameraMatches, reviewPhotos, photoKey, SILENT_GROUPS, silentGroups, silentCopies, silentFound, coverageLine, coveragePercent, emptyLine, unreadLine, problemClass,
-  problemPill, runLabel, longRunNote, uncheckedLine, emptyTitle, noVerdict, formatSections, formatFiles,
+  problemPill, runLabel, longRunNote, uncheckedLine, emptyTitle, noVerdict, clockAmount, clockOff, clockLine, clockStuck, leadOf, formatSections, formatFiles,
 } from './checks.js';
 
 const last = { finished_at: '2026-12-08T03:21:00Z', found: 1 };
@@ -286,10 +286,10 @@ test('a folder date that cannot exist', () => {
 
 test('checks under their sections, in the order the pages list them', () => {
   // The server's order is the nightly queue's.
-  const sums = ['heic_jpg', 'duplicates', 'broken', 'bad_dates', 'folder_dates', 'stray_photos', 'old_names', 'unsupported_formats', 'silent_damage', 'damaged_pictures'].map((id) => ({ id }));
+  const sums = ['heic_jpg', 'duplicates', 'broken', 'bad_dates', 'folder_dates', 'stray_photos', 'gps_clock', 'old_names', 'unsupported_formats', 'silent_damage', 'damaged_pictures'].map((id) => ({ id }));
   assert.deepEqual(checkSections(sums).map((s) => [s.title, s.checks.map((c) => c.id)]), [
     ['Damaged or missed files', ['broken', 'silent_damage', 'damaged_pictures', 'unsupported_formats']],
-    ['Dates and folders', ['bad_dates', 'folder_dates', 'stray_photos']],
+    ['Dates and folders', ['bad_dates', 'folder_dates', 'stray_photos', 'gps_clock']],
     ['Duplicates and names', ['heic_jpg', 'duplicates', 'old_names']],
   ]);
   assert.deepEqual(orderedChecks(sums).map((c) => c.id), Object.keys(CHECKS));
@@ -451,6 +451,7 @@ test('old file names: tiers, reasons, groups and capped steps', async () => {
   assert.deepEqual(renameGroups(steps).map((g) => g.map((s) => s.seq)), [[1, 2], [3], [4]]);
   assert.deepEqual(shownSteps([1, 2, 3], 2), { shown: [1, 2], more: 1 });
   assert.deepEqual(shownSteps(undefined), { shown: [], more: 0 });
+  assert.deepEqual(shownSteps(Array(14).fill(0), Infinity), { shown: Array(14).fill(0), more: 0 }); // a GPS clock shift lists them all
   assert.match(lead(CHECKS.old_names, true, [{ id: 'rename_files' }]), /^Rename files…/);
   assert.match(lead(CHECKS.old_names, true, []), /dry run.*Show the Rename buttons/);
   assert.match(lead(CHECKS.old_names, false), /Let SD2NAS change the archive/);
@@ -458,7 +459,7 @@ test('old file names: tiers, reasons, groups and capped steps', async () => {
 });
 
 test('Shift times helpers (MYPR-588)', async () => {
-  const { formatShift, shiftCameraLine, shiftLeft, planBytes, batchTitle } = await import('./checks.js');
+  const { formatShift, shiftCameraLine, shiftLeft, noGPSLine, clockAheadNote, planBytes, batchTitle } = await import('./checks.js');
   assert.equal(formatShift(1974 * 86400 + 3 * 3600), '+1974 days 3:00:00');
   assert.equal(formatShift(-5), '-0:00:05');
   assert.equal(formatShift(86400 + 61), '+1 day 0:01:01');
@@ -470,6 +471,12 @@ test('Shift times helpers (MYPR-588)', async () => {
   assert.equal(shiftCameraLine({ camera: '', shiftable: 1, files: [{ capture: '2015-06-18T21:30:00' }] }), 'Unknown camera: 1 file, 2015-06-18');
   assert.deepEqual(shiftLeft([{ path: 'a', reason: 'RAW' }, { path: 'b', reason: 'RAW' }, { path: 'c', reason: 'x' }]), [{ reason: 'RAW', n: 2 }, { reason: 'x', n: 1 }]);
   assert.deepEqual(shiftLeft(undefined), []);
+  assert.equal(noGPSLine([{ no_gps: true }, { no_gps: true }, { no_gps: true, left: 'RAW' }, {}]),
+    '2 files have no usable GPS time, so SD2NAS can’t tell whether their clock was right. They are shifted with the others.');
+  assert.match(noGPSLine([{ no_gps: true }]), /^1 file has .* its clock was right\. It is shifted/);
+  assert.equal(noGPSLine([{}]), '');
+  assert.match(clockAheadNote(-20 * 60), /^Check this list first\. A photo whose time was already right can be in it/);
+  assert.equal(clockAheadNote(20 * 60), ''); // the clock ran behind
   assert.equal(planBytes({ steps: [{ size: 10 }, { size: 5 }] }), 15);
   assert.equal(batchTitle({ check_id: 'shift_times', files: [{ rel_path: 'Archive/2015-06-21 - Lake Chelan/a.JPG' }] }), 'Shift times · 2015-06-21 - Lake Chelan');
   assert.equal(batchTitle({ check_id: 'duplicates', files: [] }), 'Exact duplicates');
@@ -774,21 +781,104 @@ test('a run that failed never says nothing was found', () => {
 test('a run stopped before it listed anything never says nothing was found', () => {
   const last = { finished_at: '2026-12-26T10:00:00Z', checked: 0, stopped: true, error: '' };
   const lists = Object.keys(CHECKS).filter((id) => !['silent_damage', 'damaged_pictures'].includes(id));
-  assert.ok(lists.length >= 7);
+  assert.ok(lists.length >= 9);
   for (const id of lists) {
     const sum = { id, open: 0, dismissed: 0, last };
     for (const s of [sum, { ...sum, last: { ...last, error: 'SD2NAS stopped before this run finished' } }]) {
       assert.deepEqual(statusPill({}, s), { text: 'Last run stopped', cls: '' }, id);
       assert.deepEqual([countLabel(s), countClass(s)], ['Last run stopped', 'muted'], id);
       assert.equal(noVerdict(s), 'Last run stopped');
-      assert.equal(emptyTitle(s), 'The last run was stopped', id);
-      assert.doesNotMatch(emptyLine(s), /checked 0/, id);
+      assert.match(emptyTitle(s), /^(The last run was stopped|Not compared yet)$/, id);
+      assert.doesNotMatch(emptyLine(s), /checked 0|None of/, id);
     }
     assert.match(countLabel({ ...sum, open: 3 }), /^3 /);
     assert.equal(noVerdict({ ...sum, last: { ...last, stopped: false } }), '');
   }
   // These two list what they find as they go, and count what they read.
   assert.equal(countLabel({ id: 'silent_damage', open: 0, last, coverage: { files: 9, checked: 4 } }), 'Nothing found so far');
+  assert.equal(statusPill({}, pictures(4, 9, { ...last })).text, '44% checked');
+});
+
+test('GPS clock mismatch: the pill and the line', () => {
+  const f = (reason, seconds, o = {}) => ({ reason, possible: reason !== 'clock', clock: { seconds, gps: 38, off: o.gps ?? 38, photos: 64, ...o } });
+  const words = (x) => [clockOff(x), clockLine(x)].map((t) => t.replaceAll('\u00a0', ' '));
+  assert.deepEqual(words(f('clock', 4320)), ['1 h 12 min ahead', '38 of 64 photos carry GPS time. This camera’s clock was 1 h 12 min ahead of it.']);
+  assert.deepEqual(words(f('zone', -3605, { gps: 112, photos: 112 })), ['Possible · 1 h behind',
+    '112 of 112 photos carry GPS time. This camera’s clock was exactly 1 h behind it: probably another time zone, not a wrong clock.']);
+  // Some of them agree with GPS time: Shift times leaves those.
+  assert.match(words(f('clock', 4320, { off: 30 }))[1], /was 1 h 12 min ahead of it in 30 of them\.$/);
+  assert.match(words(f('no_zone', 4320, { least: 720, off: 30 }))[1], /ahead of UTC in 30 of them, which fits no time zone/);
+  assert.deepEqual(words(f('day', 86400)), ['Possible · 1 day ahead',
+    '38 of 64 photos carry GPS time. This camera’s clock was 1 day ahead of it: its date was set wrong, or it writes GPS time with the wrong date.']);
+  assert.deepEqual(words(f('loose', 780, { off: 20 })), ['Possible · about 13 min ahead',
+    '38 of 64 photos carry GPS time. This camera’s clock was about 13 min ahead of it in 20 of them, but too few photos agree on the amount: probably old GPS positions, not a wrong clock.']);
+  // What an earlier shift left, and photos no shift can correct.
+  assert.deepEqual(words(f('clock', 2400, { off: 4, after: true, shift: 4, rest: 5 })), ['40 min ahead',
+    '38 of 64 photos carry GPS time. After an earlier shift, this camera’s clock was still 40 min ahead of it in 4 of them. 5 others are off by another amount.']);
+  // The photos that shift skipped are off by what it corrected, not by old GPS positions.
+  const again = { off: 2, after: true, shift: 2, again: -4320 };
+  for (const reason of ['clock', 'loose']) {
+    assert.deepEqual(words(f(reason, 4320, again)), [`${reason === 'loose' ? 'Possible · ' : ''}1 h 12 min ahead`,
+      '38 of 64 photos carry GPS time. After an earlier shift, this camera’s clock was still 1 h 12 min ahead of it in 2 of them, the amount that shift corrected in other files.']);
+  }
+  assert.match(words(f('zone', -3600, { ...again, again: 3600 }))[1], /still exactly 1 h behind it in 2 of them, the amount that shift corrected in other files\.$/);
+  assert.match(words(f('no_zone', 4320, { ...again, least: 720, again: -720 }))[1], /12 min or more\. The earlier shift corrected the same in other files\.$/);
+  assert.equal(clockStuck(f('clock', 4320, { shift: 7 })), '');
+  assert.match(clockStuck(f('clock', 4320, { shift: 0 })), /^SD2NAS can’t shift these photos: they are RAW files, .* Dismiss/);
+  assert.match(clockStuck(f('clock', 4320, { shift: 0, off: 1 })), /^SD2NAS can’t shift this photo: it is a RAW file, /);
+  // The clock may be a few minutes off as well: half-hour and 45-minute zones the same way.
+  assert.match(words(f('zone', 12600 - 200))[1], /was about 3 h 30 min ahead of it: probably another time zone/);
+  assert.match(words(f('zone', 13500))[1], /was exactly 3 h 45 min ahead of it/);
+  assert.deepEqual(words(f('no_zone', 4320, { least: 720 })), ['Possible · 12 min or more off',
+    '38 of 64 photos carry GPS time, but no time zone. This camera’s clock was 1 h 12 min ahead of UTC, which fits no time zone, so it was probably wrong by 12 min or more.']);
+  assert.match(words(f('no_zone', -8640000, { least: 8596800, gps: 1, photos: 1 }))[1], /^1 of 1 photo carries GPS time, .* was 100 days behind UTC, .* 99 days 12 h or more\.$/);
+  for (const [secs, want] of [[-170564400, '1,974 days 3 h'], [90000, '1 day 1 h'], [86340, '23 h 59 min'], [86399, '1 day'], [330, '6 min']]) {
+    assert.equal(clockAmount(secs).replaceAll('\u00a0', ' '), want);
+  }
+  const sum = { id: 'gps_clock', open: 2, possible: 1, dismissed: 0 };
+  assert.equal(CHECKS.gps_clock.summary(sum), '2 cameras, 1 of them possible');
+  assert.equal(countClass(sum), 'warn');
+  assert.equal(damagedOpen({ checks: [{ ...sum, open: 5 }] }), 0); // never in the Archive badge
+  assert.match(leadOf(CHECKS.gps_clock, true), /possible\. Shift times… .*Dismiss/);
+  assert.match(leadOf(CHECKS.gps_clock, false), /possible\. .*Let SD2NAS change the archive.*Dismiss/);
+  const m = { sha256: 'x', rel_path: 'Archive/a/1.jpg', kind: 'image' };
+  assert.deepEqual(reviewPhotos('gps_clock', [{ id: 1, folder: 'Archive/a', samples: [m] }]).map((p) => p.name), ['1.jpg']);
+});
+
+test('GPS clock mismatch: an empty list is no clean result until every header is read again', () => {
+  const at = { finished_at: '2026-12-26T10:00:00Z', checked: 0 };
+  const sum = (checked, last, o = {}) => ({ id: 'gps_clock', open: 0, possible: 0, dismissed: 0, coverage: { files: 1000, checked }, last, ...o });
+  const stopped = sum(999, { ...at, stopped: true });
+  assert.deepEqual(statusPill({}, stopped), { text: 'Last run stopped', cls: '' });
+  assert.equal(countLabel(stopped), 'Last run stopped');
+  // Another check read the rest of the headers: still nothing was compared.
+  const others = sum(1000, { ...at, stopped: true });
+  assert.deepEqual(statusPill({}, others), { text: 'Last run stopped', cls: '' });
+  assert.equal(countLabel(others), 'Last run stopped');
+  assert.equal(emptyTitle(others), 'Not compared yet');
+  assert.match(emptyLine(others), /once it has read every photo’s header/);
+  assert.equal(coverageLine(others), '');
+  assert.equal(problemClass(others), '');
+  assert.equal(emptyTitle(stopped), 'Not compared yet');
+  assert.match(emptyLine(stopped), /once it has read every photo’s header/);
+  assert.equal(coverageLine(stopped), 'Read 999 of 1,000 photos for their GPS time so far. The next run reads the rest.');
+  assert.match(runProblem(stopped), /^The last run was stopped at .*\. What it read is kept\.$/);
+  assert.equal(problemClass(stopped), '');
+  assert.match(runProblem({ ...stopped, open: 1 }), /What it read is kept\. The list is from the run before\.$/);
+  // A run that finished, but couldn't read a few.
+  const some = sum(990, { ...at, checked: 40 });
+  assert.equal(statusPill({}, some).text, '✓ Nothing found so far');
+  assert.equal(emptyTitle(some), 'No GPS clock mismatches found so far');
+  assert.equal(emptyLine(some), 'Compared 40 photos with GPS time.');
+  assert.match(coverageLine(some), /^Read 990 of 1,000 photos/);
+  // All of them.
+  const all = sum(1000, at);
+  assert.equal(statusPill({}, all).text, '✓ Nothing found');
+  assert.equal(emptyTitle(all), 'No GPS clock mismatches found');
+  assert.equal(emptyLine(all), 'None of the photos read carry GPS time.');
+  assert.equal(coverageLine(all), '');
+  assert.equal(coverageLine(sum(10, null)), ''); // never run: "Not run yet" says it
+  assert.equal(statusPill({}, sum(10, { ...at, error: 'x' })).text, 'Last run failed');
 });
 
 test('unsupported formats: sections, names and counts', () => {

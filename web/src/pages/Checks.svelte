@@ -145,13 +145,13 @@
               <i style:width={progressPercent(run) === null ? '0%' : `${progressPercent(run)}%`}></i>
             </div>
             <div class="line">{progressLine(run)}{#if meta.resumes && c.open > 0 && !run.paused_by}{' · '}<a href="/archive/checks/{c.id}">{c.open.toLocaleString('en-US')} found so far</a>{/if}</div>
-            {#if run.phase === 'headers'}<div class="muted small">The first run reads every file's header once. Later runs only read new files.</div>{/if}
+            {#if run.phase === 'headers'}<div class="muted small">The first run reads every file's header once, and so does the first one after some updates. Other runs only read new files.</div>{/if}
             {#if longRun}<div class="muted small">{longRun}</div>{/if}
             {#if run.current}<div class="mono muted">{run.current}</div>{/if}
           </div>
         {/if}
         {#if longRun && !run}<p class="muted small first">{longRun}</p>{/if}
-        {#if covered && !(run && meta.resumes)}
+        {#if covered && !(run && (meta.resumes || meta.rereads))}
           <div class="run cover">
             {#if !run}<div class="bar" aria-hidden="true"><i style:width="{coveragePercent(c)}%"></i></div>{/if}
             <div class="line" class:muted={!!run}>{covered}</div>
