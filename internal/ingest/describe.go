@@ -109,7 +109,7 @@ func describeDone(in catalog.Ingest) (level, body string) {
 	}
 	body += "."
 	if !in.SafeToFormat {
-		return LevelWarning, body + " Do not format the card." + goneCopies(in.Gone) + damagedCopies(in.Damaged, in.DamagedMissing)
+		return LevelWarning, body + " Do not format the card." + missingAdvice(c.Missing) + goneCopies(in.Gone) + damagedCopies(in.Damaged, in.DamagedMissing)
 	}
 	body += " Card safe to format."
 	if in.ClockWarnings > 0 {
@@ -125,6 +125,18 @@ func missingCopies(n int) string {
 		return "1 file's archive copy is missing"
 	}
 	return fmt.Sprintf("%d files' archive copies are missing", n)
+}
+
+// missingAdvice says what to do about n card files whose archive copy this
+// import didn't find: only a scan can tell a moved file from one that is gone.
+func missingAdvice(n int) string {
+	switch {
+	case n == 0:
+		return ""
+	case n == 1:
+		return " The missing copy may have been moved: run an archive scan, then import the card again."
+	}
+	return " The missing copies may have been moved: run an archive scan, then import the card again."
 }
 
 // goneCopies says how many of the card's files went missing from the archive

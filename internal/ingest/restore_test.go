@@ -134,9 +134,10 @@ func TestImportRestoreOtherContent(t *testing.T) {
 // copy is a duplicate and goes.
 func TestImportRestoreLostRace(t *testing.T) {
 	e := newEnv(t)
-	_, sha := missingOnCard(t, e, "", true)
+	p, sha := missingOnCard(t, e, "", true)
 	copyFile := e.r.copyFile
 	e.r.copyFile = func(ctx context.Context, src, dst string, progress func(int64)) (string, error) {
+		e.keep(t, p, "Archive/found.JPG")
 		if err := e.cat.SetArchivePath(t.Context(), sha, "Archive/found.JPG", 5, testNow); err != nil {
 			t.Error(err)
 		}
@@ -158,6 +159,7 @@ func TestImportRestoreLostRace(t *testing.T) {
 func TestRestoreMissingLostRaceDropsCopy(t *testing.T) {
 	e := newEnv(t)
 	p, sha := missingOnCard(t, e, "", true)
+	e.keep(t, p, "Archive/found.JPG")
 	if err := e.cat.SetArchivePath(t.Context(), sha, "Archive/found.JPG", 5, testNow); err != nil {
 		t.Fatal(err)
 	}

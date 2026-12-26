@@ -83,6 +83,16 @@ func (e *env) run(t *testing.T, card string) catalog.Ingest {
 	return out
 }
 
+// keep puts a copy of file p in the photos share at rel: an archived file.
+func (e *env) keep(t *testing.T, p, rel string) {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, e.photos, rel, b)
+}
+
 // staged lists every regular file under photos/Staging (partials included)
 // as slash paths relative to photos, sorted. It returns nil when there are
 // no regular files, whether or not Staging or folders inside it exist.

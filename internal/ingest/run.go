@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,10 +33,6 @@ type Config struct {
 	FreeSpace  func(path string) (uint64, error) // nil: FreeSpace
 	Log        *slog.Logger                      // nil: slog.Default()
 	Locks      *staging.Locks                    // folder locks shared with staging operations; nil: a private set
-	// OutOfSight reports whether an archived asset can't be found right now
-	// (its share isn't mounted, say): the card's file then counts as missing
-	// from the archive. It's called from several goroutines. nil: never.
-	OutOfSight func(context.Context, catalog.Asset) (bool, error)
 }
 
 // Runner imports cards into Staging.
@@ -350,20 +347,29 @@ func knownOutcome(s catalog.AssetState) (catalog.Outcome, error) {
 	return "", fmt.Errorf("catalog asset has unknown state %q", s)
 }
 
-// inView is a as this import must take it: an archived asset that is out of
-// sight counts as missing, so its card isn't called safe to format.
+// inView is a as this import must take it: an archived asset with no file on
+// disk, neither its own nor a copy, counts as missing, so its card isn't
+// called safe to format. The catalog only knows what the last archive scan
+// saw: the file may be deleted or moved since, or its share not mounted.
 func (j *ingestRun) inView(a catalog.Asset) (catalog.Asset, error) {
-	if j.r.cfg.OutOfSight == nil || a.State != catalog.StateArchived {
+	if a.State != catalog.StateArchived || j.onDisk(a.RelPath, a.Size) {
 		return a, nil
 	}
-	gone, err := j.r.cfg.OutOfSight(j.dbctx, a)
+	copies, err := j.cat().ArchiveCopiesOf(j.dbctx, a.SHA256)
 	if err != nil {
 		return a, fmt.Errorf("look for the archive copy: %w", err)
 	}
-	if gone {
+	if !slices.ContainsFunc(copies, func(c catalog.ArchiveCopy) bool { return j.onDisk(c.RelPath, a.Size) }) {
 		a.State = catalog.StateMissing
 	}
 	return a, nil
+}
+
+// onDisk reports whether rel is a file of size bytes right now. One that
+// can't be looked at isn't: the card isn't safe to format on a guess.
+func (j *ingestRun) onDisk(rel string, size int64) bool {
+	fi, err := os.Lstat(filepath.Join(j.r.cfg.PhotosRoot, filepath.FromSlash(rel)))
+	return err == nil && fi.Mode().IsRegular() && fi.Size() == size
 }
 
 // classifyRecovered is classifyOne with a panic turned into a failed file:

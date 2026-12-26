@@ -109,7 +109,13 @@ known (archived, staged or culled), was copied into staging and verified, or is
 a camera sidecar on the ignore list (§7). Failed files, and any file SD2NAS
 neither imports nor ignores, turn it into a warning instead. So does a damaged
 archive file whose original is on the card, until the archive has a healthy copy
-(M8, silent damage).
+(M8, silent damage). A file the catalog has as archived counts as known only
+when it, or a copy of it, is on disk with the right size at that moment: every
+import looks (MYPR-652). One it doesn't find counts as missing, so the card
+isn't safe to format, and it isn't copied again. The message says it may have
+been moved and suggests an archive scan and importing the card again; the
+owner can still ask for the file with Re-import. So a file moved by hand counts
+as missing until a scan has run.
 
 **Capacity guards:**
 - Before copying, ingest adds up the size of the new files and refuses to start
