@@ -54,7 +54,7 @@ const (
 	whyLastGood    = "The copy in the archive is damaged, so this may be the last healthy one. See Silent damage."
 	whyBothBad     = "Both this copy and the one in the archive are damaged. First check whether the card or a backup still has a good copy. If not, compare the two (Silent damage names the one in the archive): SD2NAS can't tell which is better. If this one is better, restore it. " + byHand
 	whyBothBadEdit = "Both this copy and the one in the archive are damaged. First check whether the card or a backup still has a good copy. If not, compare the two (Silent damage names the one in the archive): SD2NAS can't tell which is better. If this one is better, copy it over the one in the archive. An original has the date from before the change, so that undoes the change for this file. If the copy gets a new modified time, the next scan accepts it as it is, damage included, and the card counts as safe to format. " + byHand
-	whyOnlyBad     = "It's damaged, but the copy in the archive is gone, so this may be all that's left of the file. Restore it to keep it. " + byHand
+	whyOnlyBad     = "It's damaged, and the copy in the archive is gone. First check whether the card or a backup still has a good copy. If not, this may be all that's left of the file: restore it to keep it. " + byHand
 	whyOtherDisk   = "The quarantine folder is on another disk, so it can't be moved there."
 	whyTaken       = "Something else is at its old path now."
 	whyQGone       = "It's no longer in the quarantine folder."
@@ -761,7 +761,8 @@ func (s *Service) finishRestore(ctx context.Context, f catalog.QuarantineFile, d
 	// Back beside a damaged copy, or in place of one that is gone, it is
 	// read at once: a healthy one lifts the "safe to format" block, a damaged
 	// one is listed too. So is one that was read in quarantine and found
-	// damaged.
+	// damaged. One that can't be read now stays listed as such, and the block
+	// with it (RecordRestore), until a Silent damage run reads it.
 	ps, err := s.paths(ctx, f.SHA256)
 	if err != nil || len(damage) == 0 && !anyDamaged(ps) && !knownBad(f) {
 		return err
@@ -769,6 +770,9 @@ func (s *Service) finishRestore(ctx context.Context, f catalog.QuarantineFile, d
 	for _, d := range ps {
 		if d.rel != f.RelPath {
 			continue
+		}
+		if d.damaged {
+			s.unlisted.Store(true)
 		}
 		if _, err := s.verify(ctx, catalog.ArchiveFile{RelPath: d.rel, SHA256: f.SHA256, Size: d.size, Mtime: d.mtime, Damaged: d.damaged}); err != nil {
 			s.log.Warn("read a restored file beside its damaged copy; the next Silent damage run reads it", "path", d.rel, "err", err)

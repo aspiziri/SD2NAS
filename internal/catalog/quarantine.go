@@ -165,11 +165,28 @@ func (d *DB) RecordQuarantine(ctx context.Context, m QuarantineMove) error {
 	return nil
 }
 
+// doubtfulRestore is SQL that holds when quarantined file q may not be
+// healthy: it was read there and didn't match, or its content is damaged in
+// the archive, or was before it went missing. A copy in the archive that was
+// read since, and matched, settles it.
+var doubtfulRestore = `(EXISTS (SELECT 1 FROM archive_damage d WHERE d.sha256 = q.sha256 AND (` + liveDamage + ` OR ` + goneDamage + `)
+		AND NOT ` + healthyInArchive + `)
+	OR q.checked_at IS NOT NULL AND q.verified_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM assets ha WHERE ha.sha256 = q.sha256 AND ha.state = 'archived'
+			AND ha.verified_at >= q.checked_at AND NOT ` + damagedAt("ha") + `)
+		AND NOT EXISTS (SELECT 1 FROM archive_copies hc WHERE hc.sha256 = q.sha256
+			AND hc.verified_at >= q.checked_at AND NOT ` + damagedAt("hc") + `))`
+
 // RecordRestore records that quarantined file id is back at its rel_path
 // with modified time mtime, and drops its row: a culled asset is archived
 // there again, one archived elsewhere (or staged) gets the path as an
 // archive copy, a missing one moves there. When the asset no longer exists
 // (forgotten), only the row goes: the next archive scan indexes the file.
+//
+// Content known to be damaged with no healthy copy in the archive stays in
+// doubt: the restored file is recorded as one that couldn't be read (the
+// same transaction, so a stop can't come between), until it is read and
+// matches (MarkVerified). A card that holds the content stays blocked.
 func (d *DB) RecordRestore(ctx context.Context, id, mtime int64, at time.Time) error {
 	now := formatTime(at)
 	err := d.tx(ctx, func(tx *sql.Tx) error {
@@ -178,7 +195,8 @@ func (d *DB) RecordRestore(ctx context.Context, id, mtime int64, at time.Time) e
 			rel  string
 			size int64
 		)
-		err := tx.QueryRowContext(ctx, "SELECT sha256, rel_path, size FROM quarantine WHERE id = ? AND pending = 0", id).Scan(&sha, &rel, &size)
+		doubt := false
+		err := tx.QueryRowContext(ctx, "SELECT sha256, rel_path, size, "+doubtfulRestore+" FROM quarantine q WHERE id = ? AND pending = 0", id).Scan(&sha, &rel, &size, &doubt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -204,6 +222,12 @@ func (d *DB) RecordRestore(ctx context.Context, id, mtime int64, at time.Time) e
 		default: // culled (by the move, or since) or missing: the content is back here
 			if _, err := tx.ExecContext(ctx, `UPDATE assets SET state = 'archived', rel_path = ?, mtime = ?, updated_at = ?,
 				checked_at = ? WHERE sha256 = ?`, rel, mtime, now, now, sha); err != nil {
+				return err
+			}
+		}
+		if doubt {
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO archive_damage (rel_path, sha256, found_sha256, size, mtime, found_at, checked_at)
+				VALUES (?,?,NULL,?,?,?,?)`, rel, sha, size, mtime, now, now); err != nil {
 				return err
 			}
 		}

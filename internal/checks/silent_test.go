@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -496,6 +497,147 @@ func TestRestoredDamagedCopyIsListed(t *testing.T) {
 	dd, err := e.db.ArchiveDamagesOf(ctx, sha)
 	if err != nil || len(dd) != 2 {
 		t.Fatalf("damage = %+v, %v; want both copies", dd, err)
+	}
+}
+
+// The archive's copy was damaged and is gone. The one restored from quarantine
+// can't be read right then, so SD2NAS can't tell whether it is healthy: the
+// card stays blocked until a run has read it, and it matched.
+func TestRestoredCopyThatCantBeReadKeepsTheBlock(t *testing.T) {
+	good, bad := pair(0)
+	for _, tc := range []struct {
+		name     string
+		gone     bool // the archive's damaged copy went missing before the restore
+		known    bool // that copy's damage was found; if not, only the quarantined file's own
+		restored []byte
+	}{
+		{"healthy, the damaged copy gone", true, true, good},
+		{"damaged, the damaged copy gone", true, true, bad},
+		{"healthy, the damaged copy deleted later", false, true, good},
+		{"damaged, only that was known", true, false, bad},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.shortCycle()
+			ctx := t.Context()
+			in, err := e.db.CreateIngest(ctx, "/cards/A7", "A7", "", e.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sha := e.archive("Archive/A/a.JPG", good, in.ID)
+			if err := errors.Join(e.db.AddIngestFiles(ctx, in.ID, []catalog.IngestFile{{CardPath: "1.JPG", Size: 15, SHA256: sha, Outcome: catalog.OutcomeNew}}),
+				e.db.FinishIngest(ctx, catalog.Ingest{ID: in.ID, Status: catalog.StatusDone, FinishedAt: e.now, SafeToFormat: true})); err != nil {
+				t.Fatal(err)
+			}
+			safe := func(when string, want bool) {
+				t.Helper()
+				if got, err := e.db.Ingest(ctx, in.ID); err != nil || got.SafeToFormat != want {
+					t.Errorf("%s: safe %v, damaged %v, gone %d, %v; want safe %v", when, got.SafeToFormat, got.Damaged, got.Gone, err, want)
+				}
+			}
+			e.copyOf(sha, "Archive/B/a.JPG", good)
+			e.run(CheckDuplicates)
+			f := e.findings(CheckDuplicates, catalog.FindingOpen)[0]
+			if _, err := e.s.Quarantine(ctx, CheckDuplicates, []Item{{ID: f.ID, Remove: []string{"Archive/B/a.JPG"}}}); err != nil {
+				t.Fatal(err)
+			}
+			q := e.quarantined()
+			e.damage(q.QPath, tc.restored)
+			if tc.known {
+				e.damage("Archive/A/a.JPG", bad)
+				e.silent(cycle)
+				safe("damage found", false)
+			} else if healthy, err := e.s.quarantinedHealthy(ctx, q); err != nil || healthy {
+				t.Fatalf("quarantined file healthy %v, %v", healthy, err)
+			}
+			leave := func() {
+				t.Helper()
+				if err := errors.Join(os.Remove(filepath.Join(e.photos, "Archive", "A", "a.JPG")), e.db.MarkMissing(ctx, sha, e.now)); err != nil {
+					t.Fatal(err)
+				}
+				safe("the archive's copy is gone", false)
+			}
+			if tc.gone {
+				leave()
+			}
+
+			inner := e.s.hash
+			e.s.hash = func(ctx context.Context, p string) (string, error) {
+				if strings.Contains(filepath.ToSlash(p), "Archive/B/") {
+					return "", &os.PathError{Op: "open", Path: p, Err: syscall.EACCES}
+				}
+				return inner(ctx, p)
+			}
+			e.now = e.now.Add(time.Hour)
+			if res, err := e.s.Restore(ctx, []int64{q.ID}); err != nil || res.Done != 1 {
+				t.Fatalf("restore = %+v, %v", res, err)
+			}
+			safe("restored, not read", false)
+			if !slices.ContainsFunc(e.findings(CheckSilentDamage, catalog.FindingOpen), func(f Finding) bool { return f.Members[0].RelPath == "Archive/B/a.JPG" && f.Reason == "unreadable" }) {
+				t.Error("Silent damage doesn't list the restored file before its next run")
+			}
+			if !tc.gone { // what a scan does once the damaged file is deleted: the asset moves to its other copy
+				if err := errors.Join(os.Remove(filepath.Join(e.photos, "Archive", "A", "a.JPG")),
+					e.db.SetArchivePath(ctx, sha, "Archive/B/a.JPG", e.mtime("Archive/B/a.JPG"), e.now),
+					e.db.DeleteArchiveCopy(ctx, "Archive/B/a.JPG")); err != nil {
+					t.Fatal(err)
+				}
+				safe("then the damaged copy deleted", false)
+			}
+			f, ok := e.silent(1)["Archive/B/a.JPG"]
+			if !ok || f.Reason != "unreadable" {
+				t.Errorf("finding = %+v, %v; want the restored file, unreadable", f, ok)
+			}
+			safe("a run couldn't read it either", false)
+
+			e.s.hash = inner
+			ff := e.silent(1) // the very next run, however long the queue
+			if bytes.Equal(tc.restored, good) {
+				safe("read, and it matches", true)
+				if len(ff) != 0 {
+					t.Errorf("findings = %+v; want none", ff)
+				}
+				return
+			}
+			safe("read, and it is damaged", false)
+			if f := ff["Archive/B/a.JPG"]; f.Reason != "changed" {
+				t.Errorf("finding = %+v; want it damaged", f)
+			}
+		})
+	}
+}
+
+// A restored file nobody has reason to doubt, or whose content the archive is
+// known to have, isn't listed as damaged when it can't be read.
+func TestRestoredCopyWithoutDoubt(t *testing.T) {
+	good, bad := pair(0)
+	for _, healthyCopy := range []bool{false, true} {
+		e := newEnv(t)
+		e.shortCycle()
+		ctx := t.Context()
+		sha := e.archive("Archive/A/a.JPG", good, 0)
+		e.copyOf(sha, "Archive/B/a.JPG", good)
+		e.run(CheckDuplicates)
+		f := e.findings(CheckDuplicates, catalog.FindingOpen)[0]
+		if _, err := e.s.Quarantine(ctx, CheckDuplicates, []Item{{ID: f.ID, Remove: []string{"Archive/B/a.JPG"}}}); err != nil {
+			t.Fatal(err)
+		}
+		q := e.quarantined()
+		if healthyCopy { // damaged, and another copy matched since
+			e.copyOf(sha, "Archive/C/a.JPG", good)
+			e.damage("Archive/A/a.JPG", bad)
+			e.silent(cycle)
+		}
+		e.s.hash = func(_ context.Context, p string) (string, error) {
+			return "", &os.PathError{Op: "open", Path: p, Err: syscall.EACCES}
+		}
+		if res, err := e.s.Restore(ctx, []int64{q.ID}); err != nil || res.Done != 1 {
+			t.Fatalf("restore = %+v, %v", res, err)
+		}
+		dd, err := e.db.ArchiveDamagesOf(ctx, sha)
+		if err != nil || slices.ContainsFunc(dd, func(d catalog.ArchiveDamage) bool { return d.RelPath == q.RelPath }) {
+			t.Errorf("healthy copy %v: damage = %+v, %v; want none of the restored file", healthyCopy, dd, err)
+		}
 	}
 }
 
