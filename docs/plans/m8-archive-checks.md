@@ -107,7 +107,7 @@ EXIF writes the camera's local time and GPS writes UTC, so the two always differ
 
 **What it can't notice:** a clock wrong by whole hours (or by any other amount that lands on a time zone) when the photo doesn't give its zone.
 
-**Shift times** here is its own action (`shift_clock`) with the same steps as Folder/date mismatch's, for the finding's one camera. It leaves GPS time alone, in EXIF and in XMP, and a copy whose GPS time moved is not used. The finding clears on the next run; after Revert, the next run lists it again. RAW files can't be shifted, so a camera with mostly RAW files in the folder stays listed.
+**Shift times** here is its own action (`shift_clock`) with the same steps as Folder/date mismatch's, for the finding's one camera. It leaves GPS time alone, in EXIF and in XMP, and a copy whose GPS time moved is not used. The finding clears on the next run, and Revert lists it again. RAW files can't be shifted, so a camera with mostly RAW files in the folder stays listed.
 
 ### Damaged pictures: how a photo is judged
 
