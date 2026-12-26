@@ -52,8 +52,8 @@ const (
 	whyOthersBad   = "Every other copy of this file in the archive is damaged, so this may be the last healthy one. See Silent damage."
 	whyOthersOdd   = "The other copies of this file changed since the last scan or can't be read. Rescan the archive, then try again."
 	whyLastGood    = "The copy in the archive is damaged, so this may be the last healthy one. See Silent damage."
-	whyBothBad     = "Both this copy and the one in the archive are damaged, and SD2NAS can't tell which is better. Compare them: Silent damage names the one in the archive. If this one is better, restore it. " + byHand
-	whyBothBadEdit = "Both this copy and the one in the archive are damaged, and SD2NAS can't tell which is better. Compare them: Silent damage names the one in the archive. If this one is better, copy it over the one in the archive. " + byHand
+	whyBothBad     = "Both this copy and the one in the archive are damaged. First check whether the card or a backup still has a good copy. If not, compare the two (Silent damage names the one in the archive): SD2NAS can't tell which is better. If this one is better, restore it. " + byHand
+	whyBothBadEdit = "Both this copy and the one in the archive are damaged. First check whether the card or a backup still has a good copy. If not, compare the two (Silent damage names the one in the archive): SD2NAS can't tell which is better. If this one is better, copy it over the one in the archive. An original has the date from before the change, so that undoes the change for this file. If the copy gets a new modified time, the next scan accepts it as it is, damage included, and the card counts as safe to format. " + byHand
 	whyOnlyBad     = "It's damaged, but the copy in the archive is gone, so this may be all that's left of the file. Restore it to keep it. " + byHand
 	whyOtherDisk   = "The quarantine folder is on another disk, so it can't be moved there."
 	whyTaken       = "Something else is at its old path now."
