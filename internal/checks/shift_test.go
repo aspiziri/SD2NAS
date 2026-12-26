@@ -381,11 +381,16 @@ func TestShiftVerifyComparesPictures(t *testing.T) {
 
 func needExiftool(t *testing.T) {
 	t.Helper()
-	if _, err := exec.LookPath("exiftool"); err != nil {
+	needTool(t, "exiftool")
+}
+
+func needTool(t *testing.T, name string) {
+	t.Helper()
+	if _, err := exec.LookPath(name); err != nil {
 		if os.Getenv("SD2NAS_REQUIRE_TOOLS") == "1" {
-			t.Fatalf("exiftool is required (SD2NAS_REQUIRE_TOOLS=1): %v", err)
+			t.Fatalf("%s is required (SD2NAS_REQUIRE_TOOLS=1): %v", name, err)
 		}
-		t.Skipf("exiftool is not installed: %v", err)
+		t.Skipf("%s is not installed: %v", name, err)
 	}
 }
 

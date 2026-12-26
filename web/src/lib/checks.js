@@ -35,6 +35,8 @@ export const SILENT_GROUPS = [
 // bad: its count is red and in the Archive badge: it may mean a lost photo.
 // partial: a run reads only part of the archive (sum.coverage says how much
 // so far), and a stopped run keeps what it read.
+// resumes: a run goes on where the last one stopped or ran out of time, and
+// its findings are listed while it runs (sum.coverage counts photos).
 export const CHECKS = {
   broken: {
     section: 'files',
@@ -64,6 +66,23 @@ export const CHECKS = {
     aside: 'Thumbnails are here to tell files apart. They may have been made before the damage, so a good thumbnail doesn’t mean a good file.',
     options: [{ key: 'cycle_days', type: 'int', min: 7, max: 365, label: 'Read the whole archive once every', suffix: 'runs',
       help: 'With Run nightly on, that’s the number of days. Fewer runs mean each one reads more and takes longer.' }],
+  },
+  damaged_pictures: {
+    section: 'files',
+    title: 'Damaged pictures',
+    empty: 'No damaged pictures found',
+    blurb: 'Photos whose file looks whole but whose picture can’t be read all the way through.',
+    unit: ['photo', 'photos'],
+    headers: true,
+    possible: true,
+    bad: true,
+    resumes: true,
+    lead: 'SD2NAS changes nothing here. If the card or a backup has a good copy, copy it over the damaged one, rescan the archive, then run this check again. Possible ones may be fine: open the photo itself at full size, and dismiss it if it looks right.',
+    leadClass: 'warn',
+    aside: 'In RAW files SD2NAS looks for blank gaps and checks the built-in preview, but it doesn’t open the RAW picture itself, so a RAW file that isn’t listed can still be damaged. HEIC photos are listed as possible at most. Videos aren’t checked. Thumbnails may have been made before the damage.',
+    options: [{ key: 'minutes', type: 'int', min: 10, max: 1440, label: 'Stop a run after', suffix: 'minutes',
+      help: 'It keeps what it has checked, and the next run carries on from there. With Run nightly on, that’s the next night. Time spent paused doesn’t count.' }],
+    summary: (sum) => plural(sum.open, 'photo', 'photos') + (!sum.possible ? '' : sum.possible < sum.open ? `, ${formatCount(sum.possible)} of them possible` : ', possible only'),
   },
   bad_dates: {
     section: 'dates',
@@ -172,8 +191,14 @@ export function checkSections(sums) {
 
 export const checkTitle = (id) => CHECKS[id]?.title ?? id;
 
-// nothingFound words an empty result: "so far" while files are left that a partial check never read.
-const nothingFound = (sum) => (sum.coverage && sum.coverage.checked < sum.coverage.files ? 'Nothing found so far' : 'Nothing found');
+// skipped counts the photos an error kept a check from reading when it last tried.
+const skipped = (sum) => sum?.coverage?.skipped ?? 0;
+
+// partly: files are left that a check never read, or skipped.
+const partly = (sum) => (sum.coverage?.checked ?? 0) < (sum.coverage?.files ?? 0) || skipped(sum) > 0;
+
+// nothingFound words an empty result.
+const nothingFound = (sum) => (partly(sum) ? 'Nothing found so far' : 'Nothing found');
 
 // countLabel is a summary's count as the Archive card shows it: "312 pairs",
 // "Not run yet", "Nothing found". A purge or another check can list damage
@@ -183,11 +208,25 @@ export function countLabel(sum) {
   return sum.last ? nothingFound(sum) : 'Not run yet';
 }
 
-// countClass colours that count: red for damaged files, amber for the rest, muted when none.
-export function countClass(sum) {
-  if (sum.open === 0) return 'muted';
-  return CHECKS[sum.id]?.bad ? 'bad' : 'warn';
+// openClass colours what is open: red for damaged files, amber for the rest
+// and for damage that is only possible.
+const openClass = (sum) => (CHECKS[sum.id]?.bad && sum.open > (sum.possible ?? 0) ? 'bad' : 'warn');
+
+// countClass colours that count; muted when none.
+export const countClass = (sum) => (sum.open === 0 ? 'muted' : openClass(sum));
+
+// photosDone is a resuming check's progress: "11,040 of 131,900 photos".
+const photosDone = (done, total) => `${formatCount(done)} of ${plural(total, 'photo', 'photos')}`;
+
+// unfinished: a resuming check was stopped, or ran out of time, with photos
+// left that it can read itself.
+export function unfinished(sum) {
+  const c = sum?.coverage;
+  return !!CHECKS[sum?.id]?.resumes && !!(sum.last?.stopped || sum.last?.time_up) && !!c && c.checked < c.files - (c.disk ?? 0);
 }
+
+// runLabel is the button that starts a check.
+export const runLabel = (sum) => (unfinished(sum) ? 'Continue' : 'Run now');
 
 // state is where a check stands in the list: running, paused, queued, or idle.
 export function checkState(st, id) {
@@ -203,8 +242,11 @@ export function statusPill(st, sum) {
   if (state === 'running') return { text: 'Running', cls: 'acc' };
   if (state === 'paused') return { text: 'Paused', cls: 'warn' };
   if (state === 'queued') return { text: 'Queued', cls: '' };
-  if (sum.open > 0) return { text: `${formatCount(sum.open)} open`, cls: CHECKS[sum.id]?.bad ? 'bad' : 'warn' };
+  if (unfinished(sum)) return { text: `${coveragePercent(sum)}% checked`, cls: '' };
+  if (sum.open > 0) return { text: `${formatCount(sum.open)} open`, cls: openClass(sum) };
   if (!sum.last) return { text: 'Not run yet', cls: '' };
+  if (sum.last.error && !sum.last.stopped) return { text: 'Last run failed', cls: 'bad' };
+  if (skipped(sum)) return { text: `${formatCount(skipped(sum))} skipped`, cls: 'warn' };
   return { text: `✓ ${nothingFound(sum)}`, cls: 'ok' };
 }
 
@@ -218,26 +260,73 @@ export function runLine(sum, nightlyAt = '03:00') {
 
 // coverageLine is how much of the archive a partial check has read at least
 // once: "41,200 of 148,210 files checked at least once", '' for the others.
+// A resuming check says where it stopped, and nothing once it has read all.
 export function coverageLine(sum) {
   const c = sum?.coverage;
   if (!c?.files) return '';
+  if (CHECKS[sum.id]?.resumes) {
+    const at = photosDone(c.checked, c.files);
+    if (!unfinished(sum)) return sum.last && c.checked < c.files ? `${at} checked` : '';
+    const on = sum.nightly ? 'Continue carries on from there, and so does the next nightly run.' : 'Continue carries on from there.';
+    return sum.last.time_up ? `The run reached its time limit at ${at}. ${on}` : `Stopped at ${at}. ${on}`;
+  }
   return `${formatCount(c.checked)} of ${plural(c.files, 'file', 'files')} checked at least once`;
 }
 
 // coveragePercent is that line's bar.
 export const coveragePercent = (sum) => (sum?.coverage?.files ? Math.min(100, Math.floor((100 * sum.coverage.checked) / sum.coverage.files)) : 0);
 
-// emptyLine is what the page says under a check's empty heading.
+// longRunNote prepares for a resuming check's first run, before and while it
+// reads the photos; '' once one has read them all.
+export function longRunNote(sum, run = null) {
+  if (!CHECKS[sum.id]?.resumes || (run ? run.phase !== 'decoding' : !!sum.last)) return '';
+  const note = 'The first run reads every photo in full and can take many hours. Pause or stop it at any time: it keeps what it has checked.';
+  return run ? `${note} Later runs only read new photos.` : note;
+}
+
+// uncheckedLine counts the photos a check can't tell anything about; '' when none.
+export function uncheckedLine(sum) {
+  const n = sum?.coverage?.unchecked ?? 0;
+  if (!n) return '';
+  return `SD2NAS can’t check ${plural(n, 'photo', 'photos')}: a format it can’t decode, more than 120 megapixels, or a decoder that took too long or stopped. The next run tries the last kind again.`;
+}
+
+// emptyTitle is a check's empty heading, "so far" while photos are left to read.
+export function emptyTitle(sum) {
+  const { empty, resumes } = CHECKS[sum.id];
+  return resumes && partly(sum) ? `${empty} so far` : empty;
+}
+
+// emptyLine is what the page says under that heading.
 export function emptyLine(sum) {
   const c = sum.coverage;
+  if (c && CHECKS[sum.id]?.resumes) {
+    const left = c.files - c.checked;
+    return `Read ${plural(c.checked - (c.unchecked ?? 0), 'photo', 'photos')} and found no damage.${left > 0 ? ` ${formatCount(left)} ${left === 1 ? 'hasn’t' : 'haven’t'} been checked yet.` : ''}`;
+  }
   if (!c) return `Last run ${formatWhen(sum.last.finished_at)} checked ${plural(sum.last.checked, 'file', 'files')}.`;
   const left = c.files - c.checked;
   if (left <= 0) return `All ${plural(c.files, 'file', 'files')} have been checked at least once, and match.`;
   return `The ${plural(c.checked, 'file', 'files')} checked so far ${c.checked === 1 ? 'matches' : 'match'}. ${formatCount(left)} ${left === 1 ? 'hasn’t' : 'haven’t'} been checked yet.`;
 }
 
-// unreadLine words the files the last run couldn't open, for a reason other than the disk; '' when none.
+// skippedAdvice says what to do about s skipped photos. This check can't try
+// again the disk ones among them: they are listed as silent damage, and only
+// reading them there clears that, and the block on their card.
+function skippedAdvice(s, disk) {
+  const them = (n) => (n === 1 ? 'it' : 'them');
+  const again = 'after the photos they haven’t read yet. If this number grows, check the disk: SD2NAS’s log says what went wrong (on Unraid: Docker → SD2NAS → Logs).';
+  if (!disk) return `Later runs try ${them(s)} again, ${again}`;
+  const which = disk < s ? `The disk couldn’t read ${formatCount(disk)} of them` : `The disk couldn’t read ${them(s)}`;
+  const run = `${which}, so ${disk === 1 ? 'it’s' : 'they’re'} listed under Silent damage too. Check the disk, then run Silent damage to read ${them(disk)} again, and this check after that. Until then, a card that holds ${disk === 1 ? 'the original' : 'the originals'} isn’t safe to format.`;
+  return disk < s ? `${run} Later runs of this check try the other${s - disk === 1 ? '' : ` ${formatCount(s - disk)}`} again, ${again}` : run;
+}
+
+// unreadLine words the files the last run couldn't open, for a reason other
+// than the disk, or the photos a check skipped because of any error; '' when none.
 export function unreadLine(sum) {
+  const s = skipped(sum);
+  if (s) return `SD2NAS skipped ${plural(s, 'photo', 'photos')} because of an error. ${skippedAdvice(s, sum.coverage.disk ?? 0)}`;
   const n = sum?.last?.unread ?? 0;
   if (!n) return '';
   return `${plural(n, 'file', 'files')} couldn’t be opened in the last run, so ${n === 1 ? 'it wasn’t' : 'they weren’t'} checked. Look at ${n === 1 ? 'its' : 'their'} permissions: SD2NAS’s log names ${n === 1 ? 'it' : 'them'} (on Unraid: Docker → SD2NAS → Logs).`;
@@ -250,8 +339,10 @@ export function runProblem(sum) {
   const l = sum.last;
   if (!l) return '';
   const when = formatWhen(l.finished_at);
-  const kept = sum.open + sum.dismissed > 0 ? ' The list is from the run before.' : '';
-  if (l.error && !l.stopped) return `The last run failed at ${when}: ${l.error}${kept}`;
+  const kept = CHECKS[sum.id]?.resumes ? ' What it has checked is kept, and the next run carries on from there.'
+    : sum.open + sum.dismissed > 0 ? ' The list is from the run before.' : '';
+  if (l.error && !l.stopped) return `The last run failed at ${when}: ${l.error}${kept && !/[.?!]$/.test(l.error) ? '.' : ''}${kept}`;
+  if (l.stopped && CHECKS[sum.id]?.resumes) return ''; // coverageLine says where it stopped
   if (l.stopped && CHECKS[sum.id]?.partial) return `The last run was stopped at ${when}. What it read is kept, and the next run carries on from there.`;
   if (l.stopped) return `The last run was stopped at ${when}.${kept}`;
   return '';
@@ -262,6 +353,7 @@ export const PHASE_LABELS = {
   headers: 'Reading file headers',
   pictures: 'Comparing pictures',
   contents: 'Reading files',
+  decoding: 'Reading pictures',
   checking: 'Checking',
   purging: 'Purging',
 };
@@ -281,9 +373,11 @@ export function progressPercent(p) {
 // progressLine is the sentence under the bar.
 export function progressLine(p) {
   if (!p) return '';
+  if (p.paused_by === 'user' && p.phase === 'decoding') return `Paused at ${photosDone(p.done, p.total)}. Press Resume to carry on. Other checks wait until then; Stop lets them run and keeps this progress.`;
   if (p.paused_by === 'user') return 'Paused. Press Resume to carry on.';
   if (p.paused_by === 'busy') return 'Waiting for an import or promote to finish. It carries on by itself.';
   if ((p.phase === 'headers' || p.phase === 'contents' || p.phase === 'purging') && p.total) return `${formatCount(p.done)} of ${plural(p.total, 'file', 'files')}`;
+  if (p.phase === 'decoding' && p.total) return photosDone(p.done, p.total);
   if (p.phase === 'pictures' && p.total) return `${formatCount(p.done)} of ${plural(p.total, 'pair', 'pairs')} compared`;
   if (p.total) return `${formatCount(p.done)} of ${formatCount(p.total)}`;
   return PHASE_LABELS[p.phase] ? `${PHASE_LABELS[p.phase]}…` : 'Starting…';
@@ -415,6 +509,12 @@ export function brokenLabel(f) {
   if (f.reason === 'empty') return `${BROKEN.empty} · 0 bytes`;
   if (f.reason === 'truncated' && f.expected_size > m.size) return `${BROKEN.truncated} · ${formatBytes(m.size).replace(/ [KMGT]?B$/, '')} of ${formatBytes(f.expected_size)}`;
   return BROKEN[f.reason] ?? f.reason;
+}
+
+// problemPill is the pill of a row in the Broken files list, which Damaged pictures shares.
+export function problemPill(id, f) {
+  if (id === 'broken') return { text: brokenLabel(f), cls: 'bad' };
+  return f.possible ? { text: 'Possible', cls: 'warn' } : { text: 'Damaged', cls: 'bad' };
 }
 
 // ingestLine is where a broken file came from.
@@ -770,6 +870,7 @@ export function reviewPhotos(id, findings, folded = new Set()) {
       shown = groupByFolder(findings).filter((g) => !folded.has(g.folder)).flatMap((g) => g.findings.map((f) => [f, f.members.slice(0, 1)]));
       break;
     case 'broken':
+    case 'damaged_pictures':
       shown = findings.map((f) => [f, f.members.slice(0, 1)]);
       break;
     case 'silent_damage':

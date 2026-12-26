@@ -42,6 +42,7 @@ const (
 	PhaseHeaders  = "headers"  // the header pass: new content only
 	PhasePictures = "pictures" // comparing thumbnails (HEIC/JPG)
 	PhaseContents = "contents" // reading whole files (silent damage)
+	PhaseDecoding = "decoding" // reading pictures all the way through (damaged pictures)
 	PhaseChecking = "checking" // applying the rule
 	PhasePurging  = "purging"  // a purge (PurgeJob), its only phase
 )
@@ -78,6 +79,7 @@ type Config struct {
 	Held    func(rel string) bool
 	Busy    func() bool         // an import or a promote runs: a run waits between files; nil: never
 	Thumbs  Thumbnailer         // renders thumbnails for picture comparison; nil: pictures can't be compared
+	Decoder PictureDecoder      // reads pictures all the way through; nil: Damaged pictures can't run
 	Removed func(shas []string) // purged content that left the catalog's view: drop its cached thumbnails; nil: nothing
 	Now     func() time.Time    // nil: time.Now
 	Log     *slog.Logger        // nil: slog.Default()
@@ -101,7 +103,8 @@ type check struct {
 	title    string
 	headers  bool // needs the header pass
 	pics     bool // compares pictures (shows the pictures phase)
-	contents bool // reads a part of the archive in full on each run (shows the contents phase); Summary.Coverage says how much
+	contents bool // reads a part of the archive in full on each run (shows the contents phase)
+	decodes  bool // reads pictures all the way through (shows the decoding phase)
 	grouped  bool // its findings carry a Group; Summary.Groups counts the open ones
 	options  []option
 	act      action // what quarantining a finding does; actNone: Dismiss only
@@ -110,6 +113,9 @@ type check struct {
 	// what it finds as it goes: a stopped run lists that. nil: a stopped
 	// run's findings are dropped.
 	stored func(*run) ([]Finding, error)
+	// coverage is how much of the archive a check that covers it over many
+	// runs has read so far (Summary.Coverage); nil: each run covers it all.
+	coverage func(context.Context, *catalog.DB) (Coverage, error)
 }
 
 type action int
@@ -131,6 +137,7 @@ type RunResult struct {
 	Unread     int       `json:"unread,omitempty"` // silent damage: files SD2NAS wasn't able to open or read, for a reason other than the disk
 	Error      string    `json:"error,omitempty"`  // the run failed; the findings are the previous run's
 	Stopped    bool      `json:"stopped,omitempty"`
+	TimeUp     bool      `json:"time_up,omitempty"` // damaged pictures: the run reached its time limit; the next one goes on
 }
 
 // Summary is one check as the checks list shows it.
@@ -150,8 +157,11 @@ type Summary struct {
 
 // Coverage is how much of the archive a check has read so far.
 type Coverage struct {
-	Files   int `json:"files"`   // under Archive/, copies included
-	Checked int `json:"checked"` // of those, read in full at least once since they were indexed
+	Files     int `json:"files"`               // silent damage: files under Archive/, copies included; damaged pictures: photos, each content once
+	Checked   int `json:"checked"`             // of those, read in full at least once since they were indexed; photos with a result
+	Unchecked int `json:"unchecked,omitempty"` // damaged pictures: of Checked, photos SD2NAS can't decode (format, size, time)
+	Skipped   int `json:"skipped,omitempty"`   // damaged pictures: photos an error kept from being checked when last tried
+	Disk      int `json:"disk,omitempty"`      // damaged pictures: of Skipped, those only a run of Silent damage can clear
 }
 
 // Progress is the running check, or the running purge.
@@ -201,6 +211,7 @@ type Service struct {
 	held    func(string) bool
 	busy    func() bool
 	thumbs  Thumbnailer
+	decoder PictureDecoder
 	removed func([]string)
 	hash    func(context.Context, string) (string, error) // media.HashFileContext; a seam for tests
 	now     func() time.Time
@@ -228,6 +239,7 @@ type Service struct {
 	notify     func(Status)
 	lastPub    time.Time
 	idleEvery  time.Duration
+	listEvery  time.Duration // see lister; tests lower it
 }
 
 // New builds the service: it closes runs a stop left unfinished and loads
@@ -239,9 +251,9 @@ func New(cfg Config) (*Service, error) {
 	if cfg.PhotosRoot == "" {
 		return nil, errors.New("checks: no photos root")
 	}
-	s := &Service{db: cfg.DB, photos: cfg.PhotosRoot, lock: cfg.Lock, held: cfg.Held, busy: cfg.Busy, thumbs: cfg.Thumbs,
+	s := &Service{db: cfg.DB, photos: cfg.PhotosRoot, lock: cfg.Lock, held: cfg.Held, busy: cfg.Busy, thumbs: cfg.Thumbs, decoder: cfg.Decoder,
 		removed: cfg.Removed, hash: media.HashFileContext, now: cfg.Now, log: cfg.Log, rules: media.DefaultRules(),
-		wake: make(chan struct{}, 1), idleEvery: 2 * time.Second}
+		wake: make(chan struct{}, 1), idleEvery: 2 * time.Second, listEvery: listEvery}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -285,10 +297,11 @@ func New(cfg Config) (*Service, error) {
 	return s, nil
 }
 
-// allChecks is every check in the order the nightly queue runs them: the one
-// that reads whole files last, so it holds up no other.
+// allChecks is every check in the order the nightly queue runs them: the
+// ones that read whole files last, so they hold up no other.
 func allChecks() []*check {
-	return []*check{heicJPGCheck(), duplicatesCheck(), brokenCheck(), badDatesCheck(), folderDatesCheck(), strayPhotosCheck(), oldNamesCheck(), silentDamageCheck()}
+	return []*check{heicJPGCheck(), duplicatesCheck(), brokenCheck(), badDatesCheck(), folderDatesCheck(), strayPhotosCheck(), oldNamesCheck(), silentDamageCheck(),
+		damagedPicturesCheck()}
 }
 
 // IDs returns every check id in list order.
@@ -330,11 +343,12 @@ func (s *Service) refresh(ctx context.Context) error {
 				return err
 			}
 		}
-		if c.contents {
-			sum.Coverage = &Coverage{}
-			if sum.Coverage.Files, sum.Coverage.Checked, err = s.db.ArchiveCoverage(ctx); err != nil {
+		if c.coverage != nil {
+			cov, err := c.coverage(ctx, s.db)
+			if err != nil {
 				return err
 			}
+			sum.Coverage = &cov
 		}
 		if r, ok := runs[c.id]; ok {
 			var res RunResult
@@ -688,6 +702,9 @@ func (s *Service) work() {
 		if c.contents {
 			phases = append(phases, PhaseContents)
 		}
+		if c.decodes {
+			phases = append(phases, PhaseDecoding)
+		}
 		phases = append(phases, PhaseChecking)
 		s.status.Running = &Progress{Check: c.id, Trigger: j.trigger, StartedAt: s.now(), Phases: phases, Phase: PhaseIndex}
 		s.reportLocked(true)
@@ -782,6 +799,8 @@ type run struct {
 	opts  map[string]any
 	res   *RunResult
 	metas map[string]catalog.AssetMeta // after the header pass
+	// paused is called while the run waits for the owner, an import or a promote.
+	paused func() error
 }
 
 func (r *run) boolOpt(key string) bool { b, _ := r.opts[key].(bool); return b }
@@ -797,11 +816,8 @@ func (r *run) start() ([]Finding, error) {
 	if err := r.wait(); err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(filepath.Join(r.s.photos, ArchiveDir)); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, errors.New("Archive/ isn't there. Is the photos share mounted?")
-		}
-		return nil, fmt.Errorf("Archive/ can't be read: %w", err)
+	if err := r.s.archiveThere(); err != nil {
+		return nil, err
 	}
 	if r.c.headers {
 		if err := r.readHeaders(); err != nil {
@@ -811,14 +827,29 @@ func (r *run) start() ([]Finding, error) {
 	return r.c.run(r)
 }
 
+// archiveThere returns an error for the owner when Archive/ can't be reached.
+func (s *Service) archiveThere() error {
+	_, err := os.Stat(filepath.Join(s.photos, ArchiveDir))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return errors.New("Archive/ isn't there. Is the photos share mounted?")
+	case err != nil:
+		return fmt.Errorf("Archive/ can't be read: %w", err)
+	}
+	return nil
+}
+
 // phase moves the running check to phase p with total steps (0: unknown).
-func (r *run) phase(p string, total int) {
+func (r *run) phase(p string, total int) { r.phaseFrom(p, 0, total) }
+
+// phaseFrom is phase with done of the steps done by earlier runs.
+func (r *run) phaseFrom(p string, done, total int) {
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
 	if r.s.status.Running == nil {
 		return
 	}
-	r.s.status.Running.Phase, r.s.status.Running.Done, r.s.status.Running.Total, r.s.status.Running.Current = p, 0, total, ""
+	r.s.status.Running.Phase, r.s.status.Running.Done, r.s.status.Running.Total, r.s.status.Running.Current = p, done, total, ""
 	r.s.reportLocked(true)
 }
 
@@ -878,6 +909,11 @@ func (r *run) wait() error {
 		s.mu.Unlock()
 		if by == "" {
 			return nil
+		}
+		if r.paused != nil {
+			if err := r.paused(); err != nil {
+				return err
+			}
 		}
 		select {
 		case <-r.ctx.Done():

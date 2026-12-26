@@ -51,9 +51,14 @@ type ArchiveFile struct {
 
 // damagedAt is SQL that holds when the file of row t (assets or
 // archive_copies, by alias) is known to be damaged.
-func damagedAt(t string) string {
+func damagedAt(t string) string { return damageAt(t, "") }
+
+// diskErrorAt is damagedAt for a file the disk couldn't read: it may be fine.
+func diskErrorAt(t string) string { return damageAt(t, " AND dd.found_sha256 IS NULL") }
+
+func damageAt(t, and string) string {
 	return `EXISTS (SELECT 1 FROM archive_damage dd WHERE dd.rel_path = ` + t + `.rel_path AND dd.sha256 = ` + t + `.sha256
-		AND dd.size = ` + t + `.size AND dd.mtime = COALESCE(` + t + `.mtime, 0))`
+		AND dd.size = ` + t + `.size AND dd.mtime = COALESCE(` + t + `.mtime, 0)` + and + `)`
 }
 
 // liveDamage is SQL that holds when archive_damage row d counts: its path is

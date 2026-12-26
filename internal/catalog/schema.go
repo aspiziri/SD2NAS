@@ -2,7 +2,7 @@ package catalog
 
 // migrations[i] upgrades a database from user_version i to i+1. Append only;
 // never edit a migration that has shipped.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14}
 
 const schemaV1 = `
 CREATE TABLE ingests (
@@ -455,4 +455,23 @@ ALTER TABLE assets         ADD COLUMN verified_at TEXT;
 ALTER TABLE archive_copies ADD COLUMN verified_at TEXT;
 ALTER TABLE quarantine     ADD COLUMN checked_at  TEXT;
 ALTER TABLE quarantine     ADD COLUMN verified_at TEXT;
+`
+
+// schemaV14 (MYPR-652): damaged pictures. What reading a photo's picture all
+// the way through told, once per content hash and version of the check
+// (decoder). verdict is ok, damaged, possible or unchecked (SD2NAS can't
+// tell); detail holds the check's codes for why. The first run takes hours,
+// so each result is stored as it comes. again says why the next run tries the
+// photo once more, after those it never read: 'stopped' (a decoder was, so
+// the result is worth less) or 'error' (the photo was skipped because of an
+// error; decoder is 0, and verdict means nothing unless an earlier version's).
+const schemaV14 = `
+CREATE TABLE picture_checks (
+  sha256     BLOB PRIMARY KEY CHECK (length(sha256) = 32),
+  decoder    INTEGER NOT NULL,
+  checked_at TEXT NOT NULL,
+  verdict    TEXT NOT NULL CHECK (verdict IN ('ok','damaged','possible','unchecked')),
+  detail     TEXT NOT NULL DEFAULT '',
+  again      TEXT NOT NULL DEFAULT '' CHECK (again IN ('','stopped','error'))
+);
 `

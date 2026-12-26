@@ -114,7 +114,8 @@ Labels in `{braces}` are computed. "→" means it navigates.
 | Pause, Stop | check running | check card header |
 | Resume (primary), Stop | check paused (Resume only if the user paused it) | check card header |
 | Cancel | check queued | check card header |
-| Run now (primary if never run) | idle | check card header |
+| Run now (primary if never run); Continue for Damaged pictures when a run stopped early | idle | check card header |
+| {N} found so far (link) | Damaged pictures running, something found | check card, progress line |
 | Review {N} → / Review → (primary when open > 0) | idle, has run | check card header |
 | Run nightly checkbox | always | card footer (switch) |
 | Settings (`details.set`) | check has options | card footer, right |
@@ -138,7 +139,7 @@ Labels in `{braces}` are computed. "→" means it navigates.
 |---|---|---|
 | ← Checks (→ /archive/checks) | always | breadcrumb `Archive / Checks` |
 | "See the checks" link | unknown check id | unchanged |
-| Run now / Queued / Running… | always | title row |
+| Run now / Continue / Queued / Running… | always (Continue: Damaged pictures, when a run stopped early) | title row |
 | Download as text (old names report) | old_names | report disclosure row |
 | `<details>` dry-run report | old_names | report disclosure card |
 | Chips Open / Possible / Dismissed / Fixed | per check | **tabs** |

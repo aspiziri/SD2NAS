@@ -154,56 +154,9 @@ func readAt(r io.ReaderAt, off int64, n int) ([]byte, error) {
 // marker: in the last 64 KB, else (a file with data after its image, such
 // as a motion photo, or zero padding) anywhere after the scan.
 func readJPEG(r io.ReaderAt, size int64) (header, error) {
-	if size < 4 {
-		return header{Problem: catalog.ProblemTruncated, Detail: "The file is too short to be a JPEG."}, nil
-	}
-	b, err := readAt(r, 0, 2)
-	if err != nil {
-		return header{}, err
-	}
-	if b[0] != 0xFF || b[1] != 0xD8 {
-		return unreadable("It isn't a JPEG: it has no start marker."), nil
-	}
-	off := int64(2)
-	scan := int64(-1)
-	for i := 0; i < 1000 && scan < 0; i++ {
-		m, err := readAt(r, off, 2)
-		if err != nil {
-			return header{}, err
-		}
-		if m[0] != 0xFF {
-			return unreadable("Its JPEG header is damaged."), nil
-		}
-		if m[1] == 0xFF { // fill byte
-			off++
-			continue
-		}
-		marker := m[1]
-		off += 2
-		if marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
-			continue // no length
-		}
-		if marker == 0xD9 {
-			return unreadable("It has no image data: the JPEG ends before its first scan."), nil
-		}
-		l, err := readAt(r, off, 2)
-		if err != nil {
-			return header{}, err
-		}
-		n := int64(binary.BigEndian.Uint16(l))
-		if n < 2 {
-			return unreadable("Its JPEG header is damaged."), nil
-		}
-		if off+n > size {
-			return header{Problem: catalog.ProblemTruncated, Detail: "The file ends inside its JPEG header.", Expected: off + n}, nil
-		}
-		off += n
-		if marker == 0xDA {
-			scan = off
-		}
-	}
-	if scan < 0 {
-		return unreadable("Its JPEG header is damaged."), nil
+	scan, h, err := jpegScan(r, size)
+	if err != nil || h.Problem != "" {
+		return h, err
 	}
 	from := max(scan, size-tailSize)
 	ok, err := findEOI(r, from, size)
@@ -216,6 +169,63 @@ func readJPEG(r io.ReaderAt, size int64) (header, error) {
 		}
 	}
 	return header{Problem: catalog.ProblemTruncated, Detail: "The picture is cut off: the JPEG has no end marker."}, nil
+}
+
+// jpegScan walks a JPEG's segments and returns where the data of its first
+// scan starts, or a header that says why it has none.
+func jpegScan(r io.ReaderAt, size int64) (int64, header, error) {
+	if size < 4 {
+		return 0, header{Problem: catalog.ProblemTruncated, Detail: "The file is too short to be a JPEG."}, nil
+	}
+	b, err := readAt(r, 0, 2)
+	if err != nil {
+		return 0, header{}, err
+	}
+	if b[0] != 0xFF || b[1] != 0xD8 {
+		return 0, unreadable("It isn't a JPEG: it has no start marker."), nil
+	}
+	off := int64(2)
+	scan := int64(-1)
+	for i := 0; i < 1000 && scan < 0; i++ {
+		m, err := readAt(r, off, 2)
+		if err != nil {
+			return 0, header{}, err
+		}
+		if m[0] != 0xFF {
+			return 0, unreadable("Its JPEG header is damaged."), nil
+		}
+		if m[1] == 0xFF { // fill byte
+			off++
+			continue
+		}
+		marker := m[1]
+		off += 2
+		if marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+			continue // no length
+		}
+		if marker == 0xD9 {
+			return 0, unreadable("It has no image data: the JPEG ends before its first scan."), nil
+		}
+		l, err := readAt(r, off, 2)
+		if err != nil {
+			return 0, header{}, err
+		}
+		n := int64(binary.BigEndian.Uint16(l))
+		if n < 2 {
+			return 0, unreadable("Its JPEG header is damaged."), nil
+		}
+		if off+n > size {
+			return 0, header{Problem: catalog.ProblemTruncated, Detail: "The file ends inside its JPEG header.", Expected: off + n}, nil
+		}
+		off += n
+		if marker == 0xDA {
+			scan = off
+		}
+	}
+	if scan < 0 {
+		return 0, unreadable("Its JPEG header is damaged."), nil
+	}
+	return scan, header{}, nil
 }
 
 // findEOI reports whether FF D9 occurs in [from, to). Inside entropy-coded
@@ -375,9 +385,10 @@ func readAVI(r io.ReaderAt, size int64) (header, error) {
 var tiffData = [][2]uint16{{0x111, 0x117}, {0x144, 0x145}, {0x201, 0x202}}
 
 const (
-	tagSubIFDs  = 0x14A
-	maxIFDs     = 16
-	maxIFDCount = 4096
+	tagCompression = 0x103
+	tagSubIFDs     = 0x14A
+	maxIFDs        = 16
+	maxIFDCount    = 4096
 )
 
 // readTIFF reads a TIFF-based file (TIFF and the TIFF-shaped RAWs: ARW,
@@ -385,12 +396,18 @@ const (
 // and checks that every strip, tile and embedded preview they point at
 // lies inside the file.
 func readTIFF(r io.ReaderAt, size int64) (header, error) {
+	_, h, err := walkTIFF(r, size)
+	return h, err
+}
+
+// walkTIFF is readTIFF, with what the walk met.
+func walkTIFF(r io.ReaderAt, size int64) (*tiffWalk, header, error) {
 	if size < 8 {
-		return header{Problem: catalog.ProblemTruncated, Detail: "The file is too short to be a TIFF or RAW."}, nil
+		return nil, header{Problem: catalog.ProblemTruncated, Detail: "The file is too short to be a TIFF or RAW."}, nil
 	}
 	b, err := readAt(r, 0, 8)
 	if err != nil {
-		return header{}, err
+		return nil, header{}, err
 	}
 	var bo binary.ByteOrder
 	switch {
@@ -399,7 +416,7 @@ func readTIFF(r io.ReaderAt, size int64) (header, error) {
 	case string(b[:4]) == "MM\x00*":
 		bo = binary.BigEndian
 	default:
-		return unreadable("It isn't a TIFF or RAW file: it has no TIFF header."), nil
+		return nil, unreadable("It isn't a TIFF or RAW file: it has no TIFF header."), nil
 	}
 	t := &tiffWalk{r: r, size: size, bo: bo, seen: map[int64]bool{}}
 	t.queue = append(t.queue, int64(bo.Uint32(b[4:8])))
@@ -411,13 +428,13 @@ func readTIFF(r io.ReaderAt, size int64) (header, error) {
 		}
 		t.seen[off] = true
 		if h, err := t.ifd(off); err != nil || h.Problem != "" {
-			return h, err
+			return t, h, err
 		}
 	}
 	if t.end > size {
-		return header{Problem: catalog.ProblemTruncated, Detail: "The image data runs past the end of the file.", Expected: t.end}, nil
+		return t, header{Problem: catalog.ProblemTruncated, Detail: "The image data runs past the end of the file.", Expected: t.end}, nil
 	}
-	return header{}, nil
+	return t, header{}, nil
 }
 
 type tiffWalk struct {
@@ -427,6 +444,13 @@ type tiffWalk struct {
 	queue []int64
 	seen  map[int64]bool
 	end   int64 // the furthest byte any image data needs
+	data  []tiffPart
+}
+
+// tiffPart is one strip, tile or embedded preview.
+type tiffPart struct {
+	span
+	compression int64 // the directory's Compression tag; 0 = none given
 }
 
 var tiffTypeSize = map[uint16]int64{1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4}
@@ -455,7 +479,7 @@ func (t *tiffWalk) ifd(off int64) (header, error) {
 	for i := int64(0); i < n; i++ {
 		e := raw[12*i : 12*i+12]
 		tag, typ, count := t.bo.Uint16(e[0:2]), t.bo.Uint16(e[2:4]), int64(t.bo.Uint32(e[4:8]))
-		if tag != tagSubIFDs && !isDataTag(tag) {
+		if tag != tagSubIFDs && tag != tagCompression && !isDataTag(tag) {
 			continue
 		}
 		if (typ != 3 && typ != 4 && typ != 13) || count == 0 || count > maxIFDCount {
@@ -470,10 +494,15 @@ func (t *tiffWalk) ifd(off int64) (header, error) {
 		}
 		vals[tag] = vs
 	}
+	compression := int64(0)
+	if c := vals[tagCompression]; len(c) > 0 {
+		compression = c[0]
+	}
 	for _, p := range tiffData {
 		offs, lens := vals[p[0]], vals[p[1]]
 		for i := 0; i < len(offs) && i < len(lens); i++ {
 			t.end = max(t.end, offs[i]+lens[i])
+			t.data = append(t.data, tiffPart{span{offs[i], offs[i] + lens[i]}, compression})
 		}
 	}
 	t.queue = append(t.queue, vals[tagSubIFDs]...)

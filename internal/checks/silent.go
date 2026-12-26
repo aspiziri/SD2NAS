@@ -37,7 +37,11 @@ const (
 func silentDamageCheck() *check {
 	return &check{id: CheckSilentDamage, title: "Silent damage", contents: true, grouped: true,
 		options: []option{{key: "cycle_days", def: 90, min: 7, max: 365}},
-		run:     runSilentDamage, stored: silentFindings}
+		run:     runSilentDamage, stored: silentFindings,
+		coverage: func(ctx context.Context, db *catalog.DB) (c Coverage, err error) {
+			c.Files, c.Checked, err = db.ArchiveCoverage(ctx)
+			return c, err
+		}}
 }
 
 func runSilentDamage(r *run) ([]Finding, error) {
@@ -338,49 +342,56 @@ var errUnreadable = errors.New("checks: can't be read")
 // catalogued size and modified time, before and after the read, is judged:
 // any other is an edit or a move, which the indexer handles.
 func (s *Service) verify(ctx context.Context, f catalog.ArchiveFile) (readState, error) {
+	st, _, err := s.readFile(ctx, f)
+	return st, err
+}
+
+// readFile is verify, with the hash of what the file holds; "" when the disk
+// couldn't deliver it, or it wasn't read.
+func (s *Service) readFile(ctx context.Context, f catalog.ArchiveFile) (st readState, found string, err error) {
 	d := onDisk{rel: f.RelPath, size: f.Size, mtime: f.Mtime}
 	if !archivePath(f.RelPath) || !s.present(d, true) {
-		return readNot, nil
+		return readNot, "", nil
 	}
-	found, err := s.readContent(ctx, s.abs(f.RelPath), f.SHA256)
+	found, err = s.readContent(ctx, s.abs(f.RelPath), f.SHA256)
 	if err != nil {
-		return readNot, err
+		return readNot, "", err
 	}
 	if !s.present(d, true) {
-		return readNot, nil
+		return readNot, "", nil
 	}
 	dbctx, now := context.WithoutCancel(ctx), s.now()
 	if found == f.SHA256 {
 		if f.Damaged {
 			s.unlisted.Store(true)
 		}
-		return readSame, s.db.MarkVerified(dbctx, f.RelPath, f.SHA256, f.Size, f.Mtime, now)
+		return readSame, found, s.db.MarkVerified(dbctx, f.RelPath, f.SHA256, f.Size, f.Mtime, now)
 	}
 	if found != "" {
 		renamed, err := s.db.Renamed(ctx, f.RelPath, f.SHA256, found, f.Size, f.Mtime, func(rel string) (string, error) { return s.hash(ctx, s.abs(rel)) })
 		if err != nil {
-			return readNot, err
+			return readNot, "", err
 		}
 		if renamed {
 			if f.Damaged { // what it was before the rename
 				s.unlisted.Store(true)
 				if err := s.db.ClearDamage(dbctx, f.RelPath); err != nil {
-					return readNot, err
+					return readNot, "", err
 				}
 			}
-			return readOther, s.db.MarkChecked(dbctx, f.RelPath, f.SHA256, f.Size, f.Mtime, now)
+			return readOther, found, s.db.MarkChecked(dbctx, f.RelPath, f.SHA256, f.Size, f.Mtime, now)
 		}
 	}
 	err = s.db.RecordDamage(dbctx, catalog.ArchiveDamage{RelPath: f.RelPath, SHA256: f.SHA256, FoundSHA256: found, Size: f.Size, Mtime: f.Mtime}, now)
 	if errors.Is(err, catalog.ErrNotFound) {
-		return readNot, nil // its catalog entry changed meanwhile
+		return readNot, "", nil // its catalog entry changed meanwhile
 	}
 	if err != nil {
-		return readNot, err
+		return readNot, "", err
 	}
 	s.unlisted.Store(true)
 	s.log.Warn("archive file damaged: its contents changed but not its size or modified time", "path", f.RelPath, "sha256", f.SHA256, "found", found)
-	return readDamaged, nil
+	return readDamaged, found, nil
 }
 
 // readContent hashes file p, which should be content want, and reads it a
@@ -400,7 +411,7 @@ func (s *Service) readContent(ctx context.Context, p, want string) (string, erro
 		case diskError(err):
 			found = ""
 		default:
-			return "", errors.Join(errUnreadable, err)
+			return "", fmt.Errorf("%w: %w", errUnreadable, err)
 		}
 	}
 	return found, nil

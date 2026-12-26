@@ -39,7 +39,7 @@ func TestOpenCreatesSchema(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"aliases", "archive_changes", "archive_copies", "archive_damage", "archive_scans", "asset_meta", "assets", "changeset_steps", "changesets", "check_config", "check_findings", "check_runs", "clock_warnings", "fingerprints", "ingest_files", "ingests", "notifications", "quarantine", "rename_never", "restore_requests", "settings", "staging_folders"}
+	want := []string{"aliases", "archive_changes", "archive_copies", "archive_damage", "archive_scans", "asset_meta", "assets", "changeset_steps", "changesets", "check_config", "check_findings", "check_runs", "clock_warnings", "fingerprints", "ingest_files", "ingests", "notifications", "picture_checks", "quarantine", "rename_never", "restore_requests", "settings", "staging_folders"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("tables = %v, want %v", got, want)
 	}

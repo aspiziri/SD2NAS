@@ -204,9 +204,18 @@ func (c *cursor) fieldSize(name string, n uint64) int {
 	return int(n)
 }
 
-// exifItemID returns the ID of the first item of type "Exif" in an iinf
-// body. Item info entries before version 2 carry no type and are skipped.
+// exifItemID returns the ID of the first item of type "Exif" in an iinf body.
 func exifItemID(iinf []byte) (uint32, bool, error) {
+	ids, err := itemIDs(iinf, "Exif")
+	if len(ids) == 0 {
+		return 0, false, err
+	}
+	return ids[0], true, nil // whatever is wrong after it
+}
+
+// itemIDs returns the IDs of the items of type typ in an iinf body, in
+// order. Item info entries before version 2 carry no type and are skipped.
+func itemIDs(iinf []byte, typ string) ([]uint32, error) {
 	c := &cursor{b: iinf}
 	version := c.uint(1)
 	c.uint(3) // flags
@@ -216,12 +225,11 @@ func exifItemID(iinf []byte) (uint32, bool, error) {
 		c.uint(4)
 	}
 	if c.err != nil {
-		return 0, false, c.err
+		return nil, c.err
 	}
-	var id uint32
-	found := false
-	err := eachBox(c.b, func(typ string, body []byte) error {
-		if typ != "infe" || found {
+	var ids []uint32
+	err := eachBox(c.b, func(box string, body []byte) error {
+		if box != "infe" {
 			return nil
 		}
 		e := &cursor{b: body}
@@ -237,27 +245,58 @@ func exifItemID(iinf []byte) (uint32, bool, error) {
 			itemID = e.uint(4)
 		}
 		e.uint(2) // protection index
-		itemType := e.uint(4)
+		itemType := binary.BigEndian.AppendUint32(nil, uint32(e.uint(4)))
 		if e.err != nil {
 			return fmt.Errorf("infe: %w", e.err)
 		}
-		if itemType == 0x45786966 { // "Exif"
-			id, found = uint32(itemID), true
+		if string(itemType) == typ {
+			ids = append(ids, uint32(itemID))
 		}
 		return nil
 	})
-	return id, found, err
+	return ids, err
 }
 
-// readItem returns the bytes of item id as an iloc body locates them: its
-// extents, in order, from the file (construction method 0) or from idat
-// (method 1).
-func readItem(r io.ReaderAt, size int64, iloc, idat []byte, id uint32) ([]byte, error) {
+// itemLocation is where an iloc body says an item's data is.
+type itemLocation struct {
+	id      uint32
+	method  uint64 // construction method; 0: base and the extents are file offsets
+	dataRef uint64 // 0: in this file
+	base    uint64
+	extents []itemExtent
+}
+
+// itemExtent is one piece of an item; len 0 is the rest of the file (or idat).
+type itemExtent struct{ off, len uint64 }
+
+// at returns where extent e starts, and how long it is within the size
+// bytes it lies in (the file, or idat); in names those bytes in an error.
+func (l itemLocation) at(e itemExtent, size uint64, in string) (start, n uint64, err error) {
+	start = l.base + e.off
+	if start < l.base { // overflow
+		return 0, 0, fmt.Errorf("heif item %d: extent offset overflows", l.id)
+	}
+	if start > size {
+		return 0, 0, fmt.Errorf("heif item %d: extent at %d is past the end of %s", l.id, start, in)
+	}
+	n = e.len
+	if n == 0 {
+		n = size - start
+	}
+	if n > size-start {
+		return 0, 0, fmt.Errorf("heif item %d: extent at %d of %d bytes runs past the end", l.id, start, n)
+	}
+	return start, n, nil
+}
+
+// eachLocation calls fn with the location of each item of an iloc body that
+// want asks for, until fn returns false.
+func eachLocation(iloc []byte, want func(id uint32) bool, fn func(itemLocation) bool) error {
 	c := &cursor{b: iloc}
 	version := c.uint(1)
 	c.uint(3) // flags
 	if version > 2 {
-		return nil, fmt.Errorf("heif iloc: version %d is not supported", version)
+		return fmt.Errorf("heif iloc: version %d is not supported", version)
 	}
 	sizes := c.uint(1)
 	offSize := c.fieldSize("offset_size", sizes>>4)
@@ -275,18 +314,17 @@ func readItem(r io.ReaderAt, size int64, iloc, idat []byte, id uint32) ([]byte, 
 		count = c.uint(4)
 	}
 	for i := uint64(0); i < count && c.err == nil; i++ {
-		var itemID uint64
+		var l itemLocation
 		if version < 2 {
-			itemID = c.uint(2)
+			l.id = uint32(c.uint(2))
 		} else {
-			itemID = c.uint(4)
+			l.id = uint32(c.uint(4))
 		}
-		method := uint64(0)
 		if version > 0 {
-			method = c.uint(2) & 0xF // 12 reserved bits, then the method
+			l.method = c.uint(2) & 0xF // 12 reserved bits, then the method
 		}
-		dataRef := c.uint(2)
-		base := c.uint(baseSize)
+		l.dataRef = c.uint(2)
+		l.base = c.uint(baseSize)
 		extents := c.uint(2)
 		// Each extent entry is a fixed width, so the whole list is checked
 		// against what remains, and another item's list is skipped in one
@@ -296,9 +334,9 @@ func readItem(r io.ReaderAt, size int64, iloc, idat []byte, id uint32) ([]byte, 
 		// per item.
 		width := uint64(idxSize + offSize + lenSize)
 		if width == 0 && extents > 1 {
-			return nil, fmt.Errorf("heif iloc: item %d has %d extents of zero width", itemID, extents)
+			return fmt.Errorf("heif iloc: item %d has %d extents of zero width", l.id, extents)
 		}
-		if uint32(itemID) != id {
+		if !want(l.id) {
 			c.skip(extents * width)
 			continue
 		}
@@ -306,63 +344,66 @@ func readItem(r io.ReaderAt, size int64, iloc, idat []byte, id uint32) ([]byte, 
 			c.err = io.ErrUnexpectedEOF
 			break
 		}
-		type extent struct{ off, len uint64 }
-		ext := make([]extent, 0, extents)
+		l.extents = make([]itemExtent, 0, extents)
 		for j := uint64(0); j < extents; j++ {
 			c.uint(idxSize)
-			ext = append(ext, extent{off: c.uint(offSize), len: c.uint(lenSize)})
+			l.extents = append(l.extents, itemExtent{off: c.uint(offSize), len: c.uint(lenSize)})
 		}
 		if c.err != nil {
 			break
 		}
-		if dataRef != 0 {
-			return nil, fmt.Errorf("%w: item %d is in another file", ErrNoHEIFExif, id)
+		if !fn(l) {
+			return nil
 		}
-		if method > 1 {
-			return nil, fmt.Errorf("%w: item %d has construction method %d", ErrNoHEIFExif, id, method)
-		}
-		var out []byte
-		for _, e := range ext {
-			start := base + e.off
-			if start < base { // overflow
-				return nil, fmt.Errorf("heif item %d: extent offset overflows", id)
-			}
-			var avail uint64
-			if method == 0 {
-				if start > uint64(size) {
-					return nil, fmt.Errorf("heif item %d: extent at %d is past the end of the file", id, start)
-				}
-				avail = uint64(size) - start
-			} else {
-				if start > uint64(len(idat)) {
-					return nil, fmt.Errorf("heif item %d: extent at %d is past the end of idat", id, start)
-				}
-				avail = uint64(len(idat)) - start
-			}
-			n := e.len
-			if n == 0 { // the rest of the file (or idat)
-				n = avail
-			}
-			if n > avail {
-				return nil, fmt.Errorf("heif item %d: extent at %d of %d bytes runs past the end", id, start, n)
-			}
-			if uint64(len(out))+n > maxHEIFExif {
-				return nil, fmt.Errorf("heif item %d: more than %d bytes", id, maxHEIFExif)
-			}
-			if method == 1 {
-				out = append(out, idat[start:start+n]...)
-				continue
-			}
-			buf := make([]byte, n)
-			if _, err := r.ReadAt(buf, int64(start)); err != nil {
-				return nil, fmt.Errorf("heif item %d: %w", id, err)
-			}
-			out = append(out, buf...)
-		}
-		return out, nil
 	}
 	if c.err != nil {
-		return nil, fmt.Errorf("heif iloc: %w", c.err)
+		return fmt.Errorf("heif iloc: %w", c.err)
 	}
-	return nil, fmt.Errorf("%w: iloc doesn't locate item %d", ErrNoHEIFExif, id)
+	return nil
+}
+
+// readItem returns the bytes of item id as an iloc body locates them: its
+// extents, in order, from the file (construction method 0) or from idat
+// (method 1).
+func readItem(r io.ReaderAt, size int64, iloc, idat []byte, id uint32) ([]byte, error) {
+	var loc *itemLocation
+	if err := eachLocation(iloc, func(i uint32) bool { return i == id }, func(l itemLocation) bool {
+		loc = &l
+		return false
+	}); err != nil {
+		return nil, err
+	}
+	if loc == nil {
+		return nil, fmt.Errorf("%w: iloc doesn't locate item %d", ErrNoHEIFExif, id)
+	}
+	if loc.dataRef != 0 {
+		return nil, fmt.Errorf("%w: item %d is in another file", ErrNoHEIFExif, id)
+	}
+	if loc.method > 1 {
+		return nil, fmt.Errorf("%w: item %d has construction method %d", ErrNoHEIFExif, id, loc.method)
+	}
+	var out []byte
+	for _, e := range loc.extents {
+		avail, in := uint64(size), "the file"
+		if loc.method == 1 {
+			avail, in = uint64(len(idat)), "idat"
+		}
+		start, n, err := loc.at(e, avail, in)
+		if err != nil {
+			return nil, err
+		}
+		if uint64(len(out))+n > maxHEIFExif {
+			return nil, fmt.Errorf("heif item %d: more than %d bytes", id, maxHEIFExif)
+		}
+		if loc.method == 1 {
+			out = append(out, idat[start:start+n]...)
+			continue
+		}
+		buf := make([]byte, n)
+		if _, err := r.ReadAt(buf, int64(start)); err != nil {
+			return nil, fmt.Errorf("heif item %d: %w", id, err)
+		}
+		out = append(out, buf...)
+	}
+	return out, nil
 }
