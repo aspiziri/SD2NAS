@@ -341,8 +341,8 @@ func TestDuplicatesNeverKeepTheDamagedCopy(t *testing.T) {
 	if got := e.silent(1); len(got) != 0 {
 		t.Fatalf("listed: %v", got)
 	}
-	if res, err := e.s.Purge(ctx, []int64{e.quarantined().ID}); err != nil || res.Done != 1 {
-		t.Fatalf("purging the damaged copy = %+v, %v", res, err)
+	if res := e.purge([]int64{e.quarantined().ID}); res.Done != 1 {
+		t.Fatalf("purging the damaged copy = %+v", res)
 	}
 }
 
@@ -432,9 +432,8 @@ func TestPurgeKeepsTheLastHealthyCopy(t *testing.T) {
 			if err != nil || plan.Purgeable != 0 || len(plan.LastGood) != 1 {
 				t.Fatalf("preview = %+v, %v", plan, err)
 			}
-			res, err := e.s.Purge(ctx, []int64{q.ID})
-			if err != nil || res.Done != 0 || len(res.Left) != 1 || res.Left[0].Reason != whyLastGood || !e.exists(q.QPath) {
-				t.Fatalf("purge = %+v, %v; want it refused", res, err)
+			if res := e.purge([]int64{q.ID}); res.Done != 0 || len(res.Left) != 1 || res.Left[0].Reason != whyLastGood || !e.exists(q.QPath) {
+				t.Fatalf("purge = %+v; want it refused", res)
 			}
 
 			if res, err := e.s.Restore(ctx, []int64{q.ID}); err != nil || res.Done != 1 {
@@ -468,8 +467,8 @@ func TestPurgeOfADamagedQuarantinedCopy(t *testing.T) {
 	if f := e.silent(cycle)["Archive/A/a.JPG"]; f.Group != groupNoCopy || len(f.Members) != 2 || f.Members[1].State != StateDamaged {
 		t.Fatalf("finding = %+v", f)
 	}
-	if res, err := e.s.Purge(ctx, []int64{q.ID}); err != nil || res.Done != 1 {
-		t.Fatalf("purge = %+v, %v", res, err)
+	if res := e.purge([]int64{q.ID}); res.Done != 1 {
+		t.Fatalf("purge = %+v", res)
 	}
 }
 
@@ -523,8 +522,8 @@ func TestUnreadableQuarantinedCopyIsNotPurged(t *testing.T) {
 		}
 		return inner(ctx, p)
 	}
-	if res, err := e.s.Purge(ctx, []int64{q.ID}); err != nil || res.Done != 0 || !e.exists(q.QPath) {
-		t.Fatalf("purge = %+v, %v; want it refused", res, err)
+	if res := e.purge([]int64{q.ID}); res.Done != 0 || !e.exists(q.QPath) {
+		t.Fatalf("purge = %+v; want it refused", res)
 	}
 }
 
@@ -552,5 +551,113 @@ func TestSilentDamageFollowsARename(t *testing.T) {
 	}
 	if got.Members[0].RelPath != to+"/1.JPG" || got.Members[0].State != StateDamaged || got.Members[1].RelPath != "Archive/Other/1.JPG" {
 		t.Errorf("members: %+v", got.Members)
+	}
+}
+
+// TestSilentDamageBesideACopyOfTheDamagedFile: somebody copied the damaged
+// file and a scan catalogued the copy, so the damaged contents are known.
+// That is no rename: the original contents are nowhere.
+func TestSilentDamageBesideACopyOfTheDamagedFile(t *testing.T) {
+	e := newEnv(t)
+	e.shortCycle()
+	good, bad := pair(0)
+	sha := e.archive("Archive/A/a.JPG", good, 0)
+	e.damage("Archive/A/a.JPG", bad)
+	e.archive("Archive/B/a.JPG", bad, 0)
+	got := e.silent(cycle)
+	if f, ok := got["Archive/A/a.JPG"]; len(got) != 1 || !ok || f.Key != "Archive/A/a.JPG\n"+sha+"\n"+shaOf(bad) {
+		t.Fatalf("findings = %+v; want the damaged file", got)
+	}
+	if sum, _ := e.s.Summary(CheckSilentDamage); *sum.Coverage != (Coverage{Files: 2, Checked: 2}) {
+		t.Fatalf("coverage = %+v", sum.Coverage)
+	}
+	if got := e.silent(cycle); len(got) != 1 {
+		t.Fatalf("a cycle later: %+v; want it still listed", got)
+	}
+}
+
+// TestDamageEndsWithARename: what a damaged file was no longer counts once
+// files were swapped and its own contents turn up under the other name.
+func TestDamageEndsWithARename(t *testing.T) {
+	e := newEnv(t)
+	e.shortCycle()
+	a, bad := pair(0)
+	b, _ := pair(1)
+	e.archive("Archive/T/a.JPG", a, 0)
+	e.archive("Archive/T/b.JPG", b, 0)
+	e.damage("Archive/T/a.JPG", bad)
+	if got := e.silent(cycle); len(got) != 1 {
+		t.Fatalf("findings = %+v", got)
+	}
+	e.damage("Archive/T/a.JPG", b)
+	e.damage("Archive/T/b.JPG", a)
+	if got := e.silent(cycle); len(got) != 0 {
+		t.Fatalf("after the swap: %+v; both are intact", got)
+	}
+}
+
+// TestSilentDamageListsAMissingFile: the damaged file deleted by hand stays
+// listed, since it is why a card isn't safe to format, with the copy in
+// quarantine that can bring it back.
+func TestSilentDamageListsAMissingFile(t *testing.T) {
+	e := newEnv(t)
+	e.shortCycle()
+	ctx := t.Context()
+	good, bad := pair(0)
+	sha := e.archive("Archive/A/a.JPG", good, 0)
+	e.copyOf(sha, "Archive/B/a.JPG", good)
+	e.run(CheckDuplicates)
+	f := e.findings(CheckDuplicates, catalog.FindingOpen)[0]
+	if _, err := e.s.Quarantine(ctx, CheckDuplicates, []Item{{ID: f.ID, Remove: []string{"Archive/B/a.JPG"}}}); err != nil {
+		t.Fatal(err)
+	}
+	q := e.quarantined()
+	e.damage("Archive/A/a.JPG", bad)
+	key := e.silent(cycle)["Archive/A/a.JPG"].Key
+
+	if err := os.Remove(filepath.Join(e.photos, "Archive/A/a.JPG")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.MarkMissing(ctx, sha, e.now); err != nil { // the scan
+		t.Fatal(err)
+	}
+	if f, ok := e.silent(1)["Archive/A/a.JPG"]; !ok || f.Key != key || f.Members[0].State != StateMissing || f.Group != groupHealthy ||
+		len(f.Members) != 2 || !f.Members[1].Quarantined {
+		t.Fatalf("finding = %+v; want it listed as missing", f)
+	}
+	if res := e.purge([]int64{q.ID}); res.Done != 0 || len(res.Left) != 1 || res.Left[0].Reason != whyKeptGone {
+		t.Fatalf("purge = %+v; want the last copy kept", res)
+	}
+	if res, err := e.s.Restore(ctx, []int64{q.ID}); err != nil || res.Done != 1 {
+		t.Fatalf("restore = %+v, %v", res, err)
+	}
+	if got := e.silent(1); len(got) != 0 {
+		t.Fatalf("restored: %+v; want nothing listed", got)
+	}
+}
+
+// TestMissingFileReadsItsQuarantinedCopy: a copy nobody read since the
+// damage is read even when the damaged file is gone.
+func TestMissingFileReadsItsQuarantinedCopy(t *testing.T) {
+	e := newEnv(t)
+	e.shortCycle()
+	ctx := t.Context()
+	good, bad := pair(0)
+	sha := e.archive("Archive/A/a.JPG", good, 0)
+	e.damage("Archive/A/a.JPG", bad)
+	e.silent(cycle)
+	if err := os.Remove(filepath.Join(e.photos, "Archive/A/a.JPG")); err != nil {
+		t.Fatal(err)
+	}
+	p := catalog.QuarantineFile{CheckID: CheckDuplicates, Day: "2026-12-08", SHA256: sha, RelPath: "Archive/B/a.JPG",
+		QPath: catalog.QuarantineRoot + "2026-12-08/B/a.JPG", Size: int64(len(good)), At: e.now}
+	e.write(p.QPath, good)
+	p.Mtime = e.mtime(p.QPath)
+	c := catalog.ArchiveCopy{RelPath: p.RelPath, SHA256: sha, Size: p.Size, Mtime: p.Mtime, CheckedAt: e.now}
+	if err := errors.Join(e.db.PutArchiveCopy(ctx, c), e.db.RecordQuarantine(ctx, catalog.QuarantineMove{File: p}), e.db.MarkMissing(ctx, sha, e.now)); err != nil {
+		t.Fatal(err)
+	}
+	if f := e.silent(1)["Archive/A/a.JPG"]; f.Group != groupHealthy || len(f.Members) != 2 || f.Members[1].State != StateHealthy {
+		t.Fatalf("finding = %+v; want the healthy copy in quarantine named", f)
 	}
 }

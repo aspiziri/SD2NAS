@@ -30,7 +30,7 @@ type Left struct {
 	Reason  string `json:"reason"`
 }
 
-// MoveResult is what Quarantine, Restore or Purge did.
+// MoveResult is what Quarantine, Restore or a purge did.
 type MoveResult struct {
 	Done  int    `json:"done"`
 	Bytes int64  `json:"bytes"`
@@ -39,19 +39,24 @@ type MoveResult struct {
 
 // Reasons a file is left in place.
 const (
-	whyChanged   = "It changed since the check ran. Run the check again."
-	whyHandled   = "It was dismissed or handled already."
-	whyBusy      = "A promote is writing into its folder. Try again when it finishes."
-	whyKeptGone  = "The copy to keep is no longer in the archive."
-	whyLastCopy  = "It's the last copy of this file in the archive."
-	whyKeptBad   = "The copy to keep is damaged, so this may be the last healthy one. See Silent damage."
-	whyOthersBad = "Every other copy of this file in the archive is damaged, so this may be the last healthy one. See Silent damage."
-	whyLastGood  = "The copy in the archive is damaged, so this may be the last healthy one."
-	whyOtherDisk = "The quarantine folder is on another disk, so it can't be moved there."
-	whyTaken     = "Something else is at its old path now."
-	whyQGone     = "It's no longer in the quarantine folder."
-	whyQChanged  = "Its quarantined file changed size."
-	whyChange    = "It belongs to a %s change, so it isn't restored by itself: Revert on the Fixed tab of Folder/date mismatch brings an original back. A copy a revert set aside can only be purged."
+	whyChanged     = "It changed since the check ran. Run the check again."
+	whyHandled     = "It was dismissed or handled already."
+	whyBusy        = "A promote is writing into its folder. Try again when it finishes."
+	whyDamaged     = "It's damaged: its contents aren't the ones SD2NAS archived. See Silent damage."
+	whyUnread      = "SD2NAS couldn't read it, so it can't tell whether it's damaged. Check the file's permissions, then try again."
+	whyKeptGone    = "The copy to keep is no longer in the archive."
+	whyKeptChanged = "The copy to keep changed since the last scan. Rescan the archive, then try again."
+	whyKeptUnread  = "SD2NAS couldn't read the copy to keep. Check that file's permissions, rescan the archive, then try again."
+	whyLastCopy    = "It's the last copy of this file in the archive."
+	whyKeptBad     = "The copy to keep is damaged, so this may be the last healthy one. See Silent damage."
+	whyOthersBad   = "Every other copy of this file in the archive is damaged, so this may be the last healthy one. See Silent damage."
+	whyOthersOdd   = "The other copies of this file changed since the last scan or can't be read. Rescan the archive, then try again."
+	whyLastGood    = "The copy in the archive is damaged, so this may be the last healthy one. See Silent damage."
+	whyOtherDisk   = "The quarantine folder is on another disk, so it can't be moved there."
+	whyTaken       = "Something else is at its old path now."
+	whyQGone       = "It's no longer in the quarantine folder."
+	whyQChanged    = "Its quarantined file changed size."
+	whyChange      = "It belongs to a %s change, so it isn't restored by itself: Revert on the Fixed tab of Folder/date mismatch brings an original back. A copy a revert set aside can only be purged."
 )
 
 // lockNames are the archive folder names whose locks cover rel: every
@@ -134,33 +139,86 @@ func anyDamaged(ps []onDisk) bool {
 	return slices.ContainsFunc(ps, func(d onDisk) bool { return d.damaged })
 }
 
-// sound reports whether the file at d, one of the archive paths ps of
-// content sha, can be relied on when another copy goes: it is there and not
-// known to be damaged. Once any path of the content is damaged, the others
-// are read in full before they are trusted.
-func (s *Service) sound(ctx context.Context, sha string, d onDisk, ps []onDisk) (bool, error) {
-	if d.damaged || !s.present(d, false) {
-		return false, nil
+// fitness is whether an archive file can be relied on when another copy
+// goes. Of several unfit copies, the highest is the one worth reporting.
+type fitness int
+
+const (
+	fit          fitness = iota
+	unfitGone            // not there
+	unfitChanged         // another size, modified time or content than the catalog's: a rescan sorts it out
+	unfitUnread          // SD2NAS can't read it
+	unfitDamaged
+)
+
+// whyKept is why a file stays when the copy to keep is unfit.
+func (f fitness) whyKept() string {
+	switch f {
+	case unfitDamaged:
+		return whyKeptBad
+	case unfitUnread:
+		return whyKeptUnread
+	case unfitChanged:
+		return whyKeptChanged
+	}
+	return whyKeptGone
+}
+
+// sound says whether the file at d, one of the archive paths ps of content
+// sha, can be relied on when another copy goes: it is there and not known
+// to be damaged. Once any path of the content is damaged, the others are
+// read in full before they are trusted.
+func (s *Service) sound(ctx context.Context, sha string, d onDisk, ps []onDisk) (fitness, error) {
+	if f := s.look(d, false); f != fit {
+		return f, nil
+	}
+	if d.damaged {
+		return unfitDamaged, nil
 	}
 	if !anyDamaged(ps) {
-		return true, nil
+		return fit, nil
 	}
-	st, err := s.verify(ctx, catalog.ArchiveFile{RelPath: d.rel, SHA256: sha, Size: d.size, Mtime: d.mtime})
-	if errors.Is(err, errUnreadable) {
-		return false, nil
+	return s.judge(ctx, sha, d)
+}
+
+// judge reads the file at d in full: fit when it still holds content sha.
+// Damage is recorded.
+func (s *Service) judge(ctx context.Context, sha string, d onDisk) (fitness, error) {
+	st, err := s.verify(ctx, catalog.ArchiveFile{RelPath: d.rel, SHA256: sha, Size: d.size, Mtime: d.mtime, Damaged: d.damaged})
+	switch {
+	case errors.Is(err, errUnreadable):
+		s.log.Warn("an archive file can't be read", "path", d.rel, "err", err)
+		return unfitUnread, nil
+	case err != nil:
+		return unfitUnread, err
+	case st == readSame:
+		return fit, nil
+	case st == readDamaged:
+		return unfitDamaged, nil
 	}
-	return st == readSame, err
+	return unfitChanged, nil
+}
+
+// look says what a stat tells about the file at d: whether it is there with
+// its catalogued size (and modified time when exact).
+func (s *Service) look(d onDisk, exact bool) fitness {
+	fi, err := os.Lstat(s.abs(d.rel))
+	switch {
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+		return unfitGone
+	case err != nil:
+		return unfitUnread
+	case !fi.Mode().IsRegular():
+		return unfitGone
+	case fi.Size() != d.size || exact && fi.ModTime().UnixNano() != d.mtime:
+		return unfitChanged
+	}
+	return fit
 }
 
 // present reports whether the file at d.rel is there with its catalogued
 // size (and modified time when exact).
-func (s *Service) present(d onDisk, exact bool) bool {
-	fi, err := os.Lstat(s.abs(d.rel))
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() != d.size {
-		return false
-	}
-	return !exact || fi.ModTime().UnixNano() == d.mtime
-}
+func (s *Service) present(d onDisk, exact bool) bool { return s.look(d, exact) == fit }
 
 // Quarantine moves the chosen files of findings of check id into the
 // quarantine folder, re-checking each one first (Decision 4). A finding
@@ -225,7 +283,7 @@ func (s *Service) Quarantine(ctx context.Context, id string, items []Item) (Move
 			errs = append(errs, err)
 		}
 	}
-	errs = append(errs, s.refresh(context.WithoutCancel(ctx)))
+	errs = append(errs, s.listDamage(context.WithoutCancel(ctx)), s.refresh(context.WithoutCancel(ctx)))
 	return res, errors.Join(errs...)
 }
 
@@ -280,7 +338,7 @@ func (s *Service) quarantineFinding(ctx context.Context, c *check, f Finding, re
 
 	// Never the last copy: one file to keep must still be in the archive.
 	var kept *Member
-	why := whyKeptGone
+	worst := unfitGone
 	for i, k := range keep {
 		ps, err := s.paths(ctx, k.SHA256)
 		if err != nil {
@@ -288,22 +346,21 @@ func (s *Service) quarantineFinding(ctx context.Context, c *check, f Finding, re
 			continue
 		}
 		j := slices.IndexFunc(ps, func(d onDisk) bool { return d.rel == k.RelPath })
-		if j < 0 || !s.present(ps[j], false) {
+		if j < 0 {
 			continue
 		}
-		ok, err := s.sound(ctx, k.SHA256, ps[j], ps)
+		state, err := s.sound(ctx, k.SHA256, ps[j], ps)
 		if err != nil {
 			s.log.Error("quarantine: read the copy to keep", "path", k.RelPath, "err", err)
-			continue
 		}
-		if ok {
+		if state == fit {
 			kept = &keep[i]
 			break
 		}
-		why = whyKeptBad
+		worst = max(worst, state)
 	}
 	if len(keep) > 0 && kept == nil {
-		leave(remove, why)
+		leave(remove, worst.whyKept())
 		return 0
 	}
 	removing := map[string]bool{}
@@ -348,28 +405,46 @@ func (s *Service) quarantineFile(ctx context.Context, c *check, m Member, kept *
 	if here.primary {
 		// The asset moves to another copy of its content that stays, or
 		// (when the check may) leaves the archive.
-		bad := false // another copy is there, but damaged
+		worst := fit // of the other copies there
 		for _, d := range ps {
 			if d.primary || removing[d.rel] || !s.present(d, false) {
 				continue
 			}
-			ok, err := s.sound(ctx, m.SHA256, d, ps)
+			state, err := s.sound(ctx, m.SHA256, d, ps)
 			if err != nil {
 				return "", err
 			}
-			if !ok {
-				bad = true
+			if state != fit {
+				worst = max(worst, state)
 				continue
 			}
 			move.NewPrimary = &catalog.ArchiveCopy{RelPath: d.rel, SHA256: m.SHA256, Size: d.size, Mtime: d.mtime}
 			break
 		}
 		if move.NewPrimary == nil {
-			if bad {
+			switch {
+			case worst == unfitDamaged:
 				return whyOthersBad, nil
-			}
-			if c.act != actCull {
+			case worst != fit:
+				return whyOthersOdd, nil
+			case c.act != actCull:
 				return whyLastCopy, nil
+			}
+			// A culled file counts as dealt with, so a card holding it is safe
+			// to format: only when this is what the card held, and not a
+			// damaged version of it, known or not (MYPR-652).
+			state, err := s.judge(ctx, m.SHA256, here)
+			if err != nil {
+				return "", err
+			}
+			switch state {
+			case fit:
+			case unfitDamaged:
+				return whyDamaged, nil
+			case unfitUnread:
+				return whyUnread, nil
+			default:
+				return whyChanged, nil
 			}
 			move.Cull = true
 		}
@@ -519,6 +594,8 @@ type QuarantineList struct {
 	Files   int     `json:"files"`
 	Bytes   int64   `json:"bytes"`
 	Batches []Batch `json:"batches"`
+
+	LastPurge *PurgeResult `json:"last_purge,omitempty"`
 }
 
 // Quarantined lists the quarantine by day and check.
@@ -529,6 +606,9 @@ func (s *Service) Quarantined(ctx context.Context) (QuarantineList, error) {
 		return QuarantineList{}, err
 	}
 	out := QuarantineList{Version: v, Batches: []Batch{}}
+	if out.LastPurge, err = s.lastPurge(ctx); err != nil {
+		return QuarantineList{}, err
+	}
 	for _, f := range files {
 		n := len(out.Batches)
 		if n == 0 || out.Batches[n-1].Day != f.Day || out.Batches[n-1].CheckID != f.CheckID || out.Batches[n-1].ChangesetID != f.ChangesetID {
@@ -582,7 +662,7 @@ func (s *Service) Restore(ctx context.Context, ids []int64) (MoveResult, error) 
 		res.Done++
 		res.Bytes += f.Size
 	}
-	return res, s.refresh(context.WithoutCancel(ctx))
+	return res, errors.Join(s.listDamage(context.WithoutCancel(ctx)), s.refresh(context.WithoutCancel(ctx)))
 }
 
 // archivePath reports whether rel is a local path below Archive/ (never
@@ -677,169 +757,11 @@ func (s *Service) finishRestore(ctx context.Context, f catalog.QuarantineFile, d
 		if d.rel != f.RelPath {
 			continue
 		}
-		if _, err := s.verify(ctx, catalog.ArchiveFile{RelPath: d.rel, SHA256: f.SHA256, Size: d.size, Mtime: d.mtime}); err != nil {
+		if _, err := s.verify(ctx, catalog.ArchiveFile{RelPath: d.rel, SHA256: f.SHA256, Size: d.size, Mtime: d.mtime, Damaged: d.damaged}); err != nil {
 			s.log.Warn("read a restored file beside its damaged copy; the next Silent damage run reads it", "path", d.rel, "err", err)
 		}
 	}
 	return nil
-}
-
-// PurgePlan is what purging some quarantined files would do.
-type PurgePlan struct {
-	Purgeable int                      `json:"purgeable"`
-	Bytes     int64                    `json:"bytes"`
-	KeptGone  []catalog.QuarantineFile `json:"kept_gone"` // their kept copy is no longer in the archive: left out
-	LastGood  []catalog.QuarantineFile `json:"last_good"` // the archive's copy is damaged, so they may be the last healthy ones: left out
-	Missing   int                      `json:"missing"`   // already gone from the quarantine folder: only forgotten
-}
-
-type purgeItem struct {
-	f       catalog.QuarantineFile
-	missing bool
-}
-
-// plan sorts files into what a purge deletes and what it leaves out.
-func (s *Service) plan(ctx context.Context, files []catalog.QuarantineFile) (PurgePlan, []purgeItem, error) {
-	p := PurgePlan{KeptGone: []catalog.QuarantineFile{}, LastGood: []catalog.QuarantineFile{}}
-	var todo []purgeItem
-	for _, f := range files {
-		present, _ := s.inQuarantine(f)
-		if !present {
-			p.Missing++
-			todo = append(todo, purgeItem{f: f, missing: true})
-			continue
-		}
-		needed, err := s.neededFor(ctx, f)
-		if err != nil {
-			return PurgePlan{}, nil, err
-		}
-		if needed == whyKeptGone {
-			p.KeptGone = append(p.KeptGone, f)
-			continue
-		}
-		if needed != "" {
-			p.LastGood = append(p.LastGood, f)
-			continue
-		}
-		p.Purgeable++
-		p.Bytes += f.Size
-		todo = append(todo, purgeItem{f: f})
-	}
-	return p, todo, nil
-}
-
-// neededFor is why f must not be purged; "" when it can be:
-//   - whyKeptGone: the content it was removed in favour of is no longer in
-//     the archive (archived, at a path that is on disk);
-//   - whyLastGood: that content, or f's own, is in the archive but damaged,
-//     with no copy there that reads as it should, and f isn't damaged itself.
-//     Several such files stay even when one of them would do.
-func (s *Service) neededFor(ctx context.Context, f catalog.QuarantineFile) (string, error) {
-	bad := false
-	for _, sha := range slices.Compact([]string{f.KeptSHA256, f.SHA256}) {
-		if sha == "" {
-			continue
-		}
-		ps, err := s.paths(ctx, sha)
-		if err != nil {
-			return "", err
-		}
-		there, ok := false, false
-		for _, d := range ps {
-			if !s.present(d, false) {
-				continue
-			}
-			there = true
-			if ok, err = s.sound(ctx, sha, d, ps); err != nil {
-				return "", err
-			}
-			if ok {
-				break
-			}
-		}
-		switch {
-		case ok:
-		case sha == f.KeptSHA256 && !there:
-			return whyKeptGone, nil
-		case there, anyDamaged(ps):
-			bad = true
-		}
-	}
-	if !bad {
-		return "", nil
-	}
-	healthy, err := s.quarantinedHealthy(ctx, f)
-	if err != nil || !healthy {
-		return "", err
-	}
-	return whyLastGood, nil
-}
-
-// PurgePreview says what purging ids would do.
-func (s *Service) PurgePreview(ctx context.Context, ids []int64) (PurgePlan, error) {
-	files, err := s.quarantineFiles(ctx, ids)
-	if err != nil {
-		return PurgePlan{}, err
-	}
-	p, _, err := s.plan(ctx, files)
-	return p, err
-}
-
-// Purge deletes quarantined files ids for good, except those whose kept
-// copy is gone from the archive and those that may be the last healthy copy. A culled asset stays culled, so a card
-// holding it doesn't import it again.
-func (s *Service) Purge(ctx context.Context, ids []int64) (MoveResult, error) {
-	files, err := s.quarantineFiles(ctx, ids)
-	if err != nil {
-		return MoveResult{}, err
-	}
-	s.act.Lock()
-	defer s.act.Unlock()
-	plan, todo, err := s.plan(ctx, files)
-	if err != nil {
-		return MoveResult{}, err
-	}
-	res := MoveResult{Left: []Left{}}
-	for _, f := range plan.KeptGone {
-		res.Left = append(res.Left, Left{RelPath: f.RelPath, Reason: whyKeptGone})
-	}
-	for _, f := range plan.LastGood {
-		res.Left = append(res.Left, Left{RelPath: f.RelPath, Reason: whyLastGood})
-	}
-	var gone []string
-	dbctx := context.WithoutCancel(ctx)
-	for _, it := range todo {
-		f := it.f
-		if !quarantinePath(f.QPath) {
-			res.Left = append(res.Left, Left{RelPath: f.RelPath, Reason: "Its quarantine path is not inside the quarantine folder."})
-			continue
-		}
-		if !it.missing {
-			if _, same := s.inQuarantine(f); !same {
-				res.Left = append(res.Left, Left{RelPath: f.RelPath, Reason: whyQChanged})
-				continue
-			}
-			if err := os.Remove(s.abs(f.QPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				s.log.Error("purge a quarantined file", "path", f.QPath, "err", err)
-				res.Left = append(res.Left, Left{RelPath: f.RelPath, Reason: "It couldn't be deleted: " + err.Error()})
-				continue
-			}
-			res.Done++
-			res.Bytes += f.Size
-		}
-		if err := s.db.DropQuarantine(dbctx, f.ID); err != nil && !errors.Is(err, catalog.ErrNotFound) {
-			return res, errors.Join(err, s.refresh(dbctx))
-		}
-		if f.AssetCulled {
-			gone = append(gone, f.SHA256)
-		}
-		s.pruneDirs(path.Dir(f.QPath))
-	}
-	if len(gone) > 0 && s.removed != nil {
-		s.removed(gone)
-	}
-	s.log.Info("purged quarantined files", "files", res.Done, "bytes", res.Bytes, "left", len(res.Left))
-	return res, s.refresh(dbctx)
 }
 
 // pruneDirs removes dir and its parents while they are empty, up to the

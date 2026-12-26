@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aspiziri/SD2NAS/internal/catalog"
@@ -42,6 +43,7 @@ const (
 	PhasePictures = "pictures" // comparing thumbnails (HEIC/JPG)
 	PhaseContents = "contents" // reading whole files (silent damage)
 	PhaseChecking = "checking" // applying the rule
+	PhasePurging  = "purging"  // a purge (PurgeJob), its only phase
 )
 
 var (
@@ -51,6 +53,8 @@ var (
 	ErrUnknownCheck = errors.New("checks: no such check")
 	// ErrNotQueued: Cancel found the check neither queued nor running.
 	ErrNotQueued = errors.New("checks: that check is not queued or running")
+	// ErrPurging: a purge is queued or running already.
+	ErrPurging = errors.New("checks: a purge is already queued or running")
 	// ErrNotRunning: Pause or Resume found no running check.
 	ErrNotRunning = errors.New("checks: no check is running")
 	// ErrBadRequest wraps a request the owner's UI should never send; its text is a sentence.
@@ -150,9 +154,9 @@ type Coverage struct {
 	Checked int `json:"checked"` // of those, read in full at least once since they were indexed
 }
 
-// Progress is the running check.
+// Progress is the running check, or the running purge.
 type Progress struct {
-	Check     string    `json:"check"`
+	Check     string    `json:"check"` // or PurgeJob
 	Trigger   string    `json:"trigger"`
 	StartedAt time.Time `json:"started_at"`
 	Phases    []string  `json:"phases"` // the phases this check goes through
@@ -183,7 +187,11 @@ const publishEvery = 250 * time.Millisecond
 
 const msgInterrupted = "SD2NAS stopped before this run finished"
 
-type job struct{ id, trigger string }
+// job is a queued check, or a purge (PurgeJob) of quarantined files ids.
+type job struct {
+	id, trigger string
+	ids         []int64
+}
 
 // Service runs the checks one at a time and acts on their findings.
 type Service struct {
@@ -205,7 +213,8 @@ type Service struct {
 	bgCancel context.CancelFunc
 	wg       sync.WaitGroup
 
-	act sync.Mutex // one quarantine, restore or purge at a time
+	act      sync.Mutex  // one quarantine, restore or purged file at a time
+	unlisted atomic.Bool // damage was found or settled since Silent damage's findings were last listed
 
 	// mu guards everything below. notify runs under it and only publishes.
 	mu         sync.Mutex
@@ -251,6 +260,12 @@ func New(cfg Config) (*Service, error) {
 		return nil, err
 	}
 	for _, o := range open {
+		if o.CheckID == PurgeJob {
+			if err := s.recoverPurge(ctx, o); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		r := RunResult{Trigger: o.Trigger, StartedAt: o.StartedAt, FinishedAt: s.now(), Stopped: true, Error: msgInterrupted}
 		b, err := json.Marshal(r)
 		if err != nil {
@@ -535,19 +550,26 @@ func (s *Service) enqueue(id, trigger string) (bool, error) {
 	}
 	s.queue = append(s.queue, job{id: id, trigger: trigger})
 	s.status.Queued = append(s.status.Queued, id)
+	s.startLocked()
+	return true, nil
+}
+
+// startLocked starts the worker unless it runs, and publishes the queue.
+func (s *Service) startLocked() {
 	if !s.working {
 		s.working = true
 		s.wg.Add(1)
 		go s.work()
 	}
 	s.reportLocked(true)
-	return true, nil
 }
 
-// Cancel takes check id off the queue, or stops it when it is running (its
-// findings stay those of the run before, unless the check stores them as it goes).
+// Cancel takes check id (or the purge, PurgeJob) off the queue, or stops it
+// when it is running. A stopped check's findings stay those of the run
+// before, unless the check stores them as it goes; what a stopped purge
+// didn't get to stays in quarantine.
 func (s *Service) Cancel(id string) error {
-	if _, ok := s.byID[id]; !ok {
+	if _, ok := s.byID[id]; !ok && id != PurgeJob {
 		return ErrUnknownCheck
 	}
 	s.mu.Lock()
@@ -643,10 +665,19 @@ func (s *Service) work() {
 		j := s.queue[0]
 		s.queue = s.queue[1:]
 		s.status.Queued = slices.DeleteFunc(s.status.Queued, func(q string) bool { return q == j.id })
-		c := s.byID[j.id]
 		ctx, cancel := context.WithCancel(s.bgCtx)
 		s.cancelRun = cancel
 		s.userPaused = false
+		if j.id == PurgeJob {
+			s.status.Running = &Progress{Check: PurgeJob, Trigger: j.trigger, StartedAt: s.now(), Phases: []string{PhasePurging},
+				Phase: PhasePurging, Total: len(j.ids)}
+			s.reportLocked(true)
+			s.mu.Unlock()
+			s.executePurge(ctx, j.ids)
+			cancel()
+			continue
+		}
+		c := s.byID[j.id]
 		phases := []string{PhaseIndex}
 		if c.headers {
 			phases = append(phases, PhaseHeaders)
@@ -789,6 +820,16 @@ func (r *run) phase(p string, total int) {
 	}
 	r.s.status.Running.Phase, r.s.status.Running.Done, r.s.status.Running.Total, r.s.status.Running.Current = p, 0, total, ""
 	r.s.reportLocked(true)
+}
+
+// at names the file being worked on, before its step is done.
+func (r *run) at(current string) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if r.s.status.Running != nil {
+		r.s.status.Running.Current = current
+		r.s.reportLocked(false)
+	}
 }
 
 // step records one step done; current is the file being worked on.

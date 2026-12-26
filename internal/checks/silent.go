@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"syscall"
 	"time"
 
@@ -19,6 +20,7 @@ const (
 	StateDamaged   = "damaged"
 	StateHealthy   = "healthy"   // read in full since the damage was found, and it matched
 	StateUnchecked = "unchecked" // not read since
+	StateMissing   = "missing"   // the damaged file itself, gone from the archive since
 )
 
 // Groups of silent damage findings.
@@ -85,6 +87,19 @@ func runSilentDamage(r *run) ([]Finding, error) {
 		if st == readNot && !settled[f.SHA256] { // away or being changed: its damage still stands
 			settled[f.SHA256] = true
 			if err := r.readOthers(f.SHA256); err != nil {
+				return nil, err
+			}
+		}
+	}
+	// Damaged files that went missing: there may be a healthy copy in quarantine.
+	damage, err := r.s.db.ArchiveDamages(r.dbctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range damage {
+		if d.Missing && !settled[d.SHA256] {
+			settled[d.SHA256] = true
+			if err := r.readOthers(d.SHA256); err != nil {
 				return nil, err
 			}
 		}
@@ -177,9 +192,29 @@ func (r *run) lastFound(sha string) (time.Time, error) {
 	return last, err
 }
 
-// silentFindings lists all live damage in the catalog, one finding per
-// damaged path, with what is known of the content's other copies.
+// listDamage brings Silent damage's findings up to date when something other
+// than a run met damage, so the page its message points to shows it.
+func (s *Service) listDamage(ctx context.Context) error {
+	if !s.unlisted.Load() {
+		return nil
+	}
+	now, c := s.now(), s.byID[CheckSilentDamage]
+	found, err := silentFindings(&run{s: s, ctx: ctx, dbctx: ctx, c: c})
+	if err == nil {
+		err = s.store(ctx, c, found, &RunResult{StartedAt: now, FinishedAt: now})
+	}
+	if err != nil {
+		s.unlisted.Store(true)
+		return fmt.Errorf("list the damage found: %w", err)
+	}
+	return nil
+}
+
+// silentFindings lists all damage that counts, one finding per damaged path,
+// with what is known of the content's other copies. A damaged file that went
+// missing stays listed: it is why a card isn't safe to format.
 func silentFindings(r *run) ([]Finding, error) {
+	r.s.unlisted.Store(false)
 	db := r.s.db
 	damage, err := db.ArchiveDamages(r.dbctx)
 	if err != nil {
@@ -188,7 +223,7 @@ func silentFindings(r *run) ([]Finding, error) {
 	ingests := map[int64]*IngestRef{}
 	var out []Finding
 	for _, d := range damage {
-		if !d.Live {
+		if !d.Live && !d.Missing {
 			continue
 		}
 		member := func(rel string, size int64, state string, at time.Time) Member {
@@ -196,6 +231,9 @@ func silentFindings(r *run) ([]Finding, error) {
 		}
 		f := Finding{Key: d.RelPath + "\n" + d.SHA256 + "\n" + d.FoundSHA256, Folder: sessionFolder(d.RelPath), Reason: "changed",
 			Group: groupNoCopy, FoundAt: d.FoundAt, Members: []Member{member(d.RelPath, d.Size, StateDamaged, d.CheckedAt)}}
+		if d.Missing {
+			f.Members[0].State = StateMissing
+		}
 		if d.FoundSHA256 == "" {
 			f.Reason = "unreadable"
 		}
@@ -270,7 +308,7 @@ type readState int
 const (
 	readNot     readState = iota // not read: gone, changed (the indexer's), locked or not readable by SD2NAS
 	readSame                     // it matches
-	readOther                    // it holds another catalogued file's content: renamed, not damaged
+	readOther                    // files were renamed among themselves: it holds another one's content
 	readDamaged                  // damaged; recorded
 )
 
@@ -313,14 +351,23 @@ func (s *Service) verify(ctx context.Context, f catalog.ArchiveFile) (readState,
 	}
 	dbctx, now := context.WithoutCancel(ctx), s.now()
 	if found == f.SHA256 {
+		if f.Damaged {
+			s.unlisted.Store(true)
+		}
 		return readSame, s.db.MarkVerified(dbctx, f.RelPath, f.SHA256, f.Size, f.Mtime, now)
 	}
 	if found != "" {
-		known, err := s.db.AssetsByHash(dbctx, []string{found})
+		renamed, err := s.db.Renamed(ctx, f.RelPath, f.SHA256, found, f.Size, f.Mtime, func(rel string) (string, error) { return s.hash(ctx, s.abs(rel)) })
 		if err != nil {
 			return readNot, err
 		}
-		if len(known) > 0 {
+		if renamed {
+			if f.Damaged { // what it was before the rename
+				s.unlisted.Store(true)
+				if err := s.db.ClearDamage(dbctx, f.RelPath); err != nil {
+					return readNot, err
+				}
+			}
 			return readOther, s.db.MarkChecked(dbctx, f.RelPath, f.SHA256, f.Size, f.Mtime, now)
 		}
 	}
@@ -331,6 +378,7 @@ func (s *Service) verify(ctx context.Context, f catalog.ArchiveFile) (readState,
 	if err != nil {
 		return readNot, err
 	}
+	s.unlisted.Store(true)
 	s.log.Warn("archive file damaged: its contents changed but not its size or modified time", "path", f.RelPath, "sha256", f.SHA256, "found", found)
 	return readDamaged, nil
 }

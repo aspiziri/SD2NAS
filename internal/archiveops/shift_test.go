@@ -100,6 +100,18 @@ func fixture(t *testing.T, name string) []byte {
 var fileMtime = time.Date(2015, 6, 21, 20, 0, 0, 123456789, time.UTC)
 
 // put writes b at rel with fileMtime.
+// purgeOne purges quarantined file id.
+func (e *shiftEnv) purgeOne(id int64) {
+	e.t.Helper()
+	ctx := e.t.Context()
+	if err := errors.Join(e.svc.Purge(ctx, []int64{id}), e.svc.Wait(ctx)); err != nil {
+		e.t.Fatalf("purge: %v", err)
+	}
+	if l, err := e.svc.Quarantined(ctx); err != nil || l.LastPurge == nil || l.LastPurge.Done != 1 {
+		e.t.Fatalf("purge: %+v, %v", l.LastPurge, err)
+	}
+}
+
 func (e *shiftEnv) put(rel string, b []byte) {
 	e.t.Helper()
 	p := e.abs(rel)
@@ -756,9 +768,7 @@ func TestShiftTimesQuarantineBatch(t *testing.T) {
 			mp4 = f.ID
 		}
 	}
-	if res, err := e.svc.Purge(ctx, []int64{mp4}); err != nil || res.Done != 1 {
-		t.Fatalf("purge: %+v, %v", res, err)
-	}
+	e.purgeOne(mp4)
 	rres, err := e.ops.Revert(ctx, cs.ID)
 	if err != nil || rres.Done != 3 || len(rres.Skipped) != 1 || !strings.Contains(rres.Skipped[0].Reason, "isn't in quarantine") &&
 		!strings.Contains(rres.Skipped[0].Reason, "purged") {

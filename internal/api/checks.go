@@ -40,6 +40,7 @@ func (s *Server) MountChecks(svc *checks.Service) {
 	s.mux.HandleFunc("POST /api/quarantine/restore", h.restore)
 	s.mux.HandleFunc("POST /api/quarantine/purge/preview", h.purgePreview)
 	s.mux.HandleFunc("POST /api/quarantine/purge", h.purge)
+	s.mux.HandleFunc("DELETE /api/quarantine/purge", h.stopPurge)
 	s.hub.AddSnapshot(func() (string, any, error) { return EventChecksProgress, svc.Status(), nil })
 	svc.OnChange(func(st checks.Status) {
 		if err := s.hub.Publish(EventChecksProgress, st); err != nil {
@@ -60,6 +61,8 @@ func (h *checksHandlers) fail(w http.ResponseWriter, r *http.Request, what strin
 		writeJSON(w, http.StatusConflict, opError{Error: "No check is running.", Code: "not_running"})
 	case errors.Is(err, checks.ErrNotQueued):
 		writeJSON(w, http.StatusConflict, opError{Error: "That check isn't queued or running.", Code: "not_queued"})
+	case errors.Is(err, checks.ErrPurging):
+		writeJSON(w, http.StatusConflict, opError{Error: "A purge is running already. Wait for it to finish, or stop it.", Code: "purging"})
 	case errors.Is(err, checks.ErrClosed):
 		writeError(w, http.StatusServiceUnavailable, "SD2NAS is shutting down")
 	case errors.Is(err, context.Canceled) && r.Context().Err() != nil:
@@ -300,10 +303,22 @@ func (h *checksHandlers) purge(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	res, err := h.svc.Purge(opContext(r), ids)
-	if err != nil {
+	if err := h.svc.Purge(opContext(r), ids); err != nil {
 		h.fail(w, r, "purge quarantined files", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusAccepted, map[string]bool{"queued": true})
+}
+
+// stopPurge stops the purge before its next file, or takes it off the queue.
+func (h *checksHandlers) stopPurge(w http.ResponseWriter, r *http.Request) {
+	err := h.svc.Cancel(checks.PurgeJob)
+	switch {
+	case errors.Is(err, checks.ErrNotQueued):
+		writeJSON(w, http.StatusConflict, opError{Error: "No purge is running.", Code: "not_queued"})
+	case err != nil:
+		h.fail(w, r, "stop a purge", err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
