@@ -749,15 +749,21 @@ func (s *Service) finishRestore(ctx context.Context, f catalog.QuarantineFile, d
 	if err != nil {
 		return err
 	}
+	// Once the content is back, damage of a copy that is gone no longer counts.
+	damage, err := s.db.ArchiveDamagesOf(ctx, f.SHA256)
+	if err != nil {
+		return err
+	}
 	if err := s.db.RecordRestore(context.WithoutCancel(ctx), f.ID, fi.ModTime().UnixNano(), s.now()); err != nil {
 		return err // the file is back in Archive/; the indexer records it at its next pass
 	}
 	s.pruneDirs(path.Dir(f.QPath))
-	// Back beside a damaged copy, it is read at once: a healthy one lifts
-	// the "safe to format" block, a damaged one is listed too. So is one
-	// that was read in quarantine and found damaged.
+	// Back beside a damaged copy, or in place of one that is gone, it is
+	// read at once: a healthy one lifts the "safe to format" block, a damaged
+	// one is listed too. So is one that was read in quarantine and found
+	// damaged.
 	ps, err := s.paths(ctx, f.SHA256)
-	if err != nil || !anyDamaged(ps) && !knownBad(f) {
+	if err != nil || len(damage) == 0 && !anyDamaged(ps) && !knownBad(f) {
 		return err
 	}
 	for _, d := range ps {

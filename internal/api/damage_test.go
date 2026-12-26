@@ -355,6 +355,73 @@ func TestDeletedDamagedFileKeepsTheCardBlocked(t *testing.T) {
 	safe("restored from the card")
 }
 
+// The gap: with the damaged file deleted, a quarantined copy that was
+// restored lifted the block without being read, damaged or not.
+func TestRestoreInPlaceOfAMissingDamagedFile(t *testing.T) {
+	for _, bad := range []bool{false, true} {
+		t.Run(fmt.Sprintf("damaged %v", bad), func(t *testing.T) {
+			f := newFullServer(t)
+			in := promotedImport(t, f)
+			rel, p, _ := aJPEG(t, f)
+			b, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			putArchive(t, f, "copies/copy.JPG", string(b))
+			rescanNow(t, f)
+			runCheck(t, f, checks.CheckDuplicates)
+			var list struct {
+				Findings []checks.Finding `json:"findings"`
+			}
+			decodeInto(t, send(t, f.s, http.MethodGet, "/api/checks/duplicates/findings", ""), &list)
+			if len(list.Findings) != 1 {
+				t.Fatalf("duplicates: %+v", list.Findings)
+			}
+			body := fmt.Sprintf(`{"items":[{"id":%d,"remove":["Archive/copies/copy.JPG"]}]}`, list.Findings[0].ID)
+			if rec := send(t, f.s, http.MethodPost, "/api/checks/duplicates/quarantine", body); !strings.Contains(rec.Body.String(), `"done":1`) {
+				t.Fatalf("quarantine: %d %s", rec.Code, rec.Body)
+			}
+			var q checks.QuarantineList
+			decodeInto(t, send(t, f.s, http.MethodGet, "/api/quarantine", ""), &q)
+			file := q.Batches[0].Files[0]
+
+			damageFile(t, p)
+			for range 90 {
+				runCheck(t, f, checks.CheckSilentDamage)
+				if silentSummary(t, f).Open > 0 {
+					break
+				}
+			}
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+			rescanNow(t, f)
+			if v := importOf(t, f, in.ID); v.SafeToFormat || len(v.Damaged) != 1 || v.Damaged[0] != rel {
+				t.Fatalf("before the restore: %+v; want it blocked", v)
+			}
+			if bad { // since its last read, so nobody knows
+				damageFile(t, filepath.Join(f.photos, filepath.FromSlash(file.QPath)))
+			}
+			if rec := send(t, f.s, http.MethodPost, "/api/quarantine/restore", fmt.Sprintf(`{"ids":[%d]}`, file.ID)); !strings.Contains(rec.Body.String(), `"done":1`) {
+				t.Fatalf("restore: %d %s", rec.Code, rec.Body)
+			}
+			v := importOf(t, f, in.ID)
+			if !bad {
+				if !v.SafeToFormat || v.Damaged != nil {
+					t.Errorf("a good file restored: %+v; want it safe", v)
+				}
+				return
+			}
+			if v.SafeToFormat || len(v.Damaged) != 1 || v.Damaged[0] != "Archive/copies/copy.JPG" {
+				t.Errorf("a damaged file restored: %+v; want it blocked by that file", v)
+			}
+			if n := silentSummary(t, f).Open; n != 1 {
+				t.Errorf("silent damage lists %d files, want the restored one", n)
+			}
+		})
+	}
+}
+
 func (f fullServer) mgrBusy() bool {
 	running, queued := f.mgr.Current()
 	return running != nil || len(queued) > 0
