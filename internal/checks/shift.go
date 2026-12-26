@@ -36,6 +36,7 @@ import (
 // the original goes to quarantine, and Revert brings it back.
 const (
 	ActionShiftTimes = "shift_times"
+	ActionShiftClock = "shift_clock" // the same on a GPS clock finding: each action belongs to one check
 	// ShiftTimesLabel is the quarantine batch the originals go to.
 	ShiftTimesLabel = "shift_times"
 )
@@ -52,8 +53,8 @@ var shiftExts = map[string]bool{"jpg": true, "jpeg": true, "heic": true, "mp4": 
 // moves, and shiftEXIF the EXIF directories among them. GPS is left out:
 // its date and time come from the satellites, not the camera's clock, so
 // they are right even when the clock was wrong (and a separate date and
-// time can't be shifted exactly by exiftool). The ICC profile's date is
-// the profile's, not the picture's.
+// time can't be shifted exactly by exiftool). XMP's copy of them stays too
+// (gpsTag). The ICC profile's date is the profile's, not the picture's.
 var (
 	shiftGroups0 = map[string]bool{"EXIF": true, "XMP": true, "IPTC": true, "QuickTime": true, "MakerNotes": true}
 	shiftEXIF    = map[string]bool{"IFD0": true, "ExifIFD": true, "IFD1": true, "InteropIFD": true}
@@ -62,7 +63,7 @@ var (
 // shifts reports whether a shift moves tag key ("Group0:Group1:Name") of a file:
 // a date or time value in exiftool's Time group, in one of the shifted groups.
 func shifts(key string, t archiveops.Tag) bool {
-	if t.Group2 != "Time" || !shiftGroups0[t.Group0] {
+	if t.Group2 != "Time" || !shiftGroups0[t.Group0] || gpsTag(key) {
 		return false
 	}
 	if g1, _ := splitKey(key); t.Group0 == "EXIF" && !shiftEXIF[g1] {
@@ -70,6 +71,24 @@ func shifts(key string, t archiveops.Tag) bool {
 	}
 	_, ok := parseDate(t.Value)
 	return ok
+}
+
+// gpsTag reports whether tag key is the GPS's own, in EXIF or XMP (GPSDateTime).
+func gpsTag(key string) bool {
+	_, name := splitKey(key)
+	return strings.HasPrefix(name, "GPS")
+}
+
+// gpsMoved lists the GPS dates and times that moved: tagDiffs takes one
+// that moved by the shift as fine, but a shift must leave them alone.
+func gpsMoved(before, after map[string]any) []string {
+	var out []string
+	for _, k := range slices.Sorted(maps.Keys(before)) {
+		if _, ok := parseDate(after[k]); ok && gpsTag(k) && !reflect.DeepEqual(before[k], after[k]) {
+			out = append(out, shown(k)+" moved, and GPS time must stay")
+		}
+	}
+	return out
 }
 
 // ShiftTimesInput is the owner's input to Shift times: the camera whose
@@ -103,6 +122,9 @@ type ShiftFile struct {
 type ShiftInspect struct {
 	Folder  string        `json:"folder"`
 	Cameras []ShiftCamera `json:"cameras"`
+	// Suggest is the shift in seconds that puts the camera's clock right by
+	// its photos' GPS time; 0: unknown.
+	Suggest int64 `json:"suggest,omitempty"`
 }
 
 // shiftDeps is what Shift times plans and checks from.
@@ -111,6 +133,7 @@ type shiftDeps struct {
 	photos string      // the photos root: Capture One traces and same-name files are read from the disk
 	thumbs Thumbnailer // compares a photo's picture before and after; nil: photos are refused
 	now    func() time.Time
+	clock  bool // it fixes a GPS clock finding (gpsclock.go): one folder's one camera
 }
 
 // shiftFile is a dated file of the folder.
@@ -120,17 +143,37 @@ type shiftFile struct {
 	left string
 }
 
-// files reads the dated files of folder (a folder/date mismatch's key),
-// as the check counts them: archived, in the folder (not a dated folder
-// inside it), with an EXIF or video capture time.
-func (d shiftDeps) files(ctx context.Context, folder string) ([]shiftFile, error) {
+// target reads the folder a finding is about and its dated files, for a GPS
+// clock finding its camera's only.
+func (d shiftDeps) target(ctx context.Context, row catalog.Finding) (folder string, ff []shiftFile, err error) {
+	if !d.clock {
+		ff, err = d.files(ctx, row.Key, func(rel string) string { df, _ := folderOf(rel); return df.path })
+		return row.Key, ff, err
+	}
+	f, err := decodeFinding(row)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(f.Cameras) != 1 {
+		return "", nil, fmt.Errorf("GPS clock finding %d has %d cameras", f.ID, len(f.Cameras))
+	}
+	if ff, err = d.files(ctx, f.Folder, clockFolder); err != nil {
+		return "", nil, err
+	}
+	return f.Folder, slices.DeleteFunc(ff, func(x shiftFile) bool { return x.meta.Camera != f.Cameras[0].Camera }), nil
+}
+
+// files reads the dated files of folder, as the check counts them:
+// archived, in the folder by folderOf (not a dated folder inside it), with
+// an EXIF or video capture time.
+func (d shiftDeps) files(ctx context.Context, folder string, folderOf func(rel string) string) ([]shiftFile, error) {
 	as, err := d.db.AssetsUnder(ctx, folder+"/", catalog.StateArchived)
 	if err != nil {
 		return nil, err
 	}
 	var out []shiftFile
 	for _, a := range as {
-		if df, ok := folderOf(a.RelPath); !ok || df.path != folder {
+		if folderOf(a.RelPath) != folder {
 			continue
 		}
 		m, err := d.db.AssetMetaOf(ctx, a.SHA256)
@@ -164,12 +207,20 @@ func (d shiftDeps) files(ctx context.Context, folder string) ([]shiftFile, error
 // inspect lists the finding's folder's dated files by camera, the cameras
 // in the order the finding's breakdown has them (earliest first).
 func (d shiftDeps) inspect(ctx context.Context, req archiveops.PlanRequest) (any, error) {
-	folder := req.Finding.Key
-	ff, err := d.files(ctx, folder)
+	folder, ff, err := d.target(ctx, req.Finding)
 	if err != nil {
 		return nil, err
 	}
 	out := ShiftInspect{Folder: folder, Cameras: []ShiftCamera{}}
+	if d.clock {
+		f, err := decodeFinding(req.Finding)
+		if err != nil {
+			return nil, err
+		}
+		if f.Reason == clockWrong && f.Clock != nil {
+			out.Suggest = -f.Clock.Seconds
+		}
+	}
 	at := map[string]int{}
 	for _, f := range ff {
 		i, ok := at[f.meta.Camera]
@@ -258,8 +309,7 @@ func cameraName(c string) string {
 // shift (rewriteSteps names each step). Files Shift times never rewrites
 // are left alone, with why.
 func (d shiftDeps) plan(ctx context.Context, req archiveops.PlanRequest) (archiveops.Plan, error) {
-	folder := req.Finding.Key
-	ff, err := d.files(ctx, folder)
+	folder, ff, err := d.target(ctx, req.Finding)
 	if err != nil {
 		return archiveops.Plan{}, err
 	}
@@ -563,7 +613,7 @@ func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (ar
 //   - every tag exiftool reads is the same, except date and time tags,
 //     which moved by exactly the shift (a date without a time, or a time
 //     without a date, only by whole days), and every date tag args named
-//     did move (unshifted);
+//     did move (unshifted); GPS time stays (gpsMoved);
 //   - the header pass finds nothing wrong with the copy, and reads the
 //     same camera, size, Software and length, and a capture time moved by
 //     the shift;
@@ -593,6 +643,7 @@ func (d shiftDeps) verifyShift(ctx context.Context, req archiveops.VerifyRequest
 	if moved != "" {
 		diffs = append(diffs, moved)
 	}
+	diffs = append(diffs, gpsMoved(req.Before, req.After)...)
 	if diffs = append(diffs, unshiftedList(req.Tags, req.After, secs)...); len(diffs) > 0 {
 		return archiveops.Verified{Why: "The shifted copy was not used: " + listCapped(diffs, maxShown),
 			Detail: "The shifted copy was not used: " + listAll(diffs)}, nil
@@ -1178,4 +1229,12 @@ func shiftAction(db *catalog.DB, photos string, thumbs Thumbnailer) archiveops.A
 	d := shiftDeps{db: db, photos: photos, thumbs: thumbs, now: time.Now}
 	return archiveops.Action{ID: ActionShiftTimes, CheckID: CheckFolderDates, Title: "Shift times", Plan: d.plan, Inspect: d.inspect,
 		Rewrite: &archiveops.Rewrite{Label: ShiftTimesLabel, Args: d.args, Verify: d.verify}}
+}
+
+// shiftClockAction is the same on GPS clock findings.
+func shiftClockAction(db *catalog.DB, photos string, thumbs Thumbnailer) archiveops.Action {
+	a := shiftAction(db, photos, thumbs)
+	d := shiftDeps{db: db, photos: photos, thumbs: thumbs, now: time.Now, clock: true}
+	a.ID, a.CheckID, a.Plan, a.Inspect = ActionShiftClock, CheckGPSClock, d.plan, d.inspect
+	return a
 }

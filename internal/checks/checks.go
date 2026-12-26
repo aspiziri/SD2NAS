@@ -157,8 +157,8 @@ type Summary struct {
 
 // Coverage is how much of the archive a check has read so far.
 type Coverage struct {
-	Files     int `json:"files"`               // silent damage: files under Archive/, copies included; damaged pictures: photos, each content once
-	Checked   int `json:"checked"`             // of those, read in full at least once since they were indexed; photos with a result
+	Files     int `json:"files"`               // silent damage: files under Archive/, copies included; damaged pictures, GPS clock: photos, each content once
+	Checked   int `json:"checked"`             // of those, read in full at least once since they were indexed; photos with a result; photos whose header was read for GPS time
 	Unchecked int `json:"unchecked,omitempty"` // damaged pictures: of Checked, photos SD2NAS can't decode (format, size, time)
 	Skipped   int `json:"skipped,omitempty"`   // damaged pictures: photos an error kept from being checked when last tried
 	Disk      int `json:"disk,omitempty"`      // damaged pictures: of Skipped, those only a run of Silent damage can clear
@@ -300,7 +300,7 @@ func New(cfg Config) (*Service, error) {
 // allChecks is every check in the order the nightly queue runs them: the
 // ones that read whole files last, so they hold up no other.
 func allChecks() []*check {
-	return []*check{heicJPGCheck(), duplicatesCheck(), brokenCheck(), badDatesCheck(), folderDatesCheck(), strayPhotosCheck(), oldNamesCheck(), silentDamageCheck(),
+	return []*check{heicJPGCheck(), duplicatesCheck(), brokenCheck(), badDatesCheck(), folderDatesCheck(), strayPhotosCheck(), gpsClockCheck(), oldNamesCheck(), silentDamageCheck(),
 		damagedPicturesCheck()}
 }
 

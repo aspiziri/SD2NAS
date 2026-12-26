@@ -73,6 +73,9 @@ type Finding struct {
 	// the folder's strays and its dated files): the folders the file fits, best first
 	Fits []string `json:"fits,omitempty"`
 
+	// GPS clock (with Cameras and Samples)
+	Clock *ClockOff `json:"clock,omitempty"`
+
 	// old file names: the folder's files by tier (MYPR-587)
 	Names *NameCounts `json:"names,omitempty"`
 
