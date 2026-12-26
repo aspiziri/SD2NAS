@@ -494,15 +494,15 @@ func (sc *scan) handleChanged(f file) error {
 // isn't an edit: the file was damaged, so the asset keeps its hash and the
 // damage is recorded, whether or not another copy of the content exists
 // (MYPR-652). The file is read a second time first. done is false when f
-// goes on as usual: it matches, or it holds the content of another
-// catalogued file (the files were renamed among themselves).
+// goes on as usual: it matches, or files were renamed among themselves and
+// it holds another one's content (catalog.Renamed).
 func (sc *scan) silentDamage(f *file, want string) (done bool, err error) {
 	s := sc.s
 	if f.sha == want {
 		return false, nil
 	}
-	known, err := s.db.AssetsByHash(sc.dbctx, []string{f.sha})
-	if err != nil || len(known) > 0 {
+	renamed, err := s.db.Renamed(sc.ctx, f.rel, want, f.sha, f.size, f.mtime, func(rel string) (string, error) { return s.hash(sc.ctx, sc.abs(rel)) })
+	if err != nil || renamed {
 		return false, err
 	}
 	p := sc.abs(f.rel)
@@ -596,7 +596,9 @@ func (sc *scan) damagedMove(f file) (done bool, err error) {
 // verified records that f, read in full, holds the content the catalog now
 // lists at its path: damage recorded there is over.
 func (sc *scan) verified(f file) error {
-	delete(sc.damage, f.rel)
+	if sc.damage[f.rel].SHA256 == f.sha {
+		delete(sc.damage, f.rel)
+	}
 	return sc.s.db.MarkVerified(sc.dbctx, f.rel, f.sha, f.size, f.mtime, sc.s.now())
 }
 
@@ -823,12 +825,27 @@ func (sc *scan) resolve(f file) error {
 			return err
 		}
 	}
-	switch _, was := sc.damage[f.rel]; {
-	case known && f.full:
-		return sc.verified(f)
-	case f.full && was: // other content, recorded above as such
+	if !f.full {
+		return nil
+	}
+	if d, was := sc.damage[f.rel]; was && d.SHA256 != f.sha {
+		// Other content, recorded above as such. The damage is over when that
+		// accepted it (the old content is an alias now), but not when the
+		// content that was damaged here is simply gone.
+		old, err := db.AssetsByHash(sc.dbctx, []string{d.SHA256})
+		if err != nil {
+			return err
+		}
+		if a, ok := old[d.SHA256]; ok && a.RelPath == f.rel && (a.State == catalog.StateMissing || a.State == catalog.StateArchived) {
+			return nil
+		}
 		delete(sc.damage, f.rel)
-		return db.ClearDamage(sc.dbctx, f.rel)
+		if err := db.ClearDamage(sc.dbctx, f.rel); err != nil {
+			return err
+		}
+	}
+	if known {
+		return sc.verified(f)
 	}
 	return nil
 }

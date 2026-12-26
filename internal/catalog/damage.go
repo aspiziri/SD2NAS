@@ -16,7 +16,8 @@ import (
 // should have; an archive_damage row says it no longer does. A row counts
 // (is live) only while its path is catalogued with the same content, size
 // and time: a file that was replaced, edited, moved away or accepted as
-// changed settles its row by itself.
+// changed settles its row by itself. One that went missing doesn't: its
+// good contents are still not in the archive (Missing).
 
 // ArchiveDamage is an archive file known to be damaged.
 type ArchiveDamage struct {
@@ -28,6 +29,7 @@ type ArchiveDamage struct {
 	FoundAt     time.Time // when the damage was first found
 	CheckedAt   time.Time // when it was last read
 	Live        bool      // the catalog still lists the file as it was then
+	Missing     bool      // the file has gone from the archive since, and its content with it
 
 	Kind        media.Kind // of the content's asset
 	FirstIngest int64      // the import that brought the content in; 0 = none
@@ -62,6 +64,11 @@ const liveDamage = `(EXISTS (SELECT 1 FROM assets la WHERE la.sha256 = d.sha256 
 	OR EXISTS (SELECT 1 FROM archive_copies lc JOIN assets la ON la.sha256 = lc.sha256 WHERE lc.rel_path = d.rel_path
 		AND lc.sha256 = d.sha256 AND lc.size = d.size AND lc.mtime = d.mtime AND la.state IN ('archived','staged')))`
 
+// goneDamage is SQL that holds when archive_damage row d is of content that
+// went missing from the archive with the damaged file.
+const goneDamage = `EXISTS (SELECT 1 FROM assets ga WHERE ga.sha256 = d.sha256 AND ga.state = 'missing'
+	AND ga.rel_path = d.rel_path AND ga.size = d.size AND COALESCE(ga.mtime, 0) = d.mtime)`
+
 // healthyInArchive is SQL that holds when another archive path of damaged
 // row d's content was read in full after the damage was found, matched, and
 // isn't known to be damaged. A copy nobody has read since doesn't count, nor
@@ -92,6 +99,56 @@ func (d *DB) ArchiveFilesOf(ctx context.Context, sha string) ([]ArchiveFile, err
 		return nil, err
 	}
 	return d.archiveFiles(ctx, "archive files of "+sha, "WHERE sha256 = ?", b)
+}
+
+// Renamed reports whether the archive file at rel, catalogued with content
+// want, size and mtime, reads as found because files were renamed among
+// themselves rather than because it was damaged. found must be the content
+// of another catalogued file that is no longer at any path listed for it
+// (it is here now), and want must turn up at another path; a rename keeps
+// the size and modified time, so only files with these are looked at. A
+// damaged file somebody copied fails the first test: the copy holds the
+// damaged contents too (MYPR-652). hash reads a file under the photos
+// share; one it can't read is no sign of a rename.
+func (d *DB) Renamed(ctx context.Context, rel, want, found string, size, mtime int64, hash func(rel string) (string, error)) (bool, error) {
+	known, err := d.AssetsByHash(ctx, []string{found})
+	if err != nil || len(known) == 0 {
+		return false, err
+	}
+	read := map[string]string{}
+	holds := func(fs []ArchiveFile, sha string) (bool, error) {
+		for _, f := range fs {
+			if f.RelPath == rel {
+				continue
+			}
+			got, ok := read[f.RelPath]
+			if !ok {
+				if got, err = hash(f.RelPath); err != nil {
+					if ctx.Err() != nil {
+						return false, ctx.Err()
+					}
+					got = ""
+				}
+				read[f.RelPath] = got
+			}
+			if got == sha {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	own, err := d.ArchiveFilesOf(ctx, found)
+	if err != nil {
+		return false, err
+	}
+	if still, err := holds(own, found); err != nil || still {
+		return false, err
+	}
+	like, err := d.archiveFiles(ctx, "archive files like "+rel, "WHERE size = ? AND mtime = ?", size, mtime)
+	if err != nil {
+		return false, err
+	}
+	return holds(like, want)
 }
 
 func (d *DB) archiveFiles(ctx context.Context, what, where string, args ...any) ([]ArchiveFile, error) {
@@ -144,18 +201,19 @@ func (d *DB) ArchiveDamages(ctx context.Context) ([]ArchiveDamage, error) {
 	return d.archiveDamages(ctx, "")
 }
 
-// ArchiveDamagesOf returns the live damage rows of content sha, by rel_path.
+// ArchiveDamagesOf returns the damage rows of content sha that count (live
+// or missing), by rel_path.
 func (d *DB) ArchiveDamagesOf(ctx context.Context, sha string) ([]ArchiveDamage, error) {
 	b, err := hexToBlob(sha)
 	if err != nil {
 		return nil, err
 	}
-	return d.archiveDamages(ctx, "WHERE d.sha256 = ? AND "+liveDamage, b)
+	return d.archiveDamages(ctx, "WHERE d.sha256 = ? AND ("+liveDamage+" OR "+goneDamage+")", b)
 }
 
 func (d *DB) archiveDamages(ctx context.Context, where string, args ...any) ([]ArchiveDamage, error) {
 	rows, err := d.db.QueryContext(ctx, `SELECT d.rel_path, d.sha256, d.found_sha256, d.size, d.mtime, d.found_at, d.checked_at,
-		`+liveDamage+`, COALESCE(a.kind, ''), COALESCE(a.first_ingest, 0)
+		`+liveDamage+`, `+goneDamage+`, COALESCE(a.kind, ''), COALESCE(a.first_ingest, 0)
 		FROM archive_damage d LEFT JOIN assets a ON a.sha256 = d.sha256 `+where+` ORDER BY d.rel_path`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("archive damage: %w", err)
@@ -168,7 +226,7 @@ func (d *DB) archiveDamages(ctx context.Context, where string, args ...any) ([]A
 			foundAt, checkedAt string
 			kind               string
 		)
-		if err := rows.Scan(&x.RelPath, &sha, &found, &x.Size, &x.Mtime, &foundAt, &checkedAt, &x.Live, &kind, &x.FirstIngest); err != nil {
+		if err := rows.Scan(&x.RelPath, &sha, &found, &x.Size, &x.Mtime, &foundAt, &checkedAt, &x.Live, &x.Missing, &kind, &x.FirstIngest); err != nil {
 			return nil, errors.Join(fmt.Errorf("archive damage: %w", err), rows.Close())
 		}
 		x.SHA256, x.Kind = blobToHex(sha), media.Kind(kind)
@@ -233,7 +291,8 @@ func (d *DB) RecordDamage(ctx context.Context, x ArchiveDamage, at time.Time) er
 
 // MarkVerified records that the file at rel, catalogued with content sha,
 // size and mtime, was read in full at at and matches: damage recorded there
-// is settled. A path the catalog no longer lists like that is left alone.
+// is settled, unless it is of other content that went missing from that
+// path. A path the catalog no longer lists like that is left alone.
 func (d *DB) MarkVerified(ctx context.Context, rel, sha string, size, mtime int64, at time.Time) error {
 	b, err := hexToBlob(sha)
 	if err != nil {
@@ -245,7 +304,7 @@ func (d *DB) MarkVerified(ctx context.Context, rel, sha string, size, mtime int6
 		if err != nil || n == 0 {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "DELETE FROM archive_damage WHERE rel_path = ?", rel)
+		_, err = tx.ExecContext(ctx, "DELETE FROM archive_damage AS d WHERE d.rel_path = ? AND NOT "+goneDamage, rel)
 		return err
 	})
 	if err != nil {
@@ -312,9 +371,10 @@ func (d *DB) MoveDamage(ctx context.Context, from, to string) error {
 
 // addDamaged sets Damaged on each finished import of ins holding the
 // original of a damaged archive file with no healthy copy in the archive,
-// and takes its SafeToFormat back: the card may be the last good copy. It
-// is worked out when an import is read, so it also covers imports from
-// before the damage, and goes once the file is restored or accepted.
+// and takes its SafeToFormat back: the card may be the last good copy. A
+// damaged file that went missing since counts too (DamagedMissing). It is
+// worked out when an import is read, so it also covers imports from before
+// the damage, and goes once the content is restored or the change accepted.
 func (d *DB) addDamaged(ctx context.Context, ins []Ingest) error {
 	at := map[int64]int{}
 	var ids []any
@@ -327,23 +387,27 @@ func (d *DB) addDamaged(ctx context.Context, ins []Ingest) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := d.db.QueryContext(ctx, `SELECT DISTINCT f.ingest_id, d.rel_path
+	rows, err := d.db.QueryContext(ctx, `SELECT DISTINCT f.ingest_id, d.rel_path, `+goneDamage+`
 		FROM archive_damage d JOIN ingest_files f ON f.sha256 = d.sha256
-		WHERE `+liveDamage+` AND EXISTS (SELECT 1 FROM assets a WHERE a.sha256 = d.sha256 AND a.state = 'archived')
+		WHERE (`+liveDamage+` AND EXISTS (SELECT 1 FROM assets a WHERE a.sha256 = d.sha256 AND a.state = 'archived') OR `+goneDamage+`)
 		AND NOT `+healthyInArchive+` AND f.ingest_id IN (?`+strings.Repeat(",?", len(ids)-1)+`) ORDER BY 1, 2`, ids...)
 	if err != nil {
 		return fmt.Errorf("damaged files of imports: %w", err)
 	}
 	for rows.Next() {
 		var (
-			id  int64
-			rel string
+			id   int64
+			rel  string
+			gone bool
 		)
-		if err := rows.Scan(&id, &rel); err != nil {
+		if err := rows.Scan(&id, &rel, &gone); err != nil {
 			return errors.Join(fmt.Errorf("damaged files of imports: %w", err), rows.Close())
 		}
 		in := &ins[at[id]]
 		in.Damaged = append(in.Damaged, rel)
+		if gone {
+			in.DamagedMissing++
+		}
 		in.SafeToFormat = false
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {

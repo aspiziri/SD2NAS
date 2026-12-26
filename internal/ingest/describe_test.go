@@ -72,6 +72,14 @@ func TestDescribe(t *testing.T) {
 			in.Status, in.Counts, in.Damaged = catalog.StatusDone, counts{Seen: 3, InArchive: 3}, []string{"Archive/a.JPG", "Archive/b.JPG", "Archive/c.JPG"}
 		}, LevelWarning, p + "0 new, 3 already known. Do not format the card. Archive/a.JPG and 2 more archive files are damaged, and this card may hold the only good copies." +
 			" Restore a healthy copy, or accept the change: see Silent damage under Archive, Checks."},
+		{"damaged, then missing", func(in *catalog.Ingest) {
+			in.Status, in.Counts, in.Damaged, in.DamagedMissing = catalog.StatusDone, counts{Seen: 2, InArchive: 2}, []string{"Archive/2019/a.JPG"}, 1
+		}, LevelWarning, p + "0 new, 2 already known. Do not format the card. Archive/2019/a.JPG was damaged and is now missing from the archive, and this card may hold the only good copy." +
+			" Restore a healthy copy: see Silent damage under Archive, Checks."},
+		{"three damaged, one of them missing", func(in *catalog.Ingest) {
+			in.Status, in.Counts, in.Damaged, in.DamagedMissing = catalog.StatusDone, counts{Seen: 3, InArchive: 3}, []string{"Archive/a.JPG", "Archive/b.JPG", "Archive/c.JPG"}, 1
+		}, LevelWarning, p + "0 new, 3 already known. Do not format the card. Archive/a.JPG and 2 more archive files are damaged or missing, and this card may hold the only good copies." +
+			" Restore a healthy copy, or accept the change: see Silent damage under Archive, Checks."},
 		{"failed then missing then unsupported", func(in *catalog.Ingest) {
 			in.Status, in.Counts, in.UnsupportedExts = catalog.StatusDone, counts{Seen: 4, New: 1, InArchive: 1, Failed: 1, Missing: 2, Unsupported: 1}, []string{".mkv"}
 		}, LevelWarning, p + "1 new, 1 already known, 1 failed, 2 files' archive copies are missing, 1 file not imported (.mkv). Do not format the card."},

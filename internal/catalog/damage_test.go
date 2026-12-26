@@ -256,8 +256,22 @@ func TestDamageBlocksSafeToFormat(t *testing.T) {
 			return e.d.MarkVerified(ctx, "Archive/a.jpg", e.sha, 5, 5000, later)
 		}, nil},
 		{"accepted as changed", func(ctx context.Context, e env) error {
-			return e.d.MarkMissing(ctx, e.sha, later) // the indexer catalogues the new content instead
+			return errors.Join(e.d.DeleteArchiveCopy(ctx, e.copy.RelPath),
+				e.d.RecordArchiveChange(ctx, ArchiveEntry{SHA256: e.sha, RelPath: "Archive/a.jpg", Size: 5, Mtime: 5000, State: StateArchived}, hexN(200), "", 5, 6000, later),
+				e.d.ClearDamage(ctx, "Archive/a.jpg"))
 		}, nil},
+		{"the damaged file deleted", func(ctx context.Context, e env) error {
+			return errors.Join(e.d.DeleteArchiveCopy(ctx, e.copy.RelPath), e.d.MarkMissing(ctx, e.sha, later))
+		}, []string{"Archive/a.jpg"}},
+		{"deleted, then archived again elsewhere", func(ctx context.Context, e env) error {
+			return errors.Join(e.d.MarkMissing(ctx, e.sha, later), e.d.SetArchivePath(ctx, e.sha, "Archive/c.jpg", 5000, later))
+		}, nil},
+		{"deleted, and the missing file ignored", func(ctx context.Context, e env) error {
+			return errors.Join(e.d.MarkMissing(ctx, e.sha, later), e.d.IgnoreMissing(ctx, e.sha))
+		}, nil},
+		{"deleted, ignored, and the ignore undone", func(ctx context.Context, e env) error {
+			return errors.Join(e.d.MarkMissing(ctx, e.sha, later), e.d.IgnoreMissing(ctx, e.sha), e.d.UnignoreMissing(ctx, e.sha))
+		}, []string{"Archive/a.jpg"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := openTest(t)
@@ -291,11 +305,46 @@ func TestDamageBlocksSafeToFormat(t *testing.T) {
 				t.Fatalf("ingests: %+v, %v", all, err)
 			}
 			for from, got := range map[string]Ingest{"Ingest": one, "Ingests": all[0]} {
+				if gone := len(liveAt(t, d)) == 0 && tc.blocked != nil; (got.DamagedMissing == 1) != gone {
+					t.Errorf("%s: %d of the damaged files missing; want missing %v", from, got.DamagedMissing, gone)
+				}
 				if !reflect.DeepEqual(got.Damaged, tc.blocked) || got.SafeToFormat != (tc.blocked == nil) {
 					t.Errorf("%s: damaged %v, safe %v; want %v", from, got.Damaged, got.SafeToFormat, tc.blocked)
 				}
 			}
 		})
+	}
+}
+
+// Damage to a file that went missing is kept with its content, whatever is
+// done with a quarantined file from the same path.
+func TestDropQuarantineKeepsMissingDamage(t *testing.T) {
+	d := openTest(t)
+	ctx := t.Context()
+	sha := archivedAt(t, d, 5, "Archive/a/x.jpg", 0)
+	putCopy(t, d, sha, "Archive/b/x.jpg")
+	f := qfile(sha, "Archive/a/x.jpg", QuarantineRoot+"2026-12-08/a/x.jpg")
+	f.KeptSHA256, f.KeptRelPath = sha, "Archive/b/x.jpg"
+	cs, _ := d.ArchiveCopiesOf(ctx, sha)
+	if err := d.RecordQuarantine(ctx, QuarantineMove{File: f, NewPrimary: &cs[0]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetArchivePath(ctx, sha, "Archive/a/x.jpg", 5000, t0); err != nil { // moved by hand to where the other one was
+		t.Fatal(err)
+	}
+	recordDamage(t, d, damagedFile(sha, "Archive/a/x.jpg", 5, 5000), t0)
+	if err := d.MarkMissing(ctx, sha, t0); err != nil {
+		t.Fatal(err)
+	}
+	qs, err := d.QuarantinedCopiesOf(ctx, sha)
+	if err != nil || len(qs) != 1 {
+		t.Fatalf("quarantined: %+v, %v", qs, err)
+	}
+	if err := d.DropQuarantine(ctx, qs[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if xs, err := d.ArchiveDamagesOf(ctx, sha); err != nil || len(xs) != 1 || !xs[0].Missing || xs[0].Live {
+		t.Errorf("damage: %+v, %v; want it kept, missing", xs, err)
 	}
 }
 

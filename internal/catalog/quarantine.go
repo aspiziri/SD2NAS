@@ -220,7 +220,7 @@ func (d *DB) RecordRestore(ctx context.Context, id, mtime int64, at time.Time) e
 // gone), and damage recorded for that file unless it is still in the archive.
 func (d *DB) DropQuarantine(ctx context.Context, id int64) error {
 	err := d.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM archive_damage AS d WHERE NOT `+liveDamage+`
+		if _, err := tx.ExecContext(ctx, `DELETE FROM archive_damage AS d WHERE NOT `+liveDamage+` AND NOT `+goneDamage+`
 			AND EXISTS (SELECT 1 FROM quarantine q WHERE q.id = ? AND q.rel_path = d.rel_path AND q.sha256 = d.sha256)`, id); err != nil {
 			return err
 		}

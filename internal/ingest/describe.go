@@ -109,7 +109,7 @@ func describeDone(in catalog.Ingest) (level, body string) {
 	}
 	body += "."
 	if !in.SafeToFormat {
-		return LevelWarning, body + " Do not format the card." + damagedCopies(in.Damaged)
+		return LevelWarning, body + " Do not format the card." + damagedCopies(in.Damaged, in.DamagedMissing)
 	}
 	body += " Card safe to format."
 	if in.ClockWarnings > 0 {
@@ -128,16 +128,24 @@ func missingCopies(n int) string {
 }
 
 // damagedCopies names the archive files that are damaged while this card may
-// hold their only good copy, and what lifts the block.
-func damagedCopies(rels []string) string {
-	const fix = " Restore a healthy copy, or accept the change: see Silent damage under Archive, Checks."
+// hold their only good copy, and what lifts the block. missing of them have
+// gone from the archive since, so their change can't be accepted any more.
+func damagedCopies(rels []string, missing int) string {
+	is, are := " is damaged", " are damaged"
+	if missing > 0 {
+		is, are = " was damaged and is now missing from the archive", " are damaged or missing"
+	}
+	fix := " Restore a healthy copy, or accept the change: see Silent damage under Archive, Checks."
+	if missing == len(rels) {
+		fix = " Restore a healthy copy: see Silent damage under Archive, Checks."
+	}
 	switch n := len(rels) - 1; {
 	case n < 0:
 		return ""
 	case n == 0:
-		return " " + rels[0] + " is damaged, and this card may hold the only good copy." + fix
+		return " " + rels[0] + is + ", and this card may hold the only good copy." + fix
 	default:
-		return fmt.Sprintf(" %s and %d more archive %s are damaged, and this card may hold the only good copies.", rels[0], n, plural(n, "file", "files")) + fix
+		return fmt.Sprintf(" %s and %d more archive %s%s, and this card may hold the only good copies.", rels[0], n, plural(n, "file", "files"), are) + fix
 	}
 }
 

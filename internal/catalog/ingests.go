@@ -98,9 +98,10 @@ type Ingest struct {
 	// Damaged are the damaged archive files (rel_paths) whose original is on
 	// this card and that have no healthy copy in the archive: while there are
 	// any, SafeToFormat is false whatever the import recorded. Read only.
-	Damaged     []string  `json:"damaged,omitempty"`
-	Error       string    `json:"error,omitempty"`
-	ForgottenAt time.Time `json:"forgotten_at,omitzero"` // "Forget this import" ran then; zero = never
+	Damaged        []string  `json:"damaged,omitempty"`
+	DamagedMissing int       `json:"damaged_missing,omitempty"` // of Damaged, those gone from the archive since
+	Error          string    `json:"error,omitempty"`
+	ForgottenAt    time.Time `json:"forgotten_at,omitzero"` // "Forget this import" ran then; zero = never
 }
 
 // IngestFile is what happened to one file on the card.

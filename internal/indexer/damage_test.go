@@ -253,3 +253,131 @@ func TestDamagedCopyIsNotTheNewPrimary(t *testing.T) {
 		wantDamage(t, db, damage{bad, "aaaa", "AAAA"})
 	}
 }
+
+// wantGone checks that rel's damage is kept though the file went missing.
+func wantGone(t *testing.T, db *catalog.DB, rel, want string) {
+	t.Helper()
+	wantAsset(t, db, want, catalog.StateMissing, rel)
+	if xs, err := db.ArchiveDamagesOf(t.Context(), sum(want)); err != nil || len(xs) != 1 || !xs[0].Missing || xs[0].RelPath != rel {
+		t.Fatalf("damage = %+v, %v; want %s kept as missing", xs, err, rel)
+	}
+}
+
+// TestDamageSurvivesACopyOfTheDamagedFile: somebody copied the damaged file,
+// and the copy is catalogued with the damaged contents. That is no rename,
+// whether the damage was found before the copy or not.
+func TestDamageSurvivesACopyOfTheDamagedFile(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		found bool // a re-index found the damage before the copy was made
+	}{{"damage found first", true}, {"damage not found yet", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db, photos := setup(t)
+			put(t, photos, "Archive/A/a.JPG", "aaaa", t0)
+			rescan(t, s)
+			put(t, photos, "Archive/A/a.JPG", "AAAA", t0)
+			if tc.found {
+				fullRescan(t, s)
+			}
+			put(t, photos, "Archive/B/a.JPG", "AAAA", t0) // cp -p
+			rescan(t, s)
+			for range 2 {
+				if r := fullRescan(t, s); r.Missing != 0 || r.Damaged != 1 {
+					t.Fatalf("re-index = %+v; want the damage found", r)
+				}
+				wantAsset(t, db, "aaaa", catalog.StateArchived, "Archive/A/a.JPG")
+				wantAsset(t, db, "AAAA", catalog.StateArchived, "Archive/B/a.JPG")
+				wantDamage(t, db, damage{"Archive/A/a.JPG", "aaaa", "AAAA"})
+			}
+		})
+	}
+}
+
+// TestNamesShiftedByOneIsNotDamage: 1 to 2, 2 to 3, 3 to 4, all of one size
+// and time (a burst). Nothing is lost, also when only the last file's old
+// name is free.
+func TestNamesShiftedByOneIsNotDamage(t *testing.T) {
+	for _, scanned := range []bool{false, true} { // an ordinary scan saw the new names first
+		s, db, photos := setup(t)
+		for i, c := range []string{"aaaa", "bbbb", "cccc"} {
+			put(t, photos, "Archive/T/"+string(rune('1'+i))+".JPG", c, t0)
+		}
+		rescan(t, s)
+		remove(t, photos, "Archive/T/1.JPG")
+		for i, c := range []string{"aaaa", "bbbb", "cccc"} {
+			put(t, photos, "Archive/T/"+string(rune('2'+i))+".JPG", c, t0)
+		}
+		if scanned {
+			rescan(t, s)
+		}
+		if r := fullRescan(t, s); r.Damaged != 0 {
+			t.Errorf("damaged = %d; want 0", r.Damaged)
+		}
+		wantDamage(t, db)
+		for i, c := range []string{"aaaa", "bbbb", "cccc"} {
+			wantAsset(t, db, c, catalog.StateArchived, "Archive/T/"+string(rune('2'+i))+".JPG")
+		}
+	}
+}
+
+// TestDamagedFileDeletedKeepsItsDamage: with the damaged file gone, the good
+// contents are still not in the archive. Other files don't settle that; the
+// good contents do, wherever they come back.
+func TestDamagedFileDeletedKeepsItsDamage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		then func(t *testing.T, photos string)
+	}{
+		{"deleted", func(t *testing.T, photos string) {}},
+		{"damaged further, then renamed", func(t *testing.T, photos string) {
+			put(t, photos, "Archive/T/renamed.JPG", "A!!A", t0)
+		}},
+		{"a new file under its name", func(t *testing.T, photos string) {
+			put(t, photos, "Archive/T/a.JPG", "another one", t0.Add(time.Hour))
+		}},
+		{"a known file under its name", func(t *testing.T, photos string) {
+			remove(t, photos, "Archive/T/b.JPG")
+			put(t, photos, "Archive/T/a.JPG", "bbbb", t0)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db, photos := setup(t)
+			put(t, photos, "Archive/T/a.JPG", "aaaa", t0)
+			put(t, photos, "Archive/T/b.JPG", "bbbb", t0)
+			rescan(t, s)
+			put(t, photos, "Archive/T/a.JPG", "AAAA", t0)
+			fullRescan(t, s)
+			wantDamage(t, db, damage{"Archive/T/a.JPG", "aaaa", "AAAA"})
+
+			remove(t, photos, "Archive/T/a.JPG")
+			rescan(t, s)
+			wantGone(t, db, "Archive/T/a.JPG", "aaaa")
+			tc.then(t, photos)
+			rescan(t, s)
+			wantGone(t, db, "Archive/T/a.JPG", "aaaa")
+			fullRescan(t, s)
+			wantGone(t, db, "Archive/T/a.JPG", "aaaa")
+
+			put(t, photos, "Archive/T/back.JPG", "aaaa", t0.Add(2*time.Hour))
+			rescan(t, s)
+			wantAsset(t, db, "aaaa", catalog.StateArchived, "Archive/T/back.JPG")
+			if xs, err := db.ArchiveDamagesOf(t.Context(), sum("aaaa")); err != nil || len(xs) != 0 {
+				t.Errorf("the good contents are back, damage = %+v, %v", xs, err)
+			}
+		})
+	}
+}
+
+// TestDamagedFileOverwrittenByAKnownOne: in one pass, the damaged file is
+// replaced by another catalogued file; its own contents are gone.
+func TestDamagedFileOverwrittenByAKnownOne(t *testing.T) {
+	s, db, photos := setup(t)
+	put(t, photos, "Archive/T/a.JPG", "aaaa", t0)
+	put(t, photos, "Archive/T/b.JPG", "bbbb", t0)
+	rescan(t, s)
+	put(t, photos, "Archive/T/a.JPG", "AAAA", t0)
+	fullRescan(t, s)
+	put(t, photos, "Archive/T/a.JPG", "bbbb", t0.Add(time.Hour))
+	rescan(t, s)
+	wantGone(t, db, "Archive/T/a.JPG", "aaaa")
+}
