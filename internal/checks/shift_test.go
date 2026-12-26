@@ -968,10 +968,14 @@ func TestShiftVerifyAcceptsMovedVideoData(t *testing.T) {
 		t.Fatal(err)
 	}
 	cut := int(l.tracks[0][len(l.tracks[0])/2]) - int(l.mdats[0].start)
-	for name, cuts := range map[string][]int{"one mdat": nil, "two mdats": {cut}} {
+	for name, cuts := range map[string][]int{"one mdat": nil, "two mdats": {cut}, "an M4V": nil} {
+		ext := ".MP4"
+		if name == "an M4V" {
+			ext = ".M4V"
+		}
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
-			rel := "Archive/2019-07-21 - Fall City Tubing/Video/GOPR1397.MP4"
+			rel := "Archive/2019-07-21 - Fall City Tubing/Video/GOPR1397" + ext
 			oldSHA := e.archive(rel, relaid(t, src, false, cuts...), 0)
 			orig := filepath.Join(e.photos, rel)
 			d := shiftDeps{db: e.db, photos: e.photos, now: func() time.Time { return e.now }}
@@ -983,7 +987,7 @@ func TestShiftVerifyAcceptsMovedVideoData(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cp := filepath.Join(t.TempDir(), "copy.MP4")
+			cp := filepath.Join(t.TempDir(), "copy"+ext)
 			if out, err := exec.Command("exiftool", append(args, "-o", cp, orig)...).CombinedOutput(); err != nil {
 				t.Fatalf("exiftool: %v %s", err, out)
 			}

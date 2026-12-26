@@ -38,11 +38,12 @@ type Config struct {
 type Runner struct {
 	cfg   Config
 	locks *staging.Locks
-	// Seams, set by NewRunner to the media functions; package tests replace
-	// them to inject failures or block.
+	// Seams, set by NewRunner to the media functions and rules; package
+	// tests replace them to inject failures, block, or import by older rules.
 	fingerprint func(path string) (string, error)                                         // media.QuickFingerprint
 	hashFile    func(path string) (string, error)                                         // media.HashFile
 	copyFile    func(ctx context.Context, src, dst string, _ func(int64)) (string, error) // media.CopyHashedProgress
+	rules       media.Rules                                                               // media.DefaultRules()
 }
 
 // NewRunner returns a Runner for cfg.
@@ -51,7 +52,8 @@ func NewRunner(cfg Config) *Runner {
 	if locks == nil {
 		locks = staging.NewLocks()
 	}
-	return &Runner{cfg: cfg, locks: locks, fingerprint: media.QuickFingerprint, hashFile: media.HashFile, copyFile: media.CopyHashedProgress}
+	return &Runner{cfg: cfg, locks: locks, fingerprint: media.QuickFingerprint, hashFile: media.HashFile, copyFile: media.CopyHashedProgress,
+		rules: media.DefaultRules()}
 }
 
 func (r *Runner) now() time.Time {
@@ -83,7 +85,7 @@ type ingestRun struct {
 	id          int64
 	card        string      // the card root, in.CardPath
 	now         time.Time   // r.now(), taken once
-	rules       media.Rules // media.DefaultRules()
+	rules       media.Rules // r.rules
 	settings    catalog.Settings
 	restore     map[string]bool // RestoreRequested, read once: missing assets to copy again
 	stagingRoot string          // filepath.Join(PhotosRoot, StagingDir)
@@ -118,7 +120,7 @@ func (r *Runner) Run(ctx context.Context, in catalog.Ingest, p *Progress) (catal
 		id:          in.ID,
 		card:        in.CardPath,
 		now:         now,
-		rules:       media.DefaultRules(),
+		rules:       r.rules,
 		stagingRoot: filepath.Join(r.cfg.PhotosRoot, StagingDir),
 		log:         r.log().With("ingest", in.ID, "card", CardName(in)),
 		p:           p,

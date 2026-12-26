@@ -44,9 +44,9 @@ const (
 const maxShiftSeconds = 3155760000
 
 // shiftExts are the file types Shift times rewrites (exiftool writes them,
-// and the checks can compare them): JPEG, HEIC, MP4 and MOV. RAW files are
-// never rewritten (parent decision).
-var shiftExts = map[string]bool{"jpg": true, "jpeg": true, "heic": true, "mp4": true, "mov": true}
+// and the checks can compare them): JPEG, HEIC, MP4 (also as M4V) and MOV. RAW
+// files are never rewritten (parent decision).
+var shiftExts = map[string]bool{"jpg": true, "jpeg": true, "heic": true, "mp4": true, "m4v": true, "mov": true}
 
 // shiftGroups0 are the family 0 groups whose date and time tags a shift
 // moves, and shiftEXIF the EXIF directories among them. GPS is left out:
@@ -712,11 +712,11 @@ func (d shiftDeps) keepNames(ctx context.Context, seen map[string]string, sessio
 	return why, nil
 }
 
-// isVideoExt reports whether rel is an MP4 or MOV file, whose media data
+// isVideoExt reports whether rel is an MP4, M4V or MOV file, whose media data
 // its tracks' chunk offsets point into.
 func isVideoExt(rel string) bool {
 	ext := strings.ToLower(path.Ext(rel))
-	return ext == ".mp4" || ext == ".mov"
+	return ext == ".mp4" || ext == ".m4v" || ext == ".mov"
 }
 
 // stemOf is a file name without its last extension.

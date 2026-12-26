@@ -26,8 +26,10 @@ func TestScanSkipsJunk(t *testing.T) {
 		"DCIM/100MSDCF/DSC00001.ARW",
 		"DCIM/100MSDCF/DSC00001.JPG",
 		"DCIM/100MSDCF/DSC00002.HIF",
+		"DCIM/100MSDCF/DSC00003.TIFF",
 		"DCIM/101APPLE/IMG_0001.HEIC",
 		"PRIVATE/M4ROOT/CLIP/C0001.MP4",
+		"PRIVATE/M4ROOT/CLIP/C0002.M4V",
 		"SUB/keep.JPG", // SUB is only skipped inside M4ROOT
 	}
 	// Every regular file that is neither imported nor on the ignore list
@@ -36,13 +38,12 @@ func TestScanSkipsJunk(t *testing.T) {
 	unsupported := []string{
 		"DCIM/100GOPRO/GS010003.360",
 		"DCIM/100GOPRO/GX010002.3GP",
-		"DCIM/100MSDCF/DSC00003.TIFF",
 		"DCIM/100MSDCF/DSC00004.mpo",
 		"DCIM/100MSDCF/DSC00005.WebP",
 		"DCIM/100MSDCF/README",
 		"DCIM/101CANON/IMG_0001.CRM",
 		"DCIM/102_FUJI/DSCF0001.RAF",
-		"PRIVATE/M4ROOT/CLIP/C0002.M4V",
+		"DCIM/103_PANA/P1000001.RW2",
 		"PRIVATE/M4ROOT/CLIP/C0003.MKV",
 	}
 	// Camera sidecars and metadata on the ignore list.
@@ -102,7 +103,7 @@ func TestScanSkipsJunk(t *testing.T) {
 	if len(res.Errors) != 0 {
 		t.Errorf("Errors = %v, want none", res.Errors)
 	}
-	wantKind := map[string]media.Kind{".MP4": media.KindVideo, ".ARW": media.KindRaw, ".JPG": media.KindImage, ".HIF": media.KindImage, ".HEIC": media.KindImage}
+	wantKind := map[string]media.Kind{".MP4": media.KindVideo, ".ARW": media.KindRaw, ".JPG": media.KindImage, ".HIF": media.KindImage, ".TIFF": media.KindImage, ".M4V": media.KindVideo, ".HEIC": media.KindImage}
 	for _, f := range append(append([]CardFile{}, res.Media...), res.Unsupported...) {
 		if f.Size != 1 {
 			t.Errorf("%s: Size = %d, want 1", f.Rel, f.Size)

@@ -128,13 +128,13 @@ func readFormat(r io.ReaderAt, size int64, ext string) (header, error) {
 		return readJPEG(r, size)
 	case "heic", "heif", "hif":
 		return readBMFF(r, size, "meta", "image")
-	case "mp4", "mov", "cr3":
+	case "mp4", "m4v", "mov", "cr3":
 		return readBMFF(r, size, "moov", "video")
 	case "png":
 		return readPNG(r, size)
 	case "gif":
 		return readGIF(r, size)
-	case "tif", "arw", "cr2", "nef", "dng":
+	case "tif", "tiff", "arw", "cr2", "nef", "dng":
 		return readTIFF(r, size)
 	case "avi":
 		return readAVI(r, size)

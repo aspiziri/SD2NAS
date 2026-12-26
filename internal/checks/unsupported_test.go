@@ -344,3 +344,13 @@ func TestUnsupportedFormatsStopped(t *testing.T) {
 		t.Errorf("stopped: %+v", sum.Last)
 	}
 }
+
+// With today's rules .tiff and .m4v are indexed, and .rw2 is what's left.
+func TestUnsupportedFormatsToday(t *testing.T) {
+	e := newEnv(t)
+	for _, rel := range []string{"A/a.tiff", "A/b.M4V", "A/c.RW2"} {
+		e.write("Archive/"+rel, []byte("x"))
+	}
+	e.run(CheckUnsupported)
+	e.wantUnsupported("with today's rules", map[string]int{"Archive/A|rw2": 1})
+}

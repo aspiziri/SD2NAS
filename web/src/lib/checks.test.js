@@ -491,6 +491,7 @@ test('Set date: eligible photos, the selection, the prefill, cameras, a change o
   const other = photo(6, 'Archive/2013-05-01 - Other', '2000-01-01 00.09.00.jpg');
   const none2 = photo(7, bbq, 'IMG_0.JPG', 'none');
   const rawNone = photo(8, bbq, 'DSC0002.ARW', 'none', 'raw');
+  assert.deepEqual(['clip.M4V', 'scan.tiff'].map((n) => setDateWhy(photo(9, bbq, n))), ['', 'SD2NAS doesn’t rewrite .tiff files']);
   // A photo with no date can be set (MYPR-611): it gets one written.
   assert.deepEqual([a, raw, none, heic, tif, other, rawNone].map(setDateEligible), [true, false, true, true, false, true, false]);
   assert.deepEqual([a, raw, none, tif, rawNone].map(setDateWhy), ['', 'RAW files can’t be rewritten', '', 'SD2NAS doesn’t rewrite .tif files', 'RAW files can’t be rewritten']);

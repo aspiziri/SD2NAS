@@ -1,7 +1,9 @@
 package media
 
 import (
+	"encoding/binary"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -203,5 +205,24 @@ func TestCaptureTimeUnparsableVideo(t *testing.T) {
 func TestCaptureTimeMissingFile(t *testing.T) {
 	if _, err := CaptureTime(filepath.Join(t.TempDir(), "nope.jpg"), KindImage); err == nil {
 		t.Error("want error")
+	}
+}
+
+// The other spellings of .tif and .mp4 are dated like them.
+func TestCaptureTimeTIFFAndM4V(t *testing.T) {
+	dir := t.TempDir()
+	c, err := CaptureTime(writeBytes(t, dir, "scan.TIFF", mt.TIFF(binary.BigEndian, mt.SonyExif)), KindImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkSonyCapture(t, c)
+	b, err := os.ReadFile(fixture(t, mt.GoProMP4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(b[8:], "M4V ") // the brand such a file starts with
+	c, err = CaptureTime(writeBytes(t, dir, "clip.m4v", b), KindVideo)
+	if err != nil || c.Source != SourceMvhd || !c.Time.Equal(goproUTC) {
+		t.Errorf("M4V: %+v, %v; want %v from mvhd", c, err, goproUTC)
 	}
 }

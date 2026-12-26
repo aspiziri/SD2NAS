@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/disintegration/imaging"
+
 	"github.com/aspiziri/SD2NAS/internal/media"
 )
 
@@ -860,5 +862,20 @@ func TestFailureCap(t *testing.T) {
 	}
 	if got := n.Load(); got != 5 {
 		t.Fatalf("renders = %d, want 5", got)
+	}
+}
+
+func TestTIFFThumb(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scan.TIFF")
+	if err := imaging.Save(redBlueImage(64, 32), path); err != nil {
+		t.Fatal(err)
+	}
+	kind, _ := media.DefaultRules().KindOf(path)
+	dst, err := newCache(t, Config{}).Get(context.Background(), Source{shaN(40), path, kind}, ThumbSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, h := dims(t, dst); w != 64 || h != 32 {
+		t.Errorf("size = %dx%d, want 64x32", w, h)
 	}
 }

@@ -16,6 +16,7 @@ func TestKindOf(t *testing.T) {
 		{"DSC00001.JPG", KindImage, true},
 		{"photo.jpeg", KindImage, true},
 		{"scan.TIF", KindImage, true},
+		{"scan.TIFF", KindImage, true},
 		{"screen.png", KindImage, true},
 		{"anim.GIF", KindImage, true},
 		{"IMG_0001.HEIC", KindImage, true},
@@ -29,6 +30,7 @@ func TestKindOf(t *testing.T) {
 		{"PXL_0001.dng", KindRaw, true},
 		{"GX010001.MP4", KindVideo, true},
 		{"clip.MOV", KindVideo, true},
+		{"clip.M4V", KindVideo, true},
 		{"old.avi", KindVideo, true},
 		{"GL010001.LRV", "", false},
 		{"GX010001.THM", "", false},
@@ -66,6 +68,7 @@ func TestTypeSubdir(t *testing.T) {
 func TestUnsupported(t *testing.T) {
 	r := DefaultRules()
 	for name, want := range map[string]string{"P1.RW2": "rw2", "a.b.mts": "mts", "x.JPE": "jpe", "x.jpg": "", "x.arw": "", "x.mov": "",
+		"x.TIFF": "", "x.m4v": "",
 		"x.lrv": "", "x.thm": "", "x.psd": "", "x.txt": "", "x.xmp": "", "rw2": "", "x.": "", ".rw2.txt": ""} {
 		f, ok := r.Unsupported(name)
 		if f.Ext != want || ok != (want != "") {

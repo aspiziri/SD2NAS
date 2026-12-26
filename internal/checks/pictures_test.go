@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/disintegration/imaging"
+
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/media"
 	"github.com/aspiziri/SD2NAS/internal/thumbs"
@@ -748,6 +750,15 @@ func TestDamagedPicturesWithTheRealTools(t *testing.T) {
 	t.Cleanup(c.Close)
 	e.s.decoder = c
 	jpg, png, heic, raw := noiseJPEG(t), noisePNG(t), testHEIC(t), tiffOf(data(32<<10), 7)
+	img, err := imaging.Decode(bytes.NewReader(jpg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scan bytes.Buffer
+	if err := imaging.Encode(&scan, img, imaging.TIFF); err != nil { // compressed
+		t.Fatal(err)
+	}
+	tiff := scan.Bytes()
 	at := len(jpg) / 2 &^ 4095
 	over := bytes.Clone(jpg)
 	copy(over[at:], data(4<<10))
@@ -757,17 +768,19 @@ func TestDamagedPicturesWithTheRealTools(t *testing.T) {
 	e.archive("Archive/T/good.PNG", png, 0)
 	e.archive("Archive/T/good.HEIC", heic, 0)
 	e.archive("Archive/T/good.ARW", raw, 0)
+	e.archive("Archive/T/good.TIFF", tiff, 0)
+	e.archive("Archive/T/blank.tiff", blank(tiff, len(tiff)/2&^4095, 4<<10), 0)
 	e.archive("Archive/T/blank.JPG", blank(jpg, at, 4<<10), 0)
 	e.archive("Archive/T/over.JPG", over, 0)
 	e.archive("Archive/T/flipped.PNG", flipped, 0)
 	e.archive("Archive/T/zeros.HEIC", blank(heic, len(heic)-60, 16), 0)
 	e.archive("Archive/T/blank.ARW", blank(raw, 8<<10, 4<<10), 0)
 	sum := e.run(CheckDamagedPictures)
-	if sum.Last.Error != "" || sum.Coverage.Checked != 9 || sum.Coverage.Unchecked != 0 {
-		t.Fatalf("last %+v, coverage %+v; want all nine checked", sum.Last, sum.Coverage)
+	if sum.Last.Error != "" || sum.Coverage.Checked != 11 || sum.Coverage.Unchecked != 0 {
+		t.Fatalf("last %+v, coverage %+v; want all eleven checked", sum.Last, sum.Coverage)
 	}
-	got := e.wantListed("with the real tools", CheckDamagedPictures, "blank.JPG", "over.JPG", "flipped.PNG", "zeros.HEIC", "blank.ARW")
-	for name, possible := range map[string]bool{"over.JPG": false, "flipped.PNG": false, "zeros.HEIC": true, "blank.ARW": true} {
+	got := e.wantListed("with the real tools", CheckDamagedPictures, "blank.JPG", "over.JPG", "flipped.PNG", "zeros.HEIC", "blank.ARW", "blank.tiff")
+	for name, possible := range map[string]bool{"over.JPG": false, "flipped.PNG": false, "blank.tiff": false, "zeros.HEIC": true, "blank.ARW": true} {
 		if got[name].Possible != possible {
 			t.Errorf("%s: possible %v, want %v", name, got[name].Possible, possible)
 		}
