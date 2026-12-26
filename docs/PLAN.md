@@ -115,7 +115,10 @@ import looks (MYPR-652). One it doesn't find counts as missing, so the card
 isn't safe to format, and it isn't copied again. The message says it may have
 been moved and suggests an archive scan and importing the card again; the
 owner can still ask for the file with Re-import. So a file moved by hand counts
-as missing until a scan has run.
+as missing until a scan has run. When a disk error keeps the
+import from looking, the file counts as failed instead, with that reason: the
+card isn't safe to format, and importing it again once the disk can be read
+settles it.
 
 **Capacity guards:**
 - Before copying, ingest adds up the size of the new files and refuses to start
@@ -891,7 +894,10 @@ archive change goes through `internal/archivefs`, which looks at the disk
 first and refuses to write into a folder found empty like that, or when
 `Archive/` itself is gone, while the index has files in it ("Is its share
 mounted?"). What was to be written stays in Staging or in quarantine. A new,
-empty archive and a folder that doesn't exist yet may be written to. A folder that is gone altogether, or
+empty archive and a folder that doesn't exist yet may be written to. A folder
+in the archive that can't be opened (`lost+found`) doesn't matter as long as
+another one next to it holds something; when nothing else settles it, nothing
+is written or marked missing. A folder that is gone altogether, or
 that still holds something, says nothing about a share: its files are marked
 missing as before. Culled content
 found in the archive becomes archived. Staged content found in the archive
