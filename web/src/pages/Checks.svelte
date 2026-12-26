@@ -7,7 +7,7 @@
   import { formatBytes } from '../lib/format.js';
   import { describeError, plural } from '../lib/messages.js';
   import { toast } from '../lib/toast.svelte.js';
-  import { CHECKS, checkTitle, checkState, statusPill, runLine, runProblem, phaseSteps, progressPercent, progressLine } from '../lib/checks.js';
+  import { CHECKS, checkTitle, checkSections, checkState, statusPill, runLine, runProblem, phaseSteps, progressPercent, progressLine } from '../lib/checks.js';
   import CheckOptions from '../components/CheckOptions.svelte';
   import Icon from '../components/Icon.svelte';
 
@@ -92,75 +92,77 @@
     </div>
   </div>
 
-  <div class="sec"><h2><Icon name="shield" />Checks</h2><span class="count">{st.checks.length}</span></div>
+  {#each checkSections(st.checks) as sec (sec.key)}
+    <div class="sec"><h2><Icon name={sec.icon} />{sec.title}</h2><span class="count">{sec.checks.length}</span></div>
 
-  {#each st.checks as c (c.id)}
-    {@const state = checkState(st, c.id)}
-    {@const pill = statusPill(st, c)}
-    {@const meta = CHECKS[c.id] ?? {}}
-    {@const run = st.running && st.running.check === c.id ? st.running : null}
-    {@const problem = runProblem(c)}
-    <section class="card flush chk">
-      <div class="card-head">
-        <div class="t">
-          <h2 class="name">{checkTitle(c.id)}{#if pill}<span class="pill {pill.cls}">{pill.text}</span>{/if}</h2>
-          <p class="muted small">{meta.blurb ?? ''}</p>
+    {#each sec.checks as c (c.id)}
+      {@const state = checkState(st, c.id)}
+      {@const pill = statusPill(st, c)}
+      {@const meta = CHECKS[c.id] ?? {}}
+      {@const run = st.running && st.running.check === c.id ? st.running : null}
+      {@const problem = runProblem(c)}
+      <section class="card flush chk">
+        <div class="card-head">
+          <div class="t">
+            <h3 class="name">{checkTitle(c.id)}{#if pill}<span class="pill {pill.cls}">{pill.text}</span>{/if}</h3>
+            <p class="muted small">{meta.blurb ?? ''}</p>
+          </div>
+          <div class="acts">
+            {#if state === 'running'}
+              <button class="btn sm" disabled={busy === c.id} onclick={() => pause(c.id)}>Pause</button>
+              <button class="btn sm" disabled={busy === c.id} onclick={() => cancel(c.id)}>Stop</button>
+            {:else if state === 'paused'}
+              {#if run?.paused_by === 'user'}
+                <button class="btn sm primary" disabled={busy === c.id} onclick={() => resume(c.id)}>Resume</button>
+              {/if}
+              <button class="btn sm" disabled={busy === c.id} onclick={() => cancel(c.id)}>Stop</button>
+            {:else if state === 'queued'}
+              <button class="btn sm" disabled={busy === c.id} onclick={() => cancel(c.id)}>Cancel</button>
+            {:else}
+              <button class="btn sm" class:primary={!c.last} disabled={busy === c.id} onclick={() => runNow(c.id)}>Run now</button>
+              {#if c.open + c.dismissed > 0 || c.last}
+                <a class="btn sm" class:primary={c.open > 0} href="/archive/checks/{c.id}">{c.open > 0 ? `Review ${c.open.toLocaleString('en-US')} →` : 'Review →'}</a>
+              {/if}
+            {/if}
+          </div>
         </div>
-        <div class="acts">
-          {#if state === 'running'}
-            <button class="btn sm" disabled={busy === c.id} onclick={() => pause(c.id)}>Pause</button>
-            <button class="btn sm" disabled={busy === c.id} onclick={() => cancel(c.id)}>Stop</button>
-          {:else if state === 'paused'}
-            {#if run?.paused_by === 'user'}
-              <button class="btn sm primary" disabled={busy === c.id} onclick={() => resume(c.id)}>Resume</button>
-            {/if}
-            <button class="btn sm" disabled={busy === c.id} onclick={() => cancel(c.id)}>Stop</button>
-          {:else if state === 'queued'}
-            <button class="btn sm" disabled={busy === c.id} onclick={() => cancel(c.id)}>Cancel</button>
-          {:else}
-            <button class="btn sm" class:primary={!c.last} disabled={busy === c.id} onclick={() => runNow(c.id)}>Run now</button>
-            {#if c.open + c.dismissed > 0 || c.last}
-              <a class="btn sm" class:primary={c.open > 0} href="/archive/checks/{c.id}">{c.open > 0 ? `Review ${c.open.toLocaleString('en-US')} →` : 'Review →'}</a>
-            {/if}
+
+        {#if run || problem}<div class="card-body">
+        {#if run}
+          <div class="run">
+            <div class="phases">
+              {#each phaseSteps(run) as s (s.label)}
+                <span class="phase" class:current={s.state === 'current'} class:done={s.state === 'done'}>{s.state === 'done' ? '✓ ' : ''}{s.label}</span>
+              {/each}
+            </div>
+            <div class="bar" role="progressbar" aria-label="{checkTitle(c.id)} progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={progressPercent(run) ?? undefined}>
+              <i style:width={progressPercent(run) === null ? '0%' : `${progressPercent(run)}%`}></i>
+            </div>
+            <div class="line">{progressLine(run)}</div>
+            {#if run.phase === 'headers'}<div class="muted small">The first run reads every file's header once. Later runs only read new files.</div>{/if}
+            {#if run.current}<div class="mono muted">{run.current}</div>{/if}
+          </div>
+        {/if}
+        {#if problem}<div class="note bad">{problem}</div>{/if}
+        </div>{/if}
+
+        <div class="card-foot chk-foot">
+          <label class="nightly">
+            <input type="checkbox" role="switch" checked={c.nightly} disabled={busy === c.id} onchange={(e) => setNightly(c, e.currentTarget.checked)} />
+            Run nightly
+          </label>
+          <span>{state === 'queued' && run === null ? 'Waiting for the check before it.' : runLine(c, nightlyAt)}</span>
+          <span class="spacer"></span>
+          {#if meta.options?.length}
+            <details class="set">
+              <summary>Settings</summary>
+              <div class="setbox">
+                <CheckOptions options={meta.options} values={c.options} disabled={busy === c.id} onchange={(k, v) => setOption(c, k, v)} />
+              </div>
+            </details>
           {/if}
         </div>
-      </div>
-
-      {#if run || problem}<div class="card-body">
-      {#if run}
-        <div class="run">
-          <div class="phases">
-            {#each phaseSteps(run) as s (s.label)}
-              <span class="phase" class:current={s.state === 'current'} class:done={s.state === 'done'}>{s.state === 'done' ? '✓ ' : ''}{s.label}</span>
-            {/each}
-          </div>
-          <div class="bar" role="progressbar" aria-label="{checkTitle(c.id)} progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={progressPercent(run) ?? undefined}>
-            <i style:width={progressPercent(run) === null ? '0%' : `${progressPercent(run)}%`}></i>
-          </div>
-          <div class="line">{progressLine(run)}</div>
-          {#if run.phase === 'headers'}<div class="muted small">The first run reads every file's header once. Later runs only read new files.</div>{/if}
-          {#if run.current}<div class="mono muted">{run.current}</div>{/if}
-        </div>
-      {/if}
-      {#if problem}<div class="note bad">{problem}</div>{/if}
-      </div>{/if}
-
-      <div class="card-foot chk-foot">
-        <label class="nightly">
-          <input type="checkbox" role="switch" checked={c.nightly} disabled={busy === c.id} onchange={(e) => setNightly(c, e.currentTarget.checked)} />
-          Run nightly
-        </label>
-        <span>{state === 'queued' && run === null ? 'Waiting for the check before it.' : runLine(c, nightlyAt)}</span>
-        <span class="spacer"></span>
-        {#if meta.options?.length}
-          <details class="set">
-            <summary>Settings</summary>
-            <div class="setbox">
-              <CheckOptions options={meta.options} values={c.options} disabled={busy === c.id} onchange={(k, v) => setOption(c, k, v)} />
-            </div>
-          </details>
-        {/if}
-      </div>
-    </section>
+      </section>
+    {/each}
   {/each}
 {/if}

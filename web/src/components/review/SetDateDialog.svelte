@@ -19,7 +19,7 @@
   import { toast } from '../../lib/toast.svelte.js';
   import { parseAmount, secondsBetween, MAX_SHIFT } from '../../lib/shift.js';
   import { watchApply, resultOf, stallFor, WatchError } from '../../lib/applywatch.js';
-  import { leaf, changeToast, formatShift, shiftLeft, planBytes, shownSteps, dateReason, setDatePrefill, setDateWritePrefill, setDateCameras }
+  import { leaf, changeToast, formatShift, shiftLeft, planBytes, shownSteps, dateReason, setDatePrefill, setDateWritePrefill, setDateCameras, mediaNoun }
     from '../../lib/checks.js';
   import Dialog from '../Dialog.svelte';
   import Thumb from '../Thumb.svelte';
@@ -45,6 +45,9 @@
   let seq = 0;
 
   const ids = $derived((findings.length ? findings : finding ? [finding] : []).map((f) => f.id));
+
+  // What to call the selection: photos, videos, or files when both.
+  const noun = $derived(mediaNoun((findings.length ? findings : finding ? [finding] : []).map((f) => f.members[0])));
 
   // Load the selection each time the dialog opens on a finding.
   let shownFor = null;
@@ -100,7 +103,7 @@
   // The shift, in seconds, or an error sentence.
   const amount = $derived.by(() => {
     if (mode === 'amount') return parseAmount({ sign, ...fields });
-    if (!ref) return { error: single ? "This photo's date can't be set here." : 'Pick one of the photos.' };
+    if (!ref) return { error: single ? `This ${noun[0]}'s date can't be set here.` : `Pick one of the ${noun[1]}.` };
     const secs = actual ? secondsBetween(ref.capture, full(actual)) : NaN;
     if (Number.isNaN(secs)) return { error: 'Give the date and time it was really taken.' };
     if (secs === 0) return { error: 'That is the time it already reads.', hint: 'Enter when it was really taken.' };
@@ -207,13 +210,13 @@
 <Dialog open={!!finding} title={ids.length === 1 ? 'Set capture date' : 'Set capture dates'} onclose={close} busy={applying}>
   {#if finding}
     {#if !single}
-      <p class="muted small lead">{plural(ids.length, 'photo', 'photos')} in {folderName}.
-        {writing ? 'They get the date you give, a second apart in name order, so they keep their order.' : 'Every photo moves by the same amount, so the time between them is kept.'}</p>
+      <p class="muted small lead">{plural(ids.length, ...noun)} in {folderName}.
+        {writing ? 'They get the date you give, a second apart in name order, so they keep their order.' : `Every ${noun[0]} moves by the same amount, so the time between them is kept.`}</p>
     {/if}
     {#if infoError}
       <div class="note bad" role="alert">{infoError}</div>
     {:else if !info}
-      <p class="muted small">Loading the {single ? 'photo' : 'photos'}…</p>
+      <p class="muted small">Loading the {single ? noun[0] : noun[1]}…</p>
     {:else}
       {#if writing}
         <div class="ref write">
@@ -229,7 +232,7 @@
       {:else}
         <fieldset class="dests how">
           <legend class="f">How far</legend>
-          <label class="dest"><input type="radio" bind:group={mode} value="file" /> <span>{single ? 'When it was really taken' : 'From one of these photos'}</span></label>
+          <label class="dest"><input type="radio" bind:group={mode} value="file" /> <span>{single ? 'When it was really taken' : `From one of these ${noun[1]}`}</span></label>
           {#if mode === 'file' && settable.length}
             <div class="amount target">
               <div class="ref">
@@ -238,7 +241,7 @@
                   {#if single}
                     <span class="mono name">{leaf(ref?.rel_path ?? '')}</span>
                   {:else}
-                    <label class="muted small" for="sd-ref">Photo</label>
+                    <label class="muted small" for="sd-ref">{noun[0] === 'photo' ? 'Photo' : noun[0] === 'video' ? 'Video' : 'File'}</label>
                     <select id="sd-ref" value={reference} onchange={(e) => pickReference(e.currentTarget.value)}>
                       {#each settable as f (f.rel_path)}<option value={f.rel_path}>{leaf(f.rel_path)} · {formatCapture(f.capture)}</option>{/each}
                     </select>
@@ -249,7 +252,7 @@
                     <p class="small reads">It was really taken at:</p>
                   {/if}
                   <input class="dt" type="datetime-local" step="1" bind:value={actual} aria-label="When {leaf(reference)} was really taken" />
-                  {#if info.folder_date}<p class="muted small reads">Prefilled with the folder's date and the photo's own time.</p>{/if}
+                  {#if info.folder_date}<p class="muted small reads">Prefilled with the folder's date and the {noun[0]}'s own time.</p>{/if}
                 </div>
               </div>
             </div>
@@ -276,7 +279,7 @@
 
       <div class="status small" aria-live="polite">
         {#if !settable.length}
-          <span class="field-error">{single ? "This photo's date can't be set here." : "None of these photos' dates can be set here."}</span>
+          <span class="field-error">{single ? `This ${noun[0]}'s date can't be set here.` : `None of these ${noun[1]}' dates can be set here.`}</span>
         {:else if mixed}
           <span class="field-error">Set photos with no date apart from photos that have one: select only one kind.</span>
         {:else if writing && writeError}
@@ -290,7 +293,7 @@
         {:else if current && writing}
           <span>Dated <b>{formatCapture(full(actual))}</b>{plan.steps.length > 1 ? ', a second apart' : ''}: {plural(plan.steps.length, 'photo', 'photos')}.</span>
         {:else if current}
-          <span>Set by <b>{formatShift(amount.seconds)}</b>: {plural(plan.steps.length, 'photo', 'photos')}{renamed ? `, ${renamed} renamed to the new time` : ''}.</span>
+          <span>Set by <b>{formatShift(amount.seconds)}</b>: {plural(plan.steps.length, ...noun)}{renamed ? `, ${renamed} renamed to the new time` : ''}.</span>
         {/if}
       </div>
       {#if planError}<div class="note bad" role="alert">{planError}</div>{/if}
@@ -320,7 +323,7 @@
         <p class="muted small">If the new dates fall outside {folderName}'s date, Folder/date mismatch lists the folder at its next run.</p>
       {/if}
       {#if applying}
-        <p class="small" aria-live="polite">{progress ? `${progress.done} of ${plural(progress.total, 'photo', 'photos')} done.` : 'Starting…'} Each file is rewritten and checked before its original goes to quarantine.</p>
+        <p class="small" aria-live="polite">{progress ? `${progress.done} of ${plural(progress.total, ...noun)} done.` : 'Starting…'} Each file is rewritten and checked before its original goes to quarantine.</p>
       {/if}
       {#if applyError}<div class="note bad" role="alert">{applyError}</div>{/if}
     {/if}

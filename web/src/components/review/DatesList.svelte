@@ -1,5 +1,5 @@
 <script>
-  // Bad capture dates (screen 07): photos grouped by folder, with their date
+  // Bad capture dates (screen 07): photos and videos grouped by folder, with their date
   // and why it looks wrong. Dismiss folder dismisses a whole group; on the
   // Dismissed tab (MYPR-606) Open folder again and each photo's Open again
   // bring them back. A folder's name folds its photos away (MYPR-607) so a long
@@ -40,11 +40,11 @@
     <div class="card-head tick">
       <label class="check">
         <input type="checkbox" checked={pick.state === 'all'} use:indeterminate={pick.state === 'some'}
-          onchange={() => onselect(toggleAll(selected, ids))} aria-label="Select every photo in {leaf(g.folder)}" />
+          onchange={() => onselect(toggleAll(selected, ids))} aria-label="Select every file in {leaf(g.folder)}" />
       </label>
       <button class="t fold" onclick={() => fold(g.folder)} aria-expanded={open} aria-controls={open ? `${uid}-rows-${i}` : undefined}>
         <span class="name">{leaf(g.folder)}</span>
-        <span class="line"><span class="mono">{bare(g.folder)}/</span><span>{plural(g.findings.length, 'photo', 'photos')}</span></span>
+        <span class="line"><span class="mono">{bare(g.folder)}/</span><span>{plural(g.findings.length, 'file', 'files')}</span></span>
         <span class="chev" aria-hidden="true">▾</span>
       </button>
       {#if ondismiss || onopen}

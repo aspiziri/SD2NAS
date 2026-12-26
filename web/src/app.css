@@ -298,6 +298,7 @@ input[type=checkbox][role=switch]:focus-visible { outline: 2px solid var(--accen
   .titlerow .acts.many { flex: 1 0 100%; }
   .tabs { gap: 8px; }
   .tabs .tabset { min-width: 0; }
+  .tabs .tab { padding: 0 8px; } /* three tabs and Select all fit 375px */
   .tabs .prompt { display: none; }
   .tabs .btn { flex: none; }
   .fig b { font-size: 22px; }
