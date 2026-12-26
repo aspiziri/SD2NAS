@@ -78,6 +78,38 @@ func TestStartRescanOnce(t *testing.T) {
 	waitFor(t, "the second pass to end", func() bool { return s.Status().Running == nil })
 }
 
+// Once the status says that no pass is running, another one can start: the
+// page offers it, and the nightly pass would be skipped. notify runs in the
+// step that says so, and may only look.
+func TestPassFreeOnceIdle(t *testing.T) {
+	s, db, photos := setup(t)
+	put(t, photos, "Archive/S/a.jpg", "a", t0)
+	var idle, taken int
+	s.OnChange(func(st Status) {
+		if st.Running != nil {
+			return
+		}
+		idle++
+		if !s.pass.TryLock() {
+			taken++
+			return
+		}
+		s.pass.Unlock()
+	})
+	if _, err := s.Rescan(t.Context(), TriggerManual, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Rescan(t.Context(), TriggerManual, false); err == nil {
+		t.Error("a pass that can't be recorded ended without an error")
+	}
+	if idle != 2 || taken != 0 {
+		t.Errorf("idle was reported %d times, %d of them with the pass still held; want 2 and 0", idle, taken)
+	}
+}
+
 func TestCloseStopsPass(t *testing.T) {
 	s, db, photos := setup(t)
 	put(t, photos, "Archive/S/a.jpg", "a", t0)

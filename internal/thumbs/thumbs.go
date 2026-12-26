@@ -222,28 +222,13 @@ func (c *Cache) Get(ctx context.Context, src Source, size int) (string, error) {
 		return "", fmt.Errorf("thumbnail cache: %w", err)
 	}
 
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return "", ErrClosed
+	cl, err := c.join(src, size, dst)
+	if err != nil {
+		return "", err
 	}
-	if err := c.failed[src.SHA256]; err != nil {
-		c.mu.Unlock()
-		return "", fmt.Errorf("%w: %w", ErrRemembered, err)
-	}
-	cl := c.calls[dst]
 	if cl == nil {
-		// The timeout starts in generate, once the render has a worker
-		// slot: time spent queued behind other renders doesn't count.
-		rctx, cancel := context.WithCancel(c.ctx)
-		cl = &call{done: make(chan struct{}), cancel: cancel}
-		c.calls[dst] = cl
-		c.wg.Add(1)
-		go c.run(rctx, cl, src, size, dst)
+		return dst, nil
 	}
-	cl.waiters++
-	c.mu.Unlock()
-
 	select {
 	case <-cl.done:
 		if cl.err != nil {
@@ -264,6 +249,35 @@ func (c *Cache) Get(ctx context.Context, src Source, size int) (string, error) {
 		c.mu.Unlock()
 		return "", ctx.Err()
 	}
+}
+
+// join returns the running render of dst, started if there is none, with
+// the caller among its waiters. It is nil when dst was rendered since the
+// caller looked: run writes the file before it drops the call.
+func (c *Cache) join(src Source, size int, dst string) (*call, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, ErrClosed
+	}
+	if err := c.failed[src.SHA256]; err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrRemembered, err)
+	}
+	cl := c.calls[dst]
+	if cl == nil {
+		if _, err := os.Stat(dst); err == nil {
+			return nil, nil
+		}
+		// The timeout starts in generate, once the render has a worker
+		// slot: time spent queued behind other renders doesn't count.
+		rctx, cancel := context.WithCancel(c.ctx)
+		cl = &call{done: make(chan struct{}), cancel: cancel}
+		c.calls[dst] = cl
+		c.wg.Add(1)
+		go c.run(rctx, cl, src, size, dst)
+	}
+	cl.waiters++
+	return cl, nil
 }
 
 func (c *Cache) run(ctx context.Context, cl *call, src Source, size int, dst string) {

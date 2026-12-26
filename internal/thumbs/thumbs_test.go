@@ -310,6 +310,32 @@ func TestGetSingleFlight(t *testing.T) {
 	}
 }
 
+// A caller that saw no thumbnail just before another one's render ended
+// finds that one instead of rendering it again.
+func TestJoinAfterRender(t *testing.T) {
+	c := newCache(t, Config{})
+	var n atomic.Int32
+	c.render = func(context.Context, Source) (image.Image, error) {
+		n.Add(1)
+		return redBlueImage(10, 10), nil
+	}
+	src := Source{shaN(6), writeSource(t, t.TempDir(), "a.bin", []byte("x")), media.KindImage}
+	dst, err := c.Get(t.Context(), src, ThumbSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, err := c.join(src, ThumbSize, dst) // what Get does after it looked
+	if cl != nil || err != nil {
+		t.Errorf("join = %v, %v; want no render", cl, err)
+	}
+	if cl != nil {
+		<-cl.done
+	}
+	if got := n.Load(); got != 1 {
+		t.Errorf("renders = %d, want 1", got)
+	}
+}
+
 func TestGetWorkersBound(t *testing.T) {
 	c := newCache(t, Config{Workers: 2})
 	release := make(chan struct{})
