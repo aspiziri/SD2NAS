@@ -114,6 +114,9 @@ func (s *Service) Findings(ctx context.Context, id, state string) ([]Finding, in
 		if err != nil {
 			return nil, 0, err
 		}
+		if f.Clock != nil {
+			f.Clock.Seen = nil
+		}
 		out = append(out, f)
 	}
 	if id == CheckOldNames && len(out) > 0 {

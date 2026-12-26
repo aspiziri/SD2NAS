@@ -1,11 +1,16 @@
 package archiveops_test
 
 import (
+	"encoding/binary"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/checks"
@@ -138,4 +143,179 @@ func TestShiftClockEndToEnd(t *testing.T) {
 		t.Errorf("the run after the revert: %+v", ff)
 	}
 	e.scanClean()
+}
+
+// minimalRaw is a TIFF of one gray pixel: enough of a RAW file for exiftool
+// to write tags into.
+func minimalRaw() []byte {
+	b := []byte("II*\x00\x08\x00\x00\x00")
+	tags := [][3]uint32{{256, 4, 1}, {257, 4, 1}, {258, 3, 8}, {259, 3, 1}, {262, 3, 1}, {273, 4, 0}, {277, 3, 1}, {278, 4, 1}, {279, 4, 1}}
+	tags[5][2] = uint32(8 + 2 + 12*len(tags) + 4)
+	b = binary.LittleEndian.AppendUint16(b, uint16(len(tags)))
+	for _, t := range tags {
+		b = binary.LittleEndian.AppendUint16(b, uint16(t[0]))
+		b = binary.LittleEndian.AppendUint16(b, uint16(t[1]))
+		b = binary.LittleEndian.AppendUint32(b, 1)
+		b = binary.LittleEndian.AppendUint32(b, t[2])
+	}
+	return append(b, 0, 0, 0, 0, 0x80, 0)
+}
+
+// A folder with everything at once: RAW and JPG pairs, photos that share a
+// GPS fix, two different errors, photos without GPS time and some that are
+// right. Two shifts put right all that can be, none of them moves a file
+// twice, what is left is said to be RAW, and reverting both brings every
+// file back.
+func TestShiftClockMixedFolder(t *testing.T) {
+	e := newShiftEnv(t)
+	ctx := t.Context()
+	const folder = "Archive/2018-07-21 - Coast"
+	orig := map[string][]byte{}
+	add := func(id, ext, clock, gps string) { // the camera is set to +02:00
+		t.Helper()
+		src, b := filepath.Join(t.TempDir(), "x."+ext), fixture(t, "iphone.JPG")
+		if ext == "ARW" {
+			b = minimalRaw()
+		}
+		if err := os.WriteFile(src, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"-q", "-m", "-overwrite_original", "-gps:all=", "-Make=Apple", "-Model=iPhone 13 Pro", "-UserComment=" + id,
+			"-DateTimeOriginal=2018:07:21 " + clock, "-CreateDate=2018:07:21 " + clock, "-ModifyDate=2018:07:21 " + clock, "-OffsetTimeOriginal=+02:00"}
+		if gps != "" {
+			args = append(args, "-GPSDateStamp=2018:07:21", "-GPSTimeStamp="+gps)
+		}
+		if out, err := exec.Command("exiftool", append(args, src)...).CombinedOutput(); err != nil {
+			t.Fatalf("exiftool: %v: %s", err, out)
+		}
+		b, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel := folder + "/2018-07-21 " + strings.ReplaceAll(clock, ":", ".") + "." + ext
+		orig[rel] = b
+		e.put(rel, b)
+	}
+	for i := range 5 { // 72 minutes ahead, as pairs
+		for _, ext := range []string{"JPG", "ARW"} {
+			add(fmt.Sprintf("pair%d.%s", i, ext), ext, fmt.Sprintf("15:%d:00", 12+i), fmt.Sprintf("12:0%d:00", i))
+		}
+	}
+	for fix := range 2 { // 72 minutes ahead, four photos to a fix
+		for k := range 4 {
+			add(fmt.Sprintf("shared%d+%dmin.JPG", fix, 3*k), "JPG", fmt.Sprintf("15:%d:00", 32+10*fix+3*k), fmt.Sprintf("12:%d:00", 20+10*fix))
+		}
+	}
+	for i := range 4 { // 40 minutes ahead
+		add(fmt.Sprintf("second%d.JPG", i), "JPG", fmt.Sprintf("15:%d:30", 30+i), fmt.Sprintf("12:%d:30", 50+i))
+	}
+	add("nogps0.JPG", "JPG", "15:54:00", "")
+	add("nogps1.JPG", "JPG", "15:55:00", "")
+	add("right0.JPG", "JPG", "16:00:00", "14:00:00")
+	add("right1.JPG", "JPG", "16:01:00", "14:01:00")
+	e.index()
+
+	// times are the capture times by photo, as exiftool reads them.
+	times := func() map[string]string {
+		t.Helper()
+		out, err := exec.Command("exiftool", "-m", "-T", "-UserComment", "-DateTimeOriginal", e.abs(folder)).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			id, at, _ := strings.Cut(l, "\t")
+			got[strings.TrimSpace(id)] = strings.TrimPrefix(strings.TrimSpace(at), "2018:07:21 ")
+		}
+		return got
+	}
+	stages := []map[string]string{times()}
+	one := func(when string, secs int64, off, shift, rest int) checks.Finding {
+		t.Helper()
+		ff := e.clocks(catalog.FindingOpen)
+		if len(ff) != 1 {
+			t.Fatalf("%s: findings = %+v", when, ff)
+		}
+		if c := ff[0].Clock; ff[0].Possible || c.Seconds != secs || c.Off != off || c.Shift != shift || c.Rest != rest {
+			t.Fatalf("%s: %+v, clock %+v", when, ff[0], c)
+		}
+		return ff[0]
+	}
+	apply := func(f checks.Finding, done int) int64 {
+		t.Helper()
+		got, err := e.ops.Inspect(ctx, checks.ActionShiftClock, f.ID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := got.(checks.ShiftInspect)
+		if in.Suggest != -f.Clock.Seconds {
+			t.Errorf("suggests %d for %+v", in.Suggest, f.Clock)
+		}
+		cs, err := e.ops.Preview(ctx, checks.ActionShiftClock, f.ID, shiftInput(in.Cameras[0].Camera, in.Suggest))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res, err := e.ops.Apply(ctx, cs.ID); err != nil || res.Done != done {
+			t.Fatalf("apply: %+v, %v; want %d", res, err, done)
+		}
+		e.scanClean()
+		stages = append(stages, times())
+		return cs.ID
+	}
+
+	first := apply(one("first run", 72*60, 18, 15, 0), 15)
+	second := apply(one("after the first shift", 40*60, 4, 4, 5), 4)
+	left := one("after the second shift", 72*60, 5, 0, 0)
+	if _, err := e.ops.Preview(ctx, checks.ActionShiftClock, left.ID, shiftInput(left.Cameras[0].Camera, -72*60)); err == nil {
+		t.Error("RAW files alone can be shifted")
+	}
+	for id, was := range stages[0] {
+		want := was
+		switch {
+		case strings.HasPrefix(id, "second"):
+			want = "14:5" + was[4:]
+		case strings.HasPrefix(id, "right"), strings.HasSuffix(id, ".ARW"):
+		default:
+			at, err := time.Parse(time.TimeOnly, was)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want = at.Add(-72 * time.Minute).Format(time.TimeOnly)
+		}
+		if got := stages[2][id]; got != want {
+			t.Errorf("%s is at %s after both shifts; want %s", id, got, want)
+		}
+	}
+	if n, err := e.svc.Dismiss(ctx, checks.CheckGPSClock, []int64{left.ID}); err != nil || n != 1 {
+		t.Fatalf("dismiss: %d, %v", n, err)
+	}
+	if ff := e.clocks(catalog.FindingOpen); len(ff) != 0 {
+		t.Errorf("dismissed, and listed again: %+v", ff)
+	}
+
+	revert := func(id int64, done int) {
+		t.Helper()
+		if res, err := e.ops.Revert(ctx, id); err != nil || res.Done != done {
+			t.Fatalf("revert: %+v, %v", res, err)
+		}
+		e.scanClean()
+		stages = append(stages, times())
+	}
+	revert(second, 4)
+	one("the second reverted", 40*60, 4, 4, 5)
+	revert(first, 15)
+	one("both reverted", 72*60, 18, 15, 0)
+	for rel, b := range orig {
+		if !e.exists(rel) || sha(t, e.abs(rel)) != shaOf(b) {
+			t.Errorf("%s isn't its original", rel)
+		}
+	}
+	var table strings.Builder
+	for _, id := range slices.Sorted(maps.Keys(stages[0])) {
+		fmt.Fprintf(&table, "\n%-18s", id)
+		for _, st := range stages {
+			fmt.Fprintf(&table, " %s", st[id])
+		}
+	}
+	t.Log("before, first shift, second shift, second reverted, both reverted" + table.String())
 }

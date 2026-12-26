@@ -149,9 +149,8 @@ type shiftFile struct {
 }
 
 // target reads the folder a finding is about and its dated files. For a GPS
-// clock finding that's its camera's only, and those whose own GPS time
-// doesn't show the finding's difference are left alone. SD2NAS reads no
-// camera from videos, so files that name none are never the videos.
+// clock finding that's its camera's only, and judge says which of them it
+// is about.
 func (d shiftDeps) target(ctx context.Context, row catalog.Finding) (folder string, ff []shiftFile, err error) {
 	if !d.clock {
 		ff, err = d.files(ctx, row.Key, func(rel string) string { df, _ := folderOf(rel); return df.path })
@@ -168,19 +167,15 @@ func (d shiftDeps) target(ctx context.Context, row catalog.Finding) (folder stri
 		return "", nil, err
 	}
 	camera := f.Cameras[0].Camera
-	ff = slices.DeleteFunc(ff, func(x shiftFile) bool {
-		return x.meta.Camera != camera || camera == "" && x.a.Kind == media.KindVideo
-	})
-	for i := range ff {
-		x := &ff[i]
-		if x.left != "" {
-			continue
-		}
-		if t, ok := clockTimeOf(x.meta); ok {
-			x.left = t.left(f.Reason, *f.Clock)
-		} else {
-			x.noGPS = true
-		}
+	ff = slices.DeleteFunc(ff, func(x shiftFile) bool { return x.meta.Camera != camera || !cameraKnown(x.a, x.meta) })
+	past, err := loadShifts(ctx, d.db)
+	if err != nil {
+		return "", nil, err
+	}
+	cc := past.clockFiles(ff)
+	judge(cc, f.Reason, *f.Clock)
+	for i, c := range cc {
+		ff[i].left, ff[i].noGPS = c.left, c.left == "" && !c.gps
 	}
 	return f.Folder, ff, nil
 }
@@ -208,22 +203,26 @@ func (d shiftDeps) files(ctx context.Context, folder string, folderOf func(rel s
 		if m.CaptureTime.IsZero() || m.CaptureSource != string(media.SourceExif) && m.CaptureSource != string(media.SourceMvhd) {
 			continue
 		}
-		f := shiftFile{a: a, meta: m}
-		ext := strings.ToLower(strings.TrimPrefix(path.Ext(a.RelPath), "."))
-		switch {
-		case a.Kind == media.KindRaw:
-			f.left = "RAW files are never rewritten."
-		case !shiftExts[ext]:
-			f.left = fmt.Sprintf("SD2NAS doesn't rewrite .%s files.", ext)
-		case m.Problem != catalog.ProblemNone:
-			f.left = "The Broken files check found a problem with it."
-		}
-		out = append(out, f)
+		out = append(out, shiftFile{a: a, meta: m, left: neverRewritten(a, m)})
 	}
 	slices.SortFunc(out, func(x, y shiftFile) int {
 		return cmp.Or(x.meta.CaptureTime.Compare(y.meta.CaptureTime), strings.Compare(x.a.RelPath, y.a.RelPath))
 	})
 	return out, nil
+}
+
+// neverRewritten is why no shift ever rewrites a file; "" when one may.
+func neverRewritten(a catalog.Asset, m catalog.AssetMeta) string {
+	ext := strings.ToLower(strings.TrimPrefix(path.Ext(a.RelPath), "."))
+	switch {
+	case a.Kind == media.KindRaw:
+		return "RAW files are never rewritten."
+	case !shiftExts[ext]:
+		return fmt.Sprintf("SD2NAS doesn't rewrite .%s files.", ext)
+	case m.Problem != catalog.ProblemNone:
+		return "The Broken files check found a problem with it."
+	}
+	return ""
 }
 
 // inspect lists the finding's folder's dated files by camera, the cameras

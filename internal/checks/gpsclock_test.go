@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -118,8 +119,8 @@ func TestJudgeClock(t *testing.T) {
 				times = append(times, ct)
 			}
 		}
-		reason, off, ok := judgeClock(times)
-		if reason != c.reason || off != c.off || ok != (c.reason != "") {
+		reason, off, ok := judgeClock(times, false)
+		if reason != c.reason || !reflect.DeepEqual(off, c.off) || ok != (c.reason != "") {
 			t.Errorf("%s: %q %+v; want %q %+v", name, reason, off, c.reason, c.off)
 		}
 	}
@@ -129,18 +130,31 @@ func TestJudgeClock(t *testing.T) {
 // few photos taken long after it are all off by about the same amount.
 func TestJudgeClockCountsAFixOnce(t *testing.T) {
 	fix := time.Date(2018, 7, 21, 12, 0, 0, 0, time.UTC)
-	var times []clockTime
-	for i := range 6 {
-		times = append(times, clockTime{gps: fix, wall: 20*mn + time.Duration(i)*10*time.Second, zoned: true})
+	var ff []shiftFile
+	photo := func(gps time.Time, ahead time.Duration) {
+		at, _ := time.ParseInLocation(noteLayout, gps.Add(ahead).Format(noteLayout), time.Local)
+		ff = append(ff, shiftFile{a: catalog.Asset{Kind: media.KindImage}, meta: catalog.AssetMeta{GPSTime: gps, CaptureTime: at, TZOffset: "+00:00"}})
 	}
-	if reason, _, ok := judgeClock(times); ok {
+	judged := func() (string, bool) {
+		var times []clockTime
+		for _, c := range (shiftHistory{}).clockFiles(ff) {
+			times = append(times, c.t)
+		}
+		reason, _, ok := judgeClock(times, false)
+		return reason, ok
+	}
+	for i := range 6 {
+		photo(fix, 20*mn+time.Duration(i)*10*time.Second)
+	}
+	if reason, ok := judged(); ok {
 		t.Errorf("one old fix in six photos is listed: %s", reason)
 	}
 	for i := range 3 { // each new fix read at once, and then again half an hour later
 		at := fix.Add(time.Duration(i+1) * h)
-		times = append(times, clockTime{gps: at, wall: 30 * mn, zoned: true}, clockTime{gps: at, zoned: true})
+		photo(at, 30*mn)
+		photo(at, 0)
 	}
-	if reason, _, ok := judgeClock(times); ok {
+	if reason, ok := judged(); ok {
 		t.Errorf("fixes used again later are listed: %s", reason)
 	}
 }
@@ -201,7 +215,7 @@ func TestGPSClock(t *testing.T) {
 		t.Fatalf("findings = %+v", got)
 	}
 	f := got[coast+"\n"+canon]
-	if f.Possible || f.Reason != clockWrong || f.Folder != coast || f.Clock == nil || *f.Clock != (ClockOff{Seconds: 72 * 60, GPS: 4, Off: 4, Photos: 5}) ||
+	if f.Possible || f.Reason != clockWrong || f.Folder != coast || f.Clock == nil || !reflect.DeepEqual(*f.Clock, ClockOff{Seconds: 72 * 60, GPS: 4, Off: 4, Photos: 5, Shift: 6}) ||
 		len(f.Cameras) != 1 || f.Cameras[0] != (Camera{Camera: canon, Files: 4, From: "2018-07-21", To: "2018-07-21"}) || len(f.Samples) != 4 {
 		t.Errorf("the wrong clock = %+v, %+v", f, f.Clock)
 	}

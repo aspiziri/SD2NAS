@@ -223,6 +223,39 @@ func (d *DB) RecordUnrewrite(ctx context.Context, u Unrewritten, rewrite Finding
 	return nil
 }
 
+// AppliedRewrite is a done rewrite step of a change, not undone since: what
+// its action was given (Changeset.Input), and the contents it went from and to.
+type AppliedRewrite struct {
+	Changeset int64
+	Action    string
+	Input     string
+	SHA256    string
+	NewSHA256 string
+}
+
+// AppliedRewrites returns every done rewrite step, the oldest change first.
+// They are told apart by content, which a rename doesn't change.
+func (d *DB) AppliedRewrites(ctx context.Context) ([]AppliedRewrite, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT c.id, c.action, c.input, s.sha256, s.new_sha256
+		FROM changeset_steps s JOIN changesets c ON c.id = s.changeset_id
+		WHERE s.op = ? AND s.state = 'done' ORDER BY c.id, s.seq`, OpRewrite)
+	if err != nil {
+		return nil, fmt.Errorf("applied rewrites: %w", err)
+	}
+	var out []AppliedRewrite
+	for rows.Next() {
+		var r AppliedRewrite
+		if err := rows.Scan(&r.Changeset, &r.Action, &r.Input, &r.SHA256, &r.NewSHA256); err != nil {
+			return nil, fmt.Errorf("applied rewrites: %w", errors.Join(err, rows.Close()))
+		}
+		out = append(out, r)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, fmt.Errorf("applied rewrites: %w", err)
+	}
+	return out, nil
+}
+
 // QuarantinedBy reports whether quarantine row qpath belongs to changeset
 // id and is there (confirmed): a rewrite's original that Revert can bring back.
 func (d *DB) QuarantinedBy(ctx context.Context, id int64, qpath string) (bool, error) {
