@@ -87,6 +87,13 @@ func TestRewriteFinding(t *testing.T) {
 	if err != nil || !changed || out.Key != other.Key || !strings.Contains(out.Data, `"fits":["`+to+`"]`) {
 		t.Errorf("only its suggestion moved: %+v, %v, %v", out, changed, err)
 	}
+	// A folder's name may hold a newline: its key and folder still move whole.
+	const odd = "Archive/2015-06-21\nLake"
+	b, _ = json.Marshal(Finding{Key: odd, Folder: odd})
+	out, changed, err = RewriteFinding(catalog.Finding{Key: odd, Folder: odd, Data: string(b)}, odd, to, true)
+	if err != nil || !changed || out.Key != to || out.Folder != to {
+		t.Errorf("a newline in the name: %+v, %v, %v", out, changed, err)
+	}
 	if _, changed, err := RewriteFinding(catalog.Finding{Key: "x", Folder: "Archive/X", Data: `{"members":[]}`}, from, to, true); changed || err != nil {
 		t.Errorf("a finding naming nothing: %v, %v", changed, err)
 	}

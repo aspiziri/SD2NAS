@@ -72,7 +72,7 @@ func runStrayPhotos(r *run) ([]Finding, error) {
 		}
 	}
 	folders := r.folderFiles(all, set.DayStartsAt)
-	fits := newFolderIndex(folders, bad, span)
+	fits := newFolderIndex(folders, span)
 
 	var out []Finding
 	for _, path := range slices.Sorted(maps.Keys(folders)) {
@@ -110,7 +110,7 @@ func (g *folderFiles) strays(bad map[string]bool, span int, fits folderIndex) []
 		}
 		at[d.a.SHA256] = len(out)
 		f := Finding{Key: g.df.path + "\n" + d.a.SHA256, Folder: g.df.path, Reason: strayReason, Members: []Member{d.member()},
-			FolderDate: g.df.prefix, From: d.date, To: d.date, Fits: fits.find(g.df.path, d.date)}
+			FolderDate: g.df.prefix, From: d.date, To: d.date, Fits: fits.find(d.date)}
 		f.OffsetDays, _ = g.df.offset(d.date)
 		out = append(out, f)
 	}
@@ -126,7 +126,7 @@ type folderIndex struct {
 	dates map[string][]datedFolder // date -> the folders named for that day, or holding a file from it
 }
 
-func newFolderIndex(folders map[string]*folderFiles, bad map[string]bool, span int) folderIndex {
+func newFolderIndex(folders map[string]*folderFiles, span int) folderIndex {
 	x := folderIndex{span: span, dates: map[string][]datedFolder{}}
 	for _, g := range folders {
 		if g.df.impossible {
@@ -137,9 +137,7 @@ func newFolderIndex(folders map[string]*folderFiles, bad map[string]bool, span i
 			dates[g.df.date()] = true
 		}
 		for _, d := range g.dated {
-			if !bad[d.a.SHA256] {
-				dates[d.date] = true
-			}
+			dates[d.date] = true
 		}
 		for date := range dates {
 			x.dates[date] = append(x.dates[date], g.df)
@@ -148,13 +146,13 @@ func newFolderIndex(folders map[string]*folderFiles, bad map[string]bool, span i
 	return x
 }
 
-// find is the folders but not itself that cover date and are named for that
-// day or hold a file from it, best first: day folders before month folders,
-// then the date closest to date.
-func (x folderIndex) find(not, date string) []string {
+// find is the folders that cover date and are named for that day or hold a
+// file from it, best first: day folders before month folders, then the date
+// closest to date. A stray's own folder never covers its date.
+func (x folderIndex) find(date string) []string {
 	var found []datedFolder
 	for _, df := range x.dates[date] {
-		if from, to := df.covers(x.span); df.path != not && date >= from && date <= to {
+		if from, to := df.covers(x.span); date >= from && date <= to {
 			found = append(found, df)
 		}
 	}
