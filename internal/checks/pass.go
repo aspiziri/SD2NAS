@@ -28,7 +28,7 @@ const metaBatch = 500
 // is never reported for content it no longer has. What was read is stored
 // metaBatch rows at a time, and also when the run stops. A file an older
 // reader read keeps that row, in use, until it is read again: one that can't
-// be read now (an error, not its contents) is tried again by the next run.
+// be read now, or reads worse than before, is tried again by the next run.
 // r.metas holds every row afterwards.
 func (r *run) readHeaders() error {
 	todo, err := r.s.db.MetaToRead(r.dbctx, headerReader)
@@ -110,8 +110,11 @@ func (s *Service) readAsset(ctx context.Context, a catalog.Asset) (catalog.Asset
 	if err != nil {
 		return catalog.AssetMeta{}, false, err
 	}
-	// The same content can't lose its date: the disk failed just there.
-	if h.Failed || m.Problem == catalog.ProblemNone && hasCapture(old) && !hasCapture(m) {
+	// The same content can't break or lose its date: the disk failed just
+	// there. (A reader that learns to see a new problem has to tell the two
+	// apart here.)
+	broke := old.Problem == catalog.ProblemNone && m.Problem != catalog.ProblemNone
+	if h.Failed || broke || m.Problem == catalog.ProblemNone && hasCapture(old) && !hasCapture(m) {
 		s.log.Warn("a file's header can't be read again; keeping what is known", "path", a.RelPath, "err", h.Detail)
 		return catalog.AssetMeta{}, false, nil
 	}

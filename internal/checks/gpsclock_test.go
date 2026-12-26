@@ -422,6 +422,48 @@ func TestHeadersReadAgainKeepWhatIsKnown(t *testing.T) {
 	known("the next run")
 }
 
+// A header that went bad on the disk before Silent damage noticed doesn't
+// make a file broken that was read whole before: Broken files would offer
+// it for quarantine, still after the right bytes are back.
+func TestHeadersReadAgainKeepAWholeFile(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	const rel = "Archive/T/1.JPG"
+	whole := exifPhoto(t, 1, "2019:08:10 13:12:00", "+02:00")
+	sha := e.archive(rel, whole, 0)
+	e.run(CheckBroken)
+	m, err := e.db.AssetMetaOf(ctx, sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Reader = 3
+	if err := e.db.PutAssetMeta(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	e.damage(rel, make([]byte, len(whole)))
+	if h, err := readHeader(filepath.Join(e.photos, rel)); err != nil || h.Problem == "" || h.Failed {
+		t.Fatalf("the damaged header reads as %+v, %v", h, err)
+	}
+	if sum := e.run(CheckBroken); sum.Open != 0 {
+		t.Errorf("a file that was whole is listed: %+v", sum)
+	}
+	if m, err := e.db.AssetMetaOf(ctx, sha); err != nil || m.Problem != "" || m.Reader != 3 || !hasCapture(m) {
+		t.Errorf("its row = %+v, %v", m, err)
+	}
+	e.damage(rel, whole)
+	if sum := e.run(CheckBroken); sum.Open != 0 || sum.Last.Read != 1 {
+		t.Errorf("with the right bytes back: %+v, %+v", sum, sum.Last)
+	}
+	if m, err := e.db.AssetMetaOf(ctx, sha); err != nil || m.Reader != headerReader || m.GPSTime.IsZero() {
+		t.Errorf("read again: %+v, %v", m, err)
+	}
+	// One that is really broken is still listed.
+	e.archive("Archive/T/2.JPG", []byte("not a JPEG at all"), 0)
+	if sum := e.run(CheckBroken); sum.Open != 1 {
+		t.Errorf("a broken file isn't listed: %+v", sum)
+	}
+}
+
 // A run stopped during the re-read keeps what it read, and says it isn't through.
 func TestHeadersReadAgainStopped(t *testing.T) {
 	e := newEnv(t)
