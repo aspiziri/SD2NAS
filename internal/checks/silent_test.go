@@ -576,6 +576,22 @@ func TestSilentDamageBesideACopyOfTheDamagedFile(t *testing.T) {
 	}
 }
 
+// TestDamageBesideAHealthyDuplicate: the original contents turning up at
+// another path don't make it a rename while the damaged contents are still
+// where the copy of them is.
+func TestDamageBesideAHealthyDuplicate(t *testing.T) {
+	e := newEnv(t)
+	e.shortCycle()
+	good, bad := pair(0)
+	sha := e.archive("Archive/A/a.JPG", good, 0)
+	e.copyOf(sha, "Archive/C/a.JPG", good)
+	e.damage("Archive/A/a.JPG", bad)
+	e.archive("Archive/B/a.JPG", bad, 0)
+	if f, ok := e.silent(cycle)["Archive/A/a.JPG"]; !ok || f.Group != groupHealthy {
+		t.Fatalf("finding = %+v; want the damaged file, with its healthy copy", f)
+	}
+}
+
 // TestDamageEndsWithARename: what a damaged file was no longer counts once
 // files were swapped and its own contents turn up under the other name.
 func TestDamageEndsWithARename(t *testing.T) {
@@ -659,5 +675,27 @@ func TestMissingFileReadsItsQuarantinedCopy(t *testing.T) {
 	}
 	if f := e.silent(1)["Archive/A/a.JPG"]; f.Group != groupHealthy || len(f.Members) != 2 || f.Members[1].State != StateHealthy {
 		t.Fatalf("finding = %+v; want the healthy copy in quarantine named", f)
+	}
+	// It names no kept copy, but it is the last good one.
+	if res := e.purge([]int64{e.quarantined().ID}); res.Done != 0 || len(res.Left) != 1 || res.Left[0].Reason != whyLastGood {
+		t.Fatalf("purge = %+v; want the last healthy copy kept", res)
+	}
+}
+
+// TestOverwrittenByAnotherFile: b moved over a. Its contents are known and
+// moved, but a's are nowhere, so a counts as damaged.
+func TestOverwrittenByAnotherFile(t *testing.T) {
+	e := newEnv(t)
+	e.shortCycle()
+	a, _ := pair(0)
+	b, _ := pair(1)
+	e.archive("Archive/T/a.JPG", a, 0)
+	e.archive("Archive/T/b.JPG", b, 0)
+	e.damage("Archive/T/a.JPG", b)
+	if err := os.Remove(filepath.Join(e.photos, "Archive/T/b.JPG")); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.silent(cycle); len(got) != 1 || got["Archive/T/a.JPG"].Key == "" {
+		t.Fatalf("findings = %+v; want a, whose contents are lost", got)
 	}
 }

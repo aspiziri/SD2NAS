@@ -364,7 +364,7 @@ func TestPurgeWhileTheOwnerActs(t *testing.T) {
 			}
 			res := e.purge(idsOf(q))
 			if tc.left == "" {
-				if res.Done != 0 || len(res.Left) != 0 || !e.exists(q.RelPath) {
+				if res.Done != 0 || res.Missing != 0 || len(res.Left) != 0 || !e.exists(q.RelPath) {
 					t.Fatalf("purge = %+v; want the restored file left alone", res)
 				}
 				return
