@@ -17,8 +17,8 @@ import (
 // headerReader is the version of what the header pass learns; asset_meta
 // rows from an older reader are read again. 2: also the EXIF or video
 // header (readMeta). 3: zeros right after a JPEG's end marker are padding,
-// not a file cut short.
-const headerReader = 3
+// not a file cut short. 4: a BigTIFF isn't a broken file.
+const headerReader = 4
 
 // tailSize is how much of a file's end is read: the JPEG end marker, PNG's
 // IEND, a zero-filled tail.
@@ -27,7 +27,7 @@ const tailSize = 64 << 10
 // header is what readHeader learned about one file.
 type header struct {
 	Problem  string // catalog.Problem*
-	Detail   string // a sentence for the owner
+	Detail   string // a sentence for the owner; without a Problem only notRead
 	Expected int64  // truncated: the size the layout asks for; 0 = unknown
 	Ended    bool   // JPEG: the end marker was found (zeros right after it are padding)
 }
@@ -386,6 +386,8 @@ var tiffData = [][2]uint16{{0x111, 0x117}, {0x144, 0x145}, {0x201, 0x202}}
 
 const (
 	tagCompression = 0x103
+	tagSamples     = 0x115 // per pixel
+	tagPlanar      = 0x11C // 1: pixel by pixel, 2: plane by plane
 	tagSubIFDs     = 0x14A
 	maxIFDs        = 16
 	maxIFDCount    = 4096
@@ -415,6 +417,10 @@ func walkTIFF(r io.ReaderAt, size int64) (*tiffWalk, header, error) {
 		bo = binary.LittleEndian
 	case string(b[:4]) == "MM\x00*":
 		bo = binary.BigEndian
+	case bytes.HasPrefix(b, bigTIFFLittle):
+		return bigTIFF(r, size, binary.LittleEndian)
+	case bytes.HasPrefix(b, bigTIFFBig):
+		return bigTIFF(r, size, binary.BigEndian)
 	default:
 		return nil, unreadable("It isn't a TIFF or RAW file: it has no TIFF header."), nil
 	}
@@ -437,6 +443,27 @@ func walkTIFF(r io.ReaderAt, size int64) (*tiffWalk, header, error) {
 	return t, header{}, nil
 }
 
+// How a BigTIFF starts, the TIFF for files over 4 GB: version 43, offsets
+// of 8 bytes.
+var bigTIFFLittle, bigTIFFBig = []byte("II+\x00\x08\x00\x00\x00"), []byte("MM\x00+\x00\x08\x00\x00")
+
+// notRead is the detail of a file that isn't broken, but whose date and
+// camera SD2NAS can't read: not finding a date there doesn't mean it has none.
+const notRead = "SD2NAS can't read a BigTIFF's date."
+
+// bigTIFF is walkTIFF for a BigTIFF. SD2NAS doesn't know its directories,
+// so it only looks whether the first one is there.
+func bigTIFF(r io.ReaderAt, size int64, bo binary.ByteOrder) (*tiffWalk, header, error) {
+	b, err := readAt(r, 8, 8)
+	if err != nil {
+		return nil, header{}, err
+	}
+	if off := bo.Uint64(b); off > uint64(size)-8 {
+		return nil, header{Problem: catalog.ProblemTruncated, Detail: "The file ends before its image directory."}, nil
+	}
+	return &tiffWalk{r: r, size: size, bo: bo}, header{Detail: notRead}, nil
+}
+
 type tiffWalk struct {
 	r     io.ReaderAt
 	size  int64
@@ -445,6 +472,9 @@ type tiffWalk struct {
 	seen  map[int64]bool
 	end   int64 // the furthest byte any image data needs
 	data  []tiffPart
+	// planar: the first picture's colour planes are stored one after the
+	// other ("per channel"), not pixel by pixel.
+	planar bool
 }
 
 // tiffPart is one strip, tile or embedded preview.
@@ -479,7 +509,7 @@ func (t *tiffWalk) ifd(off int64) (header, error) {
 	for i := int64(0); i < n; i++ {
 		e := raw[12*i : 12*i+12]
 		tag, typ, count := t.bo.Uint16(e[0:2]), t.bo.Uint16(e[2:4]), int64(t.bo.Uint32(e[4:8]))
-		if tag != tagSubIFDs && tag != tagCompression && !isDataTag(tag) {
+		if tag != tagSubIFDs && tag != tagCompression && tag != tagSamples && tag != tagPlanar && !isDataTag(tag) {
 			continue
 		}
 		if (typ != 3 && typ != 4 && typ != 13) || count == 0 || count > maxIFDCount {
@@ -494,9 +524,15 @@ func (t *tiffWalk) ifd(off int64) (header, error) {
 		}
 		vals[tag] = vs
 	}
-	compression := int64(0)
-	if c := vals[tagCompression]; len(c) > 0 {
-		compression = c[0]
+	one := func(tag uint16) int64 {
+		if v := vals[tag]; len(v) > 0 {
+			return v[0]
+		}
+		return 0
+	}
+	compression := one(tagCompression)
+	if len(t.seen) == 1 {
+		t.planar = one(tagPlanar) == 2 && one(tagSamples) > 1
 	}
 	for _, p := range tiffData {
 		offs, lens := vals[p[0]], vals[p[1]]

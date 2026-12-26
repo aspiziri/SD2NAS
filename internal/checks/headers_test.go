@@ -65,6 +65,21 @@ func tiffWithStrip(off, n uint32, size int) []byte {
 	return b
 }
 
+// bigTIFFOf is the start of a BigTIFF whose first directory is at off, in a
+// file of size bytes.
+func bigTIFFOf(bo binary.ByteOrder, off uint64, size int) []byte {
+	b := bytes.Repeat([]byte{7}, size)
+	copy(b, "II")
+	if bo == binary.BigEndian {
+		copy(b, "MM")
+	}
+	bo.PutUint16(b[2:], 43)
+	bo.PutUint16(b[4:], 8)
+	bo.PutUint16(b[6:], 0)
+	bo.PutUint64(b[8:], off)
+	return b
+}
+
 func png(end string) []byte {
 	b := append([]byte{}, pngSig...)
 	b = append(b, 0, 0, 0, 13)
@@ -140,6 +155,13 @@ func TestReadHeader(t *testing.T) {
 		{"tiff photo cut", "a.tiff", tiffWithStrip(64, 1000, 164), catalog.ProblemTruncated, 1064, ""},
 		{"tiff ending in zeros", "a.nef", tiffWithStrip(64, 100, 200<<10), catalog.ProblemTruncated, 0, "The last 64 KB are all zeros"},
 		{"tiff with FF D9 before its zeros", "a.nef", tiffEOI, catalog.ProblemTruncated, 0, "The last 64 KB are all zeros"},
+		{"BigTIFF", "a.tif", bigTIFFOf(binary.LittleEndian, 16, 200), "", 0, notRead},
+		{"BigTIFF, big-endian", "a.tiff", bigTIFFOf(binary.BigEndian, 5<<10, 9<<10), "", 0, notRead},
+		{"BigTIFF DNG", "a.dng", bigTIFFOf(binary.LittleEndian, 192, 200), "", 0, notRead},
+		{"BigTIFF cut", "a.tif", bigTIFFOf(binary.LittleEndian, 5<<30, 200), catalog.ProblemTruncated, 0, "The file ends before its image directory."},
+		{"BigTIFF cut, by a byte", "a.tif", bigTIFFOf(binary.BigEndian, 193, 200), catalog.ProblemTruncated, 0, ""},
+		{"BigTIFF cut in its header", "a.tif", bigTIFFOf(binary.LittleEndian, 16, 200)[:12], catalog.ProblemTruncated, 0, "The file ends inside its own header."},
+		{"BigTIFF with other offsets", "a.tif", append([]byte("II+\x00\x04\x00\x00\x00"), make([]byte, 100)...), catalog.ProblemUnreadable, 0, ""},
 		{"tiff without header", "a.dng", jpg, catalog.ProblemUnreadable, 0, ""},
 		{"exif-only arw", "a.arw", mediatest.ARW(mediatest.ExifSpec{Make: "SONY", Model: "ILCE-7M4"}), "", 0, ""},
 		{"avi", "a.avi", riff(100, 108), "", 0, ""},
