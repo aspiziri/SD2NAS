@@ -803,6 +803,14 @@ test('GPS clock mismatch: the pill and the line', () => {
   // What an earlier shift left, and photos no shift can correct.
   assert.deepEqual(words(f('clock', 2400, { off: 4, after: true, shift: 4, rest: 5 })), ['40 min ahead',
     '38 of 64 photos carry GPS time. After an earlier shift, this camera’s clock was still 40 min ahead of it in 4 of them. 5 others are off by another amount.']);
+  // The photos that shift skipped are off by what it corrected, not by old GPS positions.
+  const again = { off: 2, after: true, shift: 2, again: -4320 };
+  for (const reason of ['clock', 'loose']) {
+    assert.deepEqual(words(f(reason, 4320, again)), [`${reason === 'loose' ? 'Possible · ' : ''}1 h 12 min ahead`,
+      '38 of 64 photos carry GPS time. After an earlier shift, this camera’s clock was still 1 h 12 min ahead of it in 2 of them, the amount that shift corrected in other files.']);
+  }
+  assert.match(words(f('zone', -3600, { ...again, again: 3600 }))[1], /still exactly 1 h behind it in 2 of them, the amount that shift corrected in other files\.$/);
+  assert.match(words(f('no_zone', 4320, { ...again, least: 720, again: -720 }))[1], /12 min or more\. The earlier shift corrected the same in other files\.$/);
   assert.equal(clockStuck(f('clock', 4320, { shift: 7 })), '');
   assert.match(clockStuck(f('clock', 4320, { shift: 0 })), /^SD2NAS can’t shift these photos: they are RAW files, .* Dismiss/);
   assert.match(clockStuck(f('clock', 4320, { shift: 0, off: 1 })), /^SD2NAS can’t shift this photo: it is a RAW file, /);

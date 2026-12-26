@@ -884,9 +884,9 @@ export function clockAmount(secs) {
 // clockOff is a GPS clock finding's pill: "1 h 12 min ahead", "Possible · 1 h behind",
 // or, when its photos name no time zone, how far off the clock was at least.
 export function clockOff(f) {
-  const { seconds, least } = f.clock;
+  const { seconds, least, again } = f.clock;
   if (f.reason === 'no_zone') return `Possible · ${clockAmount(least)} or more off`;
-  return `${f.possible ? 'Possible · ' : ''}${f.reason === 'loose' ? 'about ' : ''}${clockAmount(seconds)} ${seconds < 0 ? 'behind' : 'ahead'}`;
+  return `${f.possible ? 'Possible · ' : ''}${f.reason === 'loose' && !again ? 'about ' : ''}${clockAmount(seconds)} ${seconds < 0 ? 'behind' : 'ahead'}`;
 }
 
 // CLOCK_WHY is why a difference from GPS time may not be the clock's.
@@ -899,16 +899,17 @@ const CLOCK_WHY = {
 // clockLine words a GPS clock finding: "38 of 64 photos carry GPS time. This
 // camera’s clock was 1 h 12 min ahead of it in 30 of them." After an earlier
 // shift it is about what that left: "After an earlier shift it was still …".
+// clock.again: they are off by what that shift corrected in the others.
 export function clockLine(f) {
-  const { seconds, least, gps, off, photos, after, rest } = f.clock;
+  const { seconds, least, gps, off, photos, after, rest, again } = f.clock;
   const clock = after ? 'After an earlier shift, this camera’s clock was still' : 'This camera’s clock was';
   const others = rest ? ` ${plural(rest, 'other is', 'others are')} off by another amount.` : '';
   const some = off < gps ? ` in ${formatCount(off)} of them` : '';
   const carry = `${formatCount(gps)} of ${plural(photos, 'photo', 'photos')} ${gps === 1 ? 'carries' : 'carry'} GPS time`;
-  if (f.reason === 'no_zone') return `${carry}, but no time zone. ${clock} ${clockAmount(seconds)} ${seconds < 0 ? 'behind' : 'ahead of'} UTC${some}, which fits no time zone, so it was probably wrong by ${clockAmount(least)} or more.${others}`;
+  if (f.reason === 'no_zone') return `${carry}, but no time zone. ${clock} ${clockAmount(seconds)} ${seconds < 0 ? 'behind' : 'ahead of'} UTC${some}, which fits no time zone, so it was probably wrong by ${clockAmount(least)} or more.${again ? ' The earlier shift corrected the same in other files.' : ''}${others}`;
   const zone = Math.round(seconds / 900) * 900; // zones are quarter hours apart
-  const by = f.reason === 'zone' ? `${Math.abs(seconds - zone) < 60 ? 'exactly' : 'about'} ${clockAmount(zone)}` : `${f.reason === 'loose' ? 'about ' : ''}${clockAmount(seconds)}`;
-  return `${carry}. ${clock} ${by} ${seconds < 0 ? 'behind' : 'ahead of'} it${some}${CLOCK_WHY[f.reason] ?? ''}.${others}`;
+  const by = f.reason === 'zone' ? `${Math.abs(seconds - zone) < 60 ? 'exactly' : 'about'} ${clockAmount(zone)}` : `${f.reason === 'loose' && !again ? 'about ' : ''}${clockAmount(seconds)}`;
+  return `${carry}. ${clock} ${by} ${seconds < 0 ? 'behind' : 'ahead of'} it${some}${again ? ', the amount that shift corrected in other files' : CLOCK_WHY[f.reason] ?? ''}.${others}`;
 }
 
 // clockStuck says that Shift times can't correct any of a GPS clock finding's
