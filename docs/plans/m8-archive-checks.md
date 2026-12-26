@@ -5,7 +5,7 @@
 **Spec:** MYPR-493: the Brainstormer's revised proposal, the owner's answers, the Designer's approved screens (01–12) and `checks.css`, and the Assistant's settled decisions:
 - Checks: HEIC/JPG twins, exact duplicates, broken files, bad capture dates, folder/date mismatch. No short-video, non-media or screenshot check.
 - Every check has **Run now** and a **Run nightly** toggle, **off by default**. Nightly checks run after the 03:00 archive pass.
-- The Archive tab badge counts **broken files** (plus the existing "changed since indexed" count it already shows).
+- The Archive tab badge counts **broken files**, and since MYPR-652 silent damage (plus the existing "changed since indexed" count it already shows).
 - Exact duplicates: **nothing preselected**.
 - HEIC/JPG: matched **in the same folder with the same base name**, then **confirmed visually**; the **HEIC is kept**. The owner doesn't open these in Capture One, so there is no Capture One warning for pairs.
 - Quarantine is never purged automatically. Purge is a manual, confirmed step.
@@ -39,7 +39,9 @@ Schema 6 (commit 1):
 
 Schema 7 (commit 2) adds the metadata columns to `asset_meta`: `capture_time` (EXIF/mvhd wall clock), `capture_source` (`exif`/`mvhd`/`''`), `camera`, `width`, `height`, `software`, `duration`, `dhash`. Rows written by the commit 1 reader (`reader` < 2) are read again on the next run.
 
-A finding's key keeps a dismissal across runs: exact duplicates and broken files use the content hash, HEIC/JPG uses `<heic sha>:<jpg sha>`, bad dates the hash, folder mismatch the folder path, stray photos `<folder path>` + newline + `<hash>` (so a dismissed file is listed again only in another folder). Renaming a folder moves the paths in a finding's key, folder, members and suggested folders (`RewriteFinding`), a key of several parts part by part. A run replaces the open findings with what it found; a finding found again keeps its state (dismissed stays dismissed); one not found again is dropped. So stray photo dismissals are lost if Folder/date mismatch lists their folder when Stray photos runs: they are open again once it no longer does.
+Schema 13 (MYPR-652) is for silent damage. `archive_damage` has one row per archive path whose contents changed although its size and modified time didn't: `sha256` (what it should be; the asset is never re-pointed), `found_sha256` (what it reads as, NULL for a disk error), `size`, `mtime`, `found_at`, `checked_at`. A row counts only while its path is still catalogued with that content, size and time, so replacing or accepting the file settles it. `verified_at` on `assets`, `archive_copies` and `quarantine` is when a file was last read in full and matched (`checked_at` is also stamped when a file is indexed or moved, so it proves nothing).
+
+A finding's key keeps a dismissal across runs: silent damage uses `<path>`, `<expected sha>` and `<found sha>`, one a line (so further damage is listed again); exact duplicates and broken files use the content hash, HEIC/JPG uses `<heic sha>:<jpg sha>`, bad dates the hash, folder mismatch the folder path, stray photos `<folder path>` + newline + `<hash>` (so a dismissed file is listed again only in another folder). Renaming a folder moves the paths in a finding's key, folder, members and suggested folders (`RewriteFinding`), a key of several parts part by part. A run replaces the open findings with what it found; a finding found again keeps its state (dismissed stays dismissed); one not found again is dropped. So stray photo dismissals are lost if Folder/date mismatch lists their folder when Stray photos runs: they are open again once it no longer does.
 
 ### `internal/checks`
 
@@ -75,6 +77,13 @@ Thumbnails of quarantined files resolve through the quarantine row when the asse
 | `bad_dates` Bad capture dates | Photos (image/raw) and videos whose own date (EXIF, or a video's header) is in the future (> 1 day ahead) or before 2005 while their folder's date is later (a camera reset), and photos with none in a format that carries EXIF (option "Also list photos with no date", on). PNG, GIF, CR3 and videos are never listed for a missing date. | — | Set date (a video's date is moved, never written new; one is skipped, saying why, when a daylight-saving change between the two dates would leave a wrong time in it), Dismiss, Dismiss folder |
 | `folder_dates` Folder/date mismatch | A session folder (the first folder below `Archive/` whose name starts with `YYYY-MM-DD` or `YYYY-MM`) with ≥ 5 dated files where more than half fall outside the folder's dates: a day folder covers its date to `span_days` later (option, default 31); a month folder covers its month; both allow a day before. Suggests the name with the earliest outside date. Also lists a day folder named a day off its first day's date (≥ 2 files that day) when that is the UTC date of one of them and not its wall-clock date: named from an iPhone's UTC file names. Also lists a folder whose date can't exist (month 13 and up, day 32 and up), however few files it has, with a suggested name when any of them is dated; month 00 is no date, and 2007-09-31 reads as 10-01. A range of years (`2019-20 - Season`: no day, and a second number over 12 and over the year's last two digits) is no date either, and a dated folder inside it is checked as usual. Each finding has a group, and all but those with an impossible date `offset_days`: not a real date, wrong year (11 calendar months or more, as the page words "a year"), wrong month (32 days+; a month folder a month+), days off, off by one day (UTC); the summary counts open findings per group. | — | Rename folder, Shift times (not on an impossible date), Dismiss |
 | `stray_photos` Stray photos | Each dated photo or video, duplicate copies included, that falls outside its folder's dates by the `folder_dates` rule and its `span_days`. Copies in one folder share a finding. Left out: the folders `folder_dates` lists and the files `bad_dates` lists (both rules are applied directly, so it doesn't matter whether those checks ran), and files in no dated folder. `fits` holds the other folders that cover the date and are named for that exact day or already hold a file from it: day folders before month folders, then the closest date. SD2NAS doesn't move the file; the page offers the path to copy. | — | Dismiss, Dismiss folder |
+| `silent_damage` Silent damage | Archive files (duplicate copies included) whose contents no longer match their hash although size and modified time do. Each run reads 1/`cycle_days` of the archive by bytes (option, 7–365, default 90), the files read longest ago first, and always the files already known to be damaged and their other copies. A mismatch is read twice. A read error counts as damage only when it is the disk's (`EIO`, `EUCLEAN`, `EBADMSG`); other failures are counted in the run's `unread`. A file holding another catalogued file's content was renamed, not damaged. What a run finds is stored as it goes, so stopping loses nothing. Each finding lists every path of the content as damaged, healthy (matched since the damage was found) or not checked, quarantined copies included. Groups: no healthy copy, healthy copy found. | — | Dismiss |
+
+### Silent damage: what else it touches
+
+- **Re-index:** other contents behind the same size and time are recorded as damage and the original hash stays, whether or not a duplicate exists. The scan result counts them (`damaged`); the check lists them after its next run. A changed size or time is an edit, as before.
+- **"Safe to format":** worked out each time an import is read (`addDamaged`), so past imports are covered too. An import that holds the original of a damaged file isn't safe until the archive has a copy that was read and matched after the damage was found, the file is restored, or the change is accepted (new modified time, then a rescan). Dismissing doesn't lift it, nor does a healthy copy in quarantine.
+- **Exact duplicates** never suggests keeping a damaged copy. Once any copy of a file is known to be damaged, **quarantine** reads the copy it keeps before it removes another, and **purge** leaves out a file that may be the last healthy one (`last_good`).
 
 ### HTTP API
 
@@ -90,7 +99,7 @@ POST   /api/checks/{id}/undismiss           {ids[]} → {changed}
 POST   /api/checks/{id}/quarantine          {items: [{id, remove: [rel_path…]}]} → {moved, bytes, left: [{rel_path, reason}]}
 GET    /api/quarantine                      {files, bytes, batches: [{batch, check_id, day, files: [...], bytes}]}
 POST   /api/quarantine/restore              {ids[]} → {restored, left}
-POST   /api/quarantine/purge/preview        {ids[]} → {purgeable, bytes, kept_gone: [...]}
+POST   /api/quarantine/purge/preview        {ids[]} → {purgeable, bytes, kept_gone: [...], last_good: [...]}
 POST   /api/quarantine/purge                {ids[]} → {purged, bytes, left}
 ```
 
@@ -98,7 +107,7 @@ Every changing request needs `X-SD2NAS: 1` (the guard). Errors are `{"error": se
 
 ### UI
 
-- **Archive page:** a Checks card under the index card (one 44 px row per check with its count, "Not run yet" before a first run, the quarantine total and which checks run nightly). The nav badge adds the open broken-file count.
+- **Archive page:** a Checks card under the index card (one 44 px row per check with its count, "Not run yet" before a first run, the quarantine total and which checks run nightly). The nav badge adds the open broken files and silent damage (possible findings don't count).
 - **`/archive/checks`:** the Quarantine card, then one card per check under a heading (Damaged or missed files, Dates and folders, Duplicates and names; `SECTIONS` in `web/src/lib/checks.js`): status pill, Run now, Review N →, Run nightly, last run, Settings where the check has options, and the running check's phases, bar and current file (Pause/Resume; a queued check shows Cancel).
 - **`/archive/checks/<id>`:** the check's review layout (screens 03, 05–08): Open/Possible/Dismissed chips, `SelectionBar`, groups headed by folder (folder pair for duplicates), Quarantine and Dismiss.
 - **`/archive/checks/quarantine`:** batches by day and check, Restore all, Purge…, per-file selection; the purge dialog (red) lists any kept copy that's gone.
@@ -113,7 +122,7 @@ Every changing request needs `X-SD2NAS: 1` (the guard). Errors are `{"error": se
 5. **Restoring is always possible** while the file is in quarantine; restoring into a path that is taken is refused for that file.
 6. **No automatic purge.** Purge asks for confirmation and states the space freed and that it can't be undone.
 7. **Nightly is off for every check by default** and is a per-check setting stored in the catalog.
-8. **The badge** counts open broken files (on top of the existing "changed since indexed" count): the one check that suggests real loss.
+8. **The badge** counts open broken files and silent damage (on top of the existing "changed since indexed" count): the checks that suggest real loss.
 
 ## Out of scope
 

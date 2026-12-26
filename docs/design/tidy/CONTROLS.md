@@ -103,6 +103,7 @@ Labels in `{braces}` are computed. "→" means it navigates.
 | `<details>` "N ignored missing files" | ignored files | Ignored card |
 | Un-ignore / Saving… per ignored file | ignored files | Ignored card rows |
 | Accept new hashes (primary) | changed files | Changed card footer |
+| Silent damage (link) | the last scan found damaged files | note under the header |
 | Dialog "Re-index everything?": Cancel, Re-index everything (primary) | after Re-index… | dialog |
 
 ## Archive checks (`Checks.svelte`, `CheckOptions.svelte`)
@@ -162,6 +163,10 @@ Labels in `{braces}` are computed. "→" means it navigates.
 | DatesList | row tick | always | row |
 | DatesList | Open again | Dismissed tab | row action column |
 | DatesList | Set date… | Open tab, changes on, eligible photo or video | row action column |
+| SilentList | row tick | always | row |
+| SilentList | In quarantine (link) | a copy is in quarantine | row, under the copy's path |
+| SilentList | Open import (link) | came from an import that wasn't forgotten | row action column |
+| DuplicatesList | Damaged: see Silent damage (link) | a copy is known to be damaged | under the copy's path; it can't be picked as Keep |
 | StrayList | folder checkbox (tri-state) | always | folder card header |
 | StrayList | fold button (name, chevron) | always | folder card header |
 | StrayList | Dismiss folder | Open tab | folder card header, right |
