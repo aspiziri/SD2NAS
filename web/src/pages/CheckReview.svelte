@@ -26,6 +26,7 @@
   import DatesList from '../components/review/DatesList.svelte';
   import StrayList from '../components/review/StrayList.svelte';
   import MismatchList from '../components/review/MismatchList.svelte';
+  import ClockList from '../components/review/ClockList.svelte';
   import FixedList from '../components/review/FixedList.svelte';
   import RenameFolderDialog from '../components/review/RenameFolderDialog.svelte';
   import NamesList from '../components/review/NamesList.svelte';
@@ -34,7 +35,7 @@
   import SetDateDialog from '../components/review/SetDateDialog.svelte';
 
   // Each action's dialog, by action id: a new action adds its dialog here.
-  const ACTION_DIALOGS = { rename_folder: RenameFolderDialog, rename_files: RenameFilesDialog, rename_files_anyway: RenameFilesDialog, shift_times: ShiftTimesDialog,
+  const ACTION_DIALOGS = { rename_folder: RenameFolderDialog, rename_files: RenameFilesDialog, rename_files_anyway: RenameFilesDialog, shift_times: ShiftTimesDialog, shift_clock: ShiftTimesDialog,
     set_date: SetDateDialog };
 
   let { id } = $props();
@@ -331,7 +332,7 @@
   {/if}
   {#if running}
     <div class="note">This check is running{progressPercent(running) !== null ? ` (${progressPercent(running)}%)` : ''}. {meta.resumes ? 'What it has found so far is listed below.' : 'The list below is from the last run and refreshes when it finishes.'}</div>
-  {:else if meta.resumes && sum && coverageLine(sum)}
+  {:else if (meta.resumes || meta.rereads) && sum && coverageLine(sum)}
     <div class="note">{coverageLine(sum)}</div>
   {/if}
   {#if !running && uncheckedLine(sum)}<p class="hint">{uncheckedLine(sum)}</p>{/if}
@@ -430,6 +431,9 @@
       {:else if id === 'folder_dates'}
         <MismatchList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' || shownChip === 'possible' ? openAction : null}
           onopen={shownChip === 'dismissed' ? openIds : null} days={sum?.options?.span_days} onview={view} />
+      {:else if id === 'gps_clock'}
+        <ClockList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' || shownChip === 'possible' ? openAction : null}
+          onopen={shownChip === 'dismissed' ? openIds : null} onview={view} />
       {:else if id === 'old_names'}
         <NamesList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' ? openAction : null} onnever={setNever} onview={view} />
       {/if}

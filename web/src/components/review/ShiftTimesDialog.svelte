@@ -1,5 +1,6 @@
 <script>
-  // Shift times (MYPR-588), from a Folder/date mismatch card: one camera's
+  // Shift times (MYPR-588), from a Folder/date mismatch card, or a GPS clock
+  // mismatch's (action: shift_clock), where the check knows how far: one camera's
   // clock was wrong, so its files' capture dates are shifted inside the
   // files. The dialog lists the folder's dated files by camera (POST
   // /api/changes/inspect); the owner picks the camera, then one of its
@@ -12,13 +13,14 @@
   import { describeError, plural } from '../../lib/messages.js';
   import { formatBytes, formatCapture } from '../../lib/format.js';
   import { toast } from '../../lib/toast.svelte.js';
-  import { parseAmount, secondsBetween, MAX_SHIFT } from '../../lib/shift.js';
+  import { parseAmount, secondsBetween, shiftWall, MAX_SHIFT } from '../../lib/shift.js';
   import { watchApply, resultOf, stallFor, WatchError } from '../../lib/applywatch.js';
   import { leaf, changeToast, formatShift, shiftCameraLine, shiftLeft, planBytes, shownSteps } from '../../lib/checks.js';
   import Dialog from '../Dialog.svelte';
   import Thumb from '../Thumb.svelte';
 
-  let { finding, onclose, ondone } = $props();
+  let { finding, action = 'shift_times', onclose, ondone } = $props();
+  const clock = $derived(action === 'shift_clock');
 
   let info = $state(null); // the server's ShiftInspect
   let infoError = $state('');
@@ -58,7 +60,7 @@
 
   async function inspect(f) {
     try {
-      const res = await api('/api/changes/inspect', { method: 'POST', body: { action: 'shift_times', finding_id: f.id, input: {} } });
+      const res = await api('/api/changes/inspect', { method: 'POST', body: { action, finding_id: f.id, input: {} } });
       if (f !== finding) return;
       info = res;
       pickCamera(0);
@@ -74,15 +76,13 @@
 
   function pickCamera(i) {
     camera = i;
-    const first = (info?.cameras?.[i]?.files ?? []).find((f) => !f.left);
-    reference = first?.rel_path ?? '';
-    actual = first?.capture.slice(0, 19) ?? '';
+    pickReference((info?.cameras?.[i]?.files ?? []).find((f) => !f.left)?.rel_path ?? '');
   }
 
   function pickReference(rel) {
     reference = rel;
     const f = shiftable.find((x) => x.rel_path === rel);
-    if (f) actual = f.capture.slice(0, 19);
+    actual = f ? shiftWall(f.capture, info.suggest ?? 0) : '';
   }
 
   // The shift, in seconds, or an error sentence.
@@ -126,7 +126,7 @@
     previewing = true;
     planError = '';
     try {
-      const res = await api('/api/changes/preview', { method: 'POST', body: { action: 'shift_times', finding_id: finding.id, input: body } });
+      const res = await api('/api/changes/preview', { method: 'POST', body: { action, finding_id: finding.id, input: body } });
       if (mine !== seq) return;
       plan = res;
       planKey = k;
@@ -157,7 +157,7 @@
       });
       const res = out.result ?? resultOf(out.changeset);
       const t = changeToast('Applied', res);
-      toast(t.kind === 'bad' ? t.text : `${t.text} Run the check again to see the folder's new suggestion.`, t.kind, t.kind === 'ok' ? 7000 : 12000);
+      toast(t.kind === 'bad' ? t.text : `${t.text} ${clock ? 'Run the check again to compare them with GPS time.' : "Run the check again to see the folder's new suggestion."}`, t.kind, t.kind === 'ok' ? 7000 : 12000);
       plan = null;
       ondone?.();
       onclose();
@@ -184,7 +184,7 @@
 
 <Dialog open={!!finding} title="Shift times" sub={finding ? leaf(finding.folder) : ''} onclose={close} busy={applying}>
   {#if finding}
-    <p class="muted small lead">Pick the camera whose clock was wrong. Its files' capture dates are corrected inside the files, by the same amount.</p>
+    <p class="muted small lead">{clock ? 'If this camera’s clock was wrong, correct it here: its' : "Pick the camera whose clock was wrong. Its"} files' capture dates are corrected inside the files, by the same amount.</p>
     {#if infoError}
       <div class="note bad" role="alert">{infoError}</div>
     {:else if !info}
@@ -200,7 +200,10 @@
         </div>
       </fieldset>
 
-      <fieldset class="dests how">
+      {#if cam && !shiftable.length}
+        <div class="note">None of its files can be shifted here. {shiftLeft(cam.files.map((f) => ({ reason: f.left }))).map((l) => l.reason).join(' ')}</div>
+      {/if}
+      <fieldset class="dests how" disabled={!shiftable.length}>
         <legend class="f">How far</legend>
         <label class="dest"><input type="radio" bind:group={mode} value="file" /> <span>From one of its files</span></label>
         {#if mode === 'file' && shiftable.length}
@@ -214,6 +217,7 @@
                 </select>
                 {#if ref}<p class="small" style="margin:6px 0 0">It reads <span class="mono">{formatCapture(ref.capture)}</span>. It was really taken at:</p>{/if}
                 <input class="dt" type="datetime-local" step="1" bind:value={actual} aria-label="When {leaf(reference)} was really taken" />
+                {#if info.suggest && amount.seconds === info.suggest}<p class="muted small" style="margin:0">Worked out from the photos’ GPS time.</p>{/if}
               </div>
             </div>
           </div>
@@ -260,7 +264,7 @@
           The files' contents are rewritten: every date and time inside them moves by {formatShift(amount.seconds)} (GPS times stay: they come from the satellites).
           The originals ({formatBytes(planBytes(plan))}) go to quarantine as a “Shift times” batch and wait there until you purge them; until then, Revert on the Fixed tab brings them back.
         </div>
-        <p class="muted small">Afterwards, run the check again: the folder's suggestion follows the corrected dates. Immich and Frameleaf read the files again at their next scan. Large videos take a while.</p>
+        <p class="muted small">Afterwards, run the check again{clock ? '' : ": the folder's suggestion follows the corrected dates"}. Immich and Frameleaf read the files again at their next scan. Large videos take a while.</p>
       {/if}
       {#if applying}
         <p class="small" aria-live="polite">{progress ? `${progress.done} of ${plural(progress.total, 'file', 'files')} done.` : 'Starting…'} Each file is rewritten and checked before its original goes to quarantine.</p>
