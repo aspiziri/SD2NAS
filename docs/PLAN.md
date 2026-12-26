@@ -494,7 +494,7 @@ POST   /api/checks/{id}/quarantine       {items: [{id, remove[]}]}
 GET    /api/quarantine
 POST   /api/quarantine/restore           {ids[]}
 POST   /api/quarantine/purge/preview     {ids[]}  what a purge would do; changes nothing
-POST   /api/quarantine/purge             {ids[]}
+POST   /api/quarantine/purge             {ids[]}  in the background, reading each kept copy first; DELETE stops it
 
 GET    /api/settings
 PUT    /api/settings
@@ -984,7 +984,7 @@ Implementation plan: `docs/plans/m7-polish.md`.
 
 ### M8: Archive checks
 - [x] Checks framework: queue, Run now, Run nightly (off by default, after the nightly archive pass), pause and stop, a header pass that reads each new file once
-- [x] Quarantine under `Management/SD2NAS/Quarantine/<day>/`, restore and purge, with the folder lock, the size and modified-time re-check and never the last copy
+- [x] Quarantine under `Management/SD2NAS/Quarantine/<day>/`, restore and purge (in the background, reading each kept copy first), with the folder lock, the size and modified-time re-check and never the last copy
 - [x] Exact duplicates and broken files
 - [x] Metadata pass and HEIC/JPG twins (same folder and name, confirmed by thumbnail dHash, HEIC kept)
 - [x] Bad capture dates and folder/date mismatch

@@ -124,7 +124,8 @@ Labels in `{braces}` are computed. "→" means it navigates.
 | Control | Shown when | Where in Tidy |
 |---|---|---|
 | ← Checks (→ /archive/checks) | always | breadcrumb `Archive / Checks` |
-| Purge all… (danger) | not empty | title row |
+| Purge all… (danger) | not empty; disabled while a purge is queued or running, as is every Purge… | title row |
+| Purge: Pause / Resume, Stop (Cancel while queued) | a purge is queued or running | purge card, above the batches |
 | Tile (toggles selection) | per file | batch card body |
 | Restore all | per non-change batch | batch card header |
 | Purge… (danger) | per batch | batch card header |
