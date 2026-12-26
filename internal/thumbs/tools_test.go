@@ -173,6 +173,25 @@ func fakeAnswer(mode string, args []string, stdout, stderr io.Writer) (code int,
 		fmt.Fprintf(stdout, `[{"SourceFile":"x","Orientation":6,"PreviewImage":"%s"}]`, b64(jpg))
 	case "hang":
 		time.Sleep(time.Minute)
+	case "decoded":
+		// Good files get warnings too, which say nothing.
+		fmt.Fprintln(stderr, "[mjpeg @ 0x0] EOI missing, emulating")
+		fmt.Fprint(stdout, "frame=0\nprogress=continue\nframe=1\nprogress=end\n")
+	case "decoded-nothing":
+		fmt.Fprint(stdout, "frame=0\nprogress=end\n")
+	case "says":
+		fmt.Fprint(stderr, os.Getenv("SD2NAS_FAKE_SAYS"))
+		return 1, true
+	case "killed": // as the kernel does when memory runs out
+		p, err := os.FindProcess(os.Getpid())
+		if err == nil {
+			err = p.Kill()
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, "fake tool:", err)
+			return 99, true
+		}
+		time.Sleep(time.Minute)
 	case "ffmpeg-short", "ffmpeg-short-old":
 		for i, a := range args {
 			if a == "-ss" && i+1 < len(args) && args[i+1] == "0" {

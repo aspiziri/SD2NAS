@@ -50,16 +50,25 @@ func (b *capBuffer) Write(p []byte) (int, error) {
 // The context's deadline kills it. Its stderr goes into the error, or is
 // logged when it exits 0.
 func (c *Cache) runTool(ctx context.Context, name string, args ...string) ([]byte, error) {
+	out, msg, err := c.execTool(ctx, name, args...)
+	if err == nil && msg != "" {
+		c.cfg.Log.Warn("tool wrote to stderr", "tool", filepath.Base(name), "args", args, "stderr", msg)
+	}
+	return out, err
+}
+
+// execTool is runTool, but returns the stderr of a tool that exits 0.
+func (c *Cache) execTool(ctx context.Context, name string, args ...string) (out []byte, msg string, err error) {
 	tool := filepath.Base(name)
 	cmd := exec.CommandContext(ctx, name, args...)
 	stdout := &capBuffer{max: maxToolOutput}
 	stderr := &capBuffer{max: 4 << 10}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = 5 * time.Second // don't hang on pipes held open by a killed tool's children
-	err := cmd.Run()
-	msg := strings.TrimSpace(stderr.buf.String())
+	err = cmd.Run()
+	msg = strings.TrimSpace(stderr.buf.String())
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, fmt.Errorf("%s: %w", tool, ctxErr)
+		return nil, "", fmt.Errorf("%s: %w", tool, ctxErr)
 	}
 	if err != nil {
 		// A tool that ran and exited non-zero rejected the file. A missing
@@ -68,17 +77,14 @@ func (c *Cache) runTool(ctx context.Context, name string, args ...string) ([]byt
 			err = fmt.Errorf("%w: %w", ErrUndecodable, err)
 		}
 		if msg != "" {
-			return nil, fmt.Errorf("%s: %w: %s", tool, err, msg)
+			return nil, "", fmt.Errorf("%s: %w: %s", tool, err, msg)
 		}
-		return nil, fmt.Errorf("%s: %w", tool, err)
+		return nil, "", fmt.Errorf("%s: %w", tool, err)
 	}
 	if stdout.overflow {
-		return nil, fmt.Errorf("%s: %w (%d bytes)", tool, errTooLarge, maxToolOutput)
+		return nil, "", fmt.Errorf("%s: %w (%d bytes)", tool, errTooLarge, maxToolOutput)
 	}
-	if msg != "" {
-		c.cfg.Log.Warn("tool wrote to stderr", "tool", tool, "args", args, "stderr", msg)
-	}
-	return stdout.buf.Bytes(), nil
+	return stdout.buf.Bytes(), msg, nil
 }
 
 // decodeUntrusted decodes image bytes a tool produced, refusing images over
@@ -233,16 +239,12 @@ func (c *Cache) videoFrame(ctx context.Context, path string) (image.Image, error
 // only writes to a file, so the PNG goes to a temporary file in the cache
 // directory, which New clears of any a crash leaves behind.
 func (c *Cache) heifImage(ctx context.Context, path string) (image.Image, error) {
-	f, err := os.CreateTemp(c.cfg.Dir, "heif-*.png.tmp")
+	f, remove, err := c.tempFile("heif-*.png.tmp")
 	if err != nil {
-		return nil, fmt.Errorf("thumbnail cache: %w", err)
+		return nil, err
 	}
+	defer remove()
 	tmp := f.Name()
-	defer func() {
-		if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			c.cfg.Log.Warn("removing a temporary HEIC render", "path", tmp, "err", err)
-		}
-	}()
 	if err := f.Close(); err != nil {
 		return nil, fmt.Errorf("thumbnail cache: %w", err)
 	}
