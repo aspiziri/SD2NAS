@@ -681,3 +681,72 @@ func TestSetDateVerifyPreviews(t *testing.T) {
 		})
 	}
 }
+
+// Videos (MYPR-652): one with a wrong date is moved like a photo, one with
+// no date is left alone.
+func TestSetDateVideos(t *testing.T) {
+	e := newEnv(t)
+	video := func(name string, at time.Time) {
+		m := catalog.AssetMeta{SHA256: e.archive(bbq+"/"+name, []byte(name), 0), Reader: headerReader, ReadAt: e.now, Camera: "Canon EOS 80D",
+			CaptureTime: at, CaptureSource: string(media.SourceMvhd)}
+		if err := e.db.PutAssetMeta(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.putDated(bbq+"/2000-01-01 00.03.12.jpg", "Canon EOS 80D", "2000-01-01 00:03:12")
+	video("2000-01-01 00.04.00.MP4", time.Date(2000, 1, 1, 0, 4, 0, 0, time.Local))
+	video("clip.AVI", time.Date(2000, 1, 1, 0, 5, 0, 0, time.Local))
+	e.run(CheckBadDates)
+	ff := map[string]Finding{}
+	for _, f := range e.findings(CheckBadDates, catalog.FindingOpen) {
+		ff[path.Base(f.Members[0].RelPath)] = f
+	}
+	d := shiftDeps{db: e.db, photos: e.photos, now: func() time.Time { return e.now }}
+	mp4, avi := ff["2000-01-01 00.04.00.MP4"], ff["clip.AVI"]
+	fin := catalog.Finding{ID: mp4.ID, Key: mp4.Key, Folder: mp4.Folder}
+	secs := int64(time.Date(2014, 7, 4, 13, 4, 0, 0, time.UTC).Sub(time.Date(2000, 1, 1, 0, 4, 0, 0, time.UTC)) / time.Second)
+	plan := func(ids ...int64) (archiveops.Plan, error) {
+		return d.planSetDate(t.Context(), archiveops.PlanRequest{Finding: fin, Input: setDateIn(ids, secs, mp4.Members[0].RelPath, "2014-07-04T13:04:00")})
+	}
+	one, err := plan(mp4.ID)
+	if err != nil || len(one.Steps) != 1 || path.Base(one.Steps[0].To) != "2014-07-04 13.04.00.MP4" ||
+		one.Title != "Set the capture date of 2000-01-01 00.04.00.MP4 to 2014-07-04 13:04:00" {
+		t.Fatalf("one video: %+v, %v", one, err)
+	}
+	both, err := plan(mp4.ID, ff["2000-01-01 00.03.12.jpg"].ID, avi.ID)
+	if err != nil || len(both.Steps) != 2 || !strings.HasPrefix(both.Title, "Set the capture dates of 2 files in ") ||
+		len(both.Left) != 1 || both.Left[0].Reason != "SD2NAS doesn't rewrite .avi files." {
+		t.Fatalf("a photo and videos: %+v, %v", both, err)
+	}
+	// Its date went since the check ran: never treated as a photo to write a date into.
+	if err := e.db.PutAssetMeta(t.Context(), catalog.AssetMeta{SHA256: mp4.Key, Reader: headerReader, ReadAt: e.now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan(mp4.ID); !errors.Is(err, archiveops.ErrRefused) || !strings.Contains(err.Error(), "This video's date can't be set here. It has no date inside it") {
+		t.Errorf("a video with no date: %v", err)
+	}
+}
+
+func TestHeaderShift(t *testing.T) {
+	la, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Skip(err)
+	}
+	was := time.Local
+	time.Local = la
+	t.Cleanup(func() { time.Local = was })
+	winter := time.Date(2000, 1, 1, 0, 3, 0, 0, la)
+	const day = 86400
+	for _, c := range []struct {
+		kind       media.Kind
+		secs, want int64
+	}{
+		{media.KindVideo, 5000 * day, 5000*day - 3600}, // to 2013-09-09, in daylight saving
+		{media.KindVideo, 5100 * day, 5100 * day},      // to 2013-12-18
+		{media.KindImage, 5000 * day, 5000 * day},      // EXIF is a wall clock
+	} {
+		if got := headerShift(c.kind, winter, c.secs); got != c.want {
+			t.Errorf("headerShift(%s, %d) = %d; want %d", c.kind, c.secs, got, c.want)
+		}
+	}
+}

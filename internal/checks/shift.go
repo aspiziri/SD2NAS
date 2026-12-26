@@ -437,7 +437,16 @@ func exifShift(secs int64) string {
 	return fmt.Sprintf("0:0:%d %d:%d:%d", days, rest/3600, rest/60%60, rest%60)
 }
 
-// args are exiftool's arguments for a shift: each date and time tag the
+// args are exiftool's arguments for a Shift times step (shiftArgs).
+func (d shiftDeps) args(cs catalog.Changeset, _ catalog.ChangeStep, before archiveops.Tags) ([]string, error) {
+	secs, err := shiftSeconds(cs)
+	if err != nil {
+		return nil, err
+	}
+	return shiftArgs(secs, before)
+}
+
+// shiftArgs are exiftool's arguments for a shift of secs: each date and time tag the
 // original has in the shifted groups (shifts) moves by the shift, named
 // one by one. exiftool's "-EXIF:time:all+=" does the same, but expands its
 // wildcard again for every file, which cost more than a second a file on a
@@ -446,11 +455,7 @@ func exifShift(secs int64) string {
 // Writing XMP stamps exiftool's own version into XMP-x:XMPToolkit, so it
 // is copied over from the original: a file whose XMP another program wrote
 // keeps its toolkit (and the copy passes verify's "nothing else changed").
-func (d shiftDeps) args(cs catalog.Changeset, _ catalog.ChangeStep, before archiveops.Tags) ([]string, error) {
-	secs, err := shiftSeconds(cs)
-	if err != nil {
-		return nil, err
-	}
+func shiftArgs(secs int64, before archiveops.Tags) ([]string, error) {
 	op := "+="
 	if secs < 0 {
 		op = "-="
@@ -542,8 +547,19 @@ func unshiftedList(before archiveops.Tags, after map[string]any, secs int64) []s
 	return missed
 }
 
-// verify checks a shifted copy against its original before it takes the
-// original's place:
+// verify checks a Shift times step's copy (verifyShift).
+func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (archiveops.Verified, error) {
+	secs, err := shiftSeconds(req.Changeset)
+	if err != nil {
+		return archiveops.Verified{}, err
+	}
+	return d.verifyShift(ctx, req, secs, secs)
+}
+
+// verifyShift checks a copy whose dates moved by secs against its original
+// before it takes the original's place; wall is how far its capture time
+// moved on the wall clock (they differ only for a video Set date moves in
+// or out of daylight saving, headerShift):
 //   - every tag exiftool reads is the same, except date and time tags,
 //     which moved by exactly the shift (a date without a time, or a time
 //     without a date, only by whole days), and every date tag args named
@@ -555,11 +571,7 @@ func unshiftedList(before archiveops.Tags, after map[string]any, secs int64) []s
 //     (its mdat payloads) the same bytes;
 //   - a video's media data may have moved (MediaDataOffset) only when every
 //     chunk offset moved with it (chunksMoved).
-func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (archiveops.Verified, error) {
-	secs, err := shiftSeconds(req.Changeset)
-	if err != nil {
-		return archiveops.Verified{}, err
-	}
+func (d shiftDeps) verifyShift(ctx context.Context, req archiveops.VerifyRequest, secs, wall int64) (archiveops.Verified, error) {
 	refuse := func(format string, args ...any) (archiveops.Verified, error) {
 		return archiveops.Verified{Why: "The shifted copy was not used: " + fmt.Sprintf(format, args...)}, nil
 	}
@@ -646,7 +658,7 @@ func (d shiftDeps) verify(ctx context.Context, req archiveops.VerifyRequest) (ar
 	after.Problem, after.Detail, after.ExpectedSize = h.Problem, h.Detail, h.Expected
 	out := archiveops.Verified{Meta: after}
 	if !a.CaptureTime.IsZero() {
-		out.Capture = media.ShiftWall(a.CaptureTime, shift) // its wall clock is what the catalog stores
+		out.Capture = media.ShiftWall(a.CaptureTime, time.Duration(wall)*time.Second) // its wall clock is what the catalog stores
 	}
 	return out, nil
 }

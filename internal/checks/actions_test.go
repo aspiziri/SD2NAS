@@ -74,6 +74,26 @@ func TestRewriteFinding(t *testing.T) {
 	if err != nil || !changed || out.Key != to || !strings.Contains(out.Data, `"`+to+`/a.jpg"`) || strings.Contains(out.Data, from) {
 		t.Errorf("folder finding: %+v, %v, %v", out, changed, err)
 	}
+	// A key of several parts (a stray photo's folder and content), and the folders it suggests.
+	sf := Finding{Key: from + "\nabc", Folder: from, Members: []Member{{RelPath: from + "/a.jpg"}}, Fits: []string{"Archive/Other", from}}
+	b, _ = json.Marshal(sf)
+	out, changed, err = RewriteFinding(catalog.Finding{Key: sf.Key, Folder: from, Data: string(b)}, from, to, true)
+	if err != nil || !changed || out.Key != to+"\nabc" || strings.Contains(out.Data, from) || !strings.Contains(out.Data, `"fits":["Archive/Other","`+to+`"]`) {
+		t.Errorf("a stray photo: %+v, %v, %v", out, changed, err)
+	}
+	other := Finding{Key: "Archive/X\nabc", Folder: "Archive/X", Fits: []string{from}}
+	b, _ = json.Marshal(other)
+	out, changed, err = RewriteFinding(catalog.Finding{Key: other.Key, Folder: other.Folder, Data: string(b)}, from, to, true)
+	if err != nil || !changed || out.Key != other.Key || !strings.Contains(out.Data, `"fits":["`+to+`"]`) {
+		t.Errorf("only its suggestion moved: %+v, %v, %v", out, changed, err)
+	}
+	// A folder's name may hold a newline: its key and folder still move whole.
+	const odd = "Archive/2015-06-21\nLake"
+	b, _ = json.Marshal(Finding{Key: odd, Folder: odd})
+	out, changed, err = RewriteFinding(catalog.Finding{Key: odd, Folder: odd, Data: string(b)}, odd, to, true)
+	if err != nil || !changed || out.Key != to || out.Folder != to {
+		t.Errorf("a newline in the name: %+v, %v, %v", out, changed, err)
+	}
 	if _, changed, err := RewriteFinding(catalog.Finding{Key: "x", Folder: "Archive/X", Data: `{"members":[]}`}, from, to, true); changed || err != nil {
 		t.Errorf("a finding naming nothing: %v, %v", changed, err)
 	}

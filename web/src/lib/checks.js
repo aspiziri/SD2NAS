@@ -3,10 +3,88 @@
 import { formatBytes, formatCount, formatWhen } from './format.js';
 import { plural, joinList } from './messages.js';
 
-// What the UI says about each check. unit: what a finding counts (one, many).
+// SECTIONS head the checks on the Checks page, in order.
+export const SECTIONS = [
+  { key: 'files', title: 'Damaged or missed files', icon: 'shield' },
+  { key: 'dates', title: 'Dates and folders', icon: 'calendar' },
+  { key: 'names', title: 'Duplicates and names', icon: 'list' },
+];
+
+// inFolders is a summary for a check with one finding per file: "8 files in 2 folders".
+const inFolders = (sum, findings) => `${plural(sum.open, 'file', 'files')} in ${plural(new Set(findings.map((f) => f.folder)).size, 'folder', 'folders')}`;
+
+// FOLDER_GROUPS are a folder/date mismatch's groups (Finding.group), the most urgent first.
+export const FOLDER_GROUPS = [
+  { key: 'impossible', title: 'Not a real date', note: "The date in the name can't exist, so SD2NAS can't compare the photos with it." },
+  { key: 'year', title: 'Wrong year', note: 'About a year or more off: a mistyped year, or a camera clock that was reset.' },
+  { key: 'month', title: 'Wrong month', note: 'A month or more off: usually a mistyped month.' },
+  { key: 'days', title: 'Days off', note: 'Two to 31 days off: a typo, or a trip filed under its last day.' },
+  { key: 'utc', title: 'Off by one day (UTC)', note: "Named after the photos' UTC date, as an iPhone's file names give it. Quick to fix, and the least urgent." },
+];
+
+// What the UI says about each check, in the order it lists them (the server's
+// order is the nightly queue's). section: its SECTIONS key. unit: what a
+// finding counts (one, many). empty: what the page says when a run found
+// nothing. groups: the sections its findings are split into (Finding.group).
 export const CHECKS = {
+  broken: {
+    section: 'files',
+    title: 'Broken files',
+    empty: 'No broken files found',
+    blurb: 'Empty, cut-short or unreadable photos and videos.',
+    unit: ['file', 'files'],
+    noun: ['file', 'files'],
+    quarantine: true,
+    lead: "Removing a broken file doesn't bring the photo back. If the card or another backup still has it, copy that over the broken one, then run this check again. Nothing here is selected for you.",
+    leadClass: 'warn',
+    aside: "Files the archive index couldn't read at all (a disk read error) aren't listed here: they show up under the last scan's problems on the Archive page.",
+    headers: true, // reads file headers (the first run reads every file)
+    bad: true, // its count is red: it may mean a lost photo
+  },
+  bad_dates: {
+    section: 'dates',
+    title: 'Bad capture dates',
+    empty: 'No bad capture dates found',
+    blurb: "Photos and videos dated at a camera's reset default or in the future, and photos with no date.",
+    unit: ['file', 'files'],
+    headers: true,
+    // lead depends on the master switch (the findings' `changes`): Set date (MYPR-608) needs it.
+    lead: ({ changes }) => (changes
+      ? 'Set date… corrects a photo’s or video’s capture date inside the file. Select several from one folder to move them all by the same amount. A photo with no date gets the date you give written into it, several a second apart in name order. The originals wait in quarantine and the Fixed tab can revert it. RAW files can’t be set here. Fix those in Capture One or Immich. Dismiss the ones that are fine as they are.'
+      : 'Setting dates from here is off. Turn on “Let SD2NAS change the archive” in Settings, or fix the dates in Capture One or Immich, then run this check again. Dismiss the ones that are fine as they are.'),
+    options: [{ key: 'no_date', type: 'bool', label: 'Also list photos with no date', help: 'Videos, PNG and GIF files are left out: they often carry no date.' }],
+    summary: inFolders,
+  },
+  folder_dates: {
+    section: 'dates',
+    title: 'Folder/date mismatch',
+    empty: 'No folder/date mismatches found',
+    blurb: 'Folders whose name says one date while most of their photos say another, or whose date can’t exist.',
+    unit: ['folder', 'folders'],
+    groups: FOLDER_GROUPS,
+    headers: true,
+    // lead depends on the master switch (the findings' `changes`).
+    lead: ({ changes }) => (changes
+      ? 'Rename folder… shows the old and new paths before anything moves, and the Fixed tab can revert it. The cameras under each folder show whether its name is wrong or one camera\'s clock is: when it\'s a clock, Shift times… corrects that camera\'s dates inside its files, then run the check again. Dismiss folders that are right as they are.'
+      : 'Renaming from here is off. Turn on “Let SD2NAS change the archive” in Settings, or copy the suggested name and rename the folder yourself, then run the check again. Dismiss folders that are right as they are.'),
+    options: [{ key: 'span_days', type: 'int', min: 1, max: 366, label: 'A dated folder covers', suffix: 'days after its date',
+      help: 'A trip filed under its first day stays a match. A month folder (YYYY-MM) covers its month.' }],
+    summary: (sum) => [plural(sum.open, 'folder', 'folders'), groupCounts(sum, FOLDER_GROUPS)].filter(Boolean).join(': '),
+  },
+  stray_photos: {
+    section: 'dates',
+    title: 'Stray photos',
+    empty: 'No stray photos found',
+    blurb: 'Single photos and videos whose date doesn’t fit the folder they’re in.',
+    unit: ['file', 'files'],
+    headers: true,
+    lead: 'Each file’s own date falls outside the dates its folder’s name covers. Where another folder fits, its path is shown so you can move the file yourself, then rescan the archive. How many days a folder covers is set under Folder/date mismatch. Dismiss the files that belong where they are.',
+    summary: inFolders,
+  },
   heic_jpg: {
+    section: 'names',
     title: 'HEIC/JPG twins',
+    empty: 'No HEIC/JPG twins found',
     blurb: 'JPG copies of HEIC originals, from the old conversion. Keeps the HEIC.',
     unit: ['pair', 'pairs'],
     quarantine: true,
@@ -21,7 +99,9 @@ export const CHECKS = {
     summary: (sum, findings) => `${plural(sum.open, 'pair', 'pairs')} in ${plural(new Set(findings.map((f) => f.folder)).size, 'folder', 'folders')}`,
   },
   duplicates: {
+    section: 'names',
     title: 'Exact duplicates',
+    empty: 'No exact duplicates found',
     blurb: 'The same file, byte for byte, in more than one folder. Keeps one copy.',
     unit: ['group', 'groups'],
     noun: ['copy', 'copies'],
@@ -33,45 +113,10 @@ export const CHECKS = {
       return `${plural(sum.open, 'group', 'groups')} · ${plural(files, 'file', 'files')} · removing the extra copies frees ${formatBytes(bytes)} once you purge`;
     },
   },
-  broken: {
-    title: 'Broken files',
-    blurb: 'Empty, cut-short or unreadable photos and videos.',
-    unit: ['file', 'files'],
-    noun: ['file', 'files'],
-    quarantine: true,
-    lead: "Removing a broken file doesn't bring the photo back. If the card or another backup still has it, copy that over the broken one, then run this check again. Nothing here is selected for you.",
-    leadClass: 'warn',
-    aside: "Files the archive index couldn't read at all (a disk read error) aren't listed here: they show up under the last scan's problems on the Archive page.",
-    headers: true, // reads file headers (the first run reads every file)
-    bad: true, // its count is red: it may mean a lost photo
-  },
-  bad_dates: {
-    title: 'Bad capture dates',
-    blurb: "Photos dated at a camera's reset default, in the future, or with no date.",
-    unit: ['photo', 'photos'],
-    headers: true,
-    // lead depends on the master switch (the findings' `changes`): Set date (MYPR-608) needs it.
-    lead: ({ changes }) => (changes
-      ? 'Set date… corrects a photo’s capture date inside the file. Select several from one folder to move them all by the same amount. A photo with no date gets the date you give written into it, several a second apart in name order. The originals wait in quarantine and the Fixed tab can revert it. RAW files can’t be set here. Fix those in Capture One or Immich. Dismiss the ones that are fine as they are.'
-      : 'Setting dates from here is off. Turn on “Let SD2NAS change the archive” in Settings, or fix the dates in Capture One or Immich, then run this check again. Dismiss the ones that are fine as they are.'),
-    options: [{ key: 'no_date', type: 'bool', label: 'Also list photos with no date', help: 'PNG and GIF files, which never carry a date, are left out.' }],
-    summary: (sum, findings) => `${plural(sum.open, 'photo', 'photos')} in ${plural(new Set(findings.map((f) => f.folder)).size, 'folder', 'folders')}`,
-  },
-  folder_dates: {
-    title: 'Folder/date mismatch',
-    blurb: 'Folders whose name says one date while most of their photos say another.',
-    unit: ['folder', 'folders'],
-    headers: true,
-    // lead depends on the master switch (the findings' `changes`).
-    lead: ({ changes }) => (changes
-      ? 'Rename folder… shows the old and new paths before anything moves, and the Fixed tab can revert it. The cameras under each folder show whether its name is wrong or one camera\'s clock is: when it\'s a clock, Shift times… corrects that camera\'s dates inside its files, then run the check again. Dismiss folders that are right as they are.'
-      : 'Renaming from here is off. Turn on “Let SD2NAS change the archive” in Settings, or copy the suggested name and rename the folder yourself, then run the check again. Dismiss folders that are right as they are.'),
-    options: [{ key: 'span_days', type: 'int', min: 1, max: 366, label: 'A dated folder covers', suffix: 'days after its date',
-      help: 'A trip filed under its first day stays a match. A month folder (YYYY-MM) covers its month.' }],
-    summary: (sum) => [plural(sum.open, 'folder', 'folders'), groupCounts(sum)].filter(Boolean).join(': '),
-  },
   old_names: {
+    section: 'names',
     title: 'Old file names',
+    empty: 'No old file names found',
     blurb: 'Files that still have the names they arrived with (IMG_1234.HEIC), not SD2NAS’s date and time.',
     unit: ['folder', 'folders'],
     headers: true,
@@ -86,6 +131,20 @@ export const CHECKS = {
     summary: (sum) => `${plural(sum.open, 'folder', 'folders')} with old file names`,
   },
 };
+
+// orderedChecks is summaries in the UI's order; a check the UI doesn't know comes last.
+export function orderedChecks(sums) {
+  const ids = Object.keys(CHECKS);
+  const at = (c) => (ids.includes(c.id) ? ids.indexOf(c.id) : ids.length);
+  return [...(sums ?? [])].sort((a, b) => at(a) - at(b));
+}
+
+// checkSections is summaries under SECTIONS' headings, those without a check left out.
+export function checkSections(sums) {
+  const last = SECTIONS.at(-1).key;
+  const checks = orderedChecks(sums);
+  return SECTIONS.map((x) => ({ ...x, checks: checks.filter((c) => (CHECKS[c.id]?.section ?? last) === x.key) })).filter((x) => x.checks.length);
+}
 
 export const checkTitle = (id) => CHECKS[id]?.title ?? id;
 
@@ -400,10 +459,20 @@ function utcLine(f) {
   return `${who} taken ${f.from}, a day ${dir} the folder's date. ${f.folder_date} is their date in UTC, which iPhone file names use.`;
 }
 
+// impossibleLine words a folder date that can't exist: "There is no month 13.
+// Its photos were taken 2019-01-13 – 2019-01-14."
+function impossibleLine(f) {
+  const [, month, day] = f.folder_date.split('-');
+  const no = month > '12' ? `There is no month ${month}.` : `There is no day ${day}.`;
+  if (!f.from) return no;
+  return `${no} Its ${f.total === 1 ? 'photo was' : 'photos were'} taken ${f.from === f.to ? f.from : `${f.from} – ${f.to}`}.`;
+}
+
 // mismatchLine words a folder/date mismatch: "41 of 52 photos were taken
 // 2015-07-04 – 2015-07-05, a year after the folder's date."
 export function mismatchLine(f) {
   if (f.reason === 'utc') return utcLine(f);
+  if (f.reason === 'impossible') return impossibleLine(f);
   const oneMonth = f.from.slice(0, 7) === f.to.slice(0, 7);
   let when;
   if (f.from === f.to) when = f.from;
@@ -422,10 +491,11 @@ export function mismatchLine(f) {
   return `${formatCount(f.outside)} of ${plural(f.total, 'photo', 'photos')} ${f.outside === 1 ? 'was' : 'were'} taken ${when}${rel}.`;
 }
 
-// mismatchOff is a folder/date mismatch's pill: how far its photos are off the
-// folder's date, from the numbers mismatchLine words ("~5 years early",
+// mismatchOff is a folder/date mismatch's or stray photo's pill: how far its
+// photos are off the folder's date, from the numbers mismatchLine words ("~5 years early",
 // "~3 months late", "12 days early", "1 day early").
 export function mismatchOff(f) {
+  if (f.reason === 'impossible') return 'No such date';
   const dir = f.from < f.folder_date ? 'early' : 'late';
   if (f.reason === 'utc') return `1 day ${dir}`;
   const n = Math.abs(monthsBetween(f.folder_date, f.from));
@@ -469,19 +539,15 @@ export function cameraMatches(f, c, days) {
   return c.from <= w.to && c.to >= w.from;
 }
 
-// FOLDER_GROUPS are a folder/date mismatch's groups (Finding.group), the most urgent first.
-export const FOLDER_GROUPS = [
-  { key: 'year', title: 'Wrong year', note: 'About a year or more off: a mistyped year, or a camera clock that was reset.' },
-  { key: 'month', title: 'Wrong month', note: 'A month or more off: usually a mistyped month.' },
-  { key: 'days', title: 'Days off', note: 'Two to 31 days off: a typo, or a trip filed under its last day.' },
-  { key: 'utc', title: 'Off by one day (UTC)', note: "Named after the photos' UTC date, as an iPhone's file names give it. Quick to fix, and the least urgent." },
-];
+// openGroups is the groups of a check's summary with open findings: [{ key, title, note, n }].
+export function openGroups(sum, groups = CHECKS[sum?.id]?.groups ?? []) {
+  return groups.filter((x) => sum?.groups?.[x.key] > 0).map((x) => ({ ...x, n: sum.groups[x.key] }));
+}
 
-// groupCounts is a summary's open folders by group: "Wrong year 2 · Off by one day (UTC) 140", or ''.
-export function groupCounts(sum) {
-  const g = sum?.groups ?? {};
+// groupCounts words them: "Wrong year 2 · Off by one day (UTC) 140", or ''.
+export function groupCounts(sum, groups) {
   // No-break spaces keep each label and its count on one line.
-  return FOLDER_GROUPS.filter((x) => g[x.key] > 0).map((x) => `${x.title} ${formatCount(g[x.key])}`.replaceAll(' ', '\u00a0')).join(' · ');
+  return openGroups(sum, groups).map((x) => `${x.title} ${formatCount(x.n)}`.replaceAll(' ', '\u00a0')).join(' · ');
 }
 
 // mismatchGroups splits folder/date findings into FOLDER_GROUPS' sections, furthest off first
@@ -496,11 +562,34 @@ export function mismatchGroups(findings) {
   return sections.filter((sec) => sec.findings.length);
 }
 
+// strayOff is the header line of a folder's stray photos: "4 of 13 dated files",
+// and whether every dated file is off.
+export function strayOff(f) {
+  return { text: `${formatCount(f.outside)} of ${plural(f.total, 'dated file', 'dated files')}`, every: f.outside === f.total };
+}
+
+// strayFits words a stray photo's suggested folder: { best: its path ('' = none),
+// also: how many others fit, or which one }.
+export function strayFits(f) {
+  const [best, ...rest] = f.fits ?? [];
+  if (!best) return { best: '', also: '' };
+  const also = rest.length === 1 ? `${leaf(rest[0])} also covers this date` : rest.length ? `${formatCount(rest.length)} other folders also cover this date` : '';
+  return { best: `${bare(best)}/`, also };
+}
+
+// strayWhere says where in its folder a stray photo is when that isn't
+// plain from its name: "In Capture/", and the copies of it there.
+export function strayWhere(f) {
+  const [first, ...copies] = f.members.map((m) => m.rel_path.slice(f.folder.length + 1));
+  const sub = first.slice(0, first.lastIndexOf('/') + 1);
+  return [sub && `In ${sub}`, copies.length && `Also here as ${joinList(copies)}`].filter(Boolean).join(' · ');
+}
+
 // reviewPhotos is every thumbnail a check's list shows, in the order it shows
 // them, as the full-screen viewer (Lightbox) steps through them (MYPR-616):
 // each a finding's member with its name, and key (photoKey) to find it again.
 // Duplicates show one thumbnail per file, its copies being the same photo.
-// folded: the Bad capture dates folders folded away, whose photos aren't shown.
+// folded: the Bad capture dates and Stray photos folders folded away, whose photos aren't shown.
 export const photoKey = (f, m) => `${f.id}/${m.rel_path}`;
 export function reviewPhotos(id, findings, folded = new Set()) {
   let shown; // [finding, its members shown]
@@ -512,6 +601,7 @@ export function reviewPhotos(id, findings, folded = new Set()) {
       shown = groupByFolder(findings).flatMap((g) => g.findings.map((f) => [f, f.members.slice(0, 1)]));
       break;
     case 'bad_dates':
+    case 'stray_photos':
       shown = groupByFolder(findings).filter((g) => !folded.has(g.folder)).flatMap((g) => g.findings.map((f) => [f, f.members.slice(0, 1)]));
       break;
     case 'broken':
@@ -536,6 +626,16 @@ export const leadOf = (meta, changes, actions = []) =>
 
 // handledCount is what the check's findings no longer list as open: quarantined, dismissed or fixed.
 export const handledCount = (sum) => (sum?.resolved ?? 0) + (sum?.dismissed ?? 0) + (sum?.fixed ?? 0);
+
+// handledLine words them: "3 quarantined, 1 dismissed". A check that can't
+// quarantine doesn't mention it.
+export function handledLine(sum) {
+  const parts = [];
+  if (CHECKS[sum.id]?.quarantine || sum.resolved) parts.push(`${formatCount(sum.resolved ?? 0)} quarantined`);
+  parts.push(`${formatCount(sum.dismissed ?? 0)} dismissed`);
+  if (sum.fixed) parts.push(`${formatCount(sum.fixed)} fixed`);
+  return parts.join(', ');
+}
 
 // cameraLines words a folder/date finding's cameras: ["GoPro HERO3: 63 files, 2010-01-21 – 2010-01-23", …].
 export function cameraLines(f) {
@@ -747,6 +847,13 @@ export function batchTitle(b) {
 
 // REWRITE_EXTS are the file types a shift rewrites (checks.shiftExts).
 const REWRITE_EXTS = new Set(['jpg', 'jpeg', 'heic', 'mp4', 'mov']);
+
+// mediaNoun is what to call files (each with its kind): photos, videos, or files when both.
+export function mediaNoun(files) {
+  const videos = files.filter((f) => f.kind === 'video').length;
+  if (!videos) return ['photo', 'photos'];
+  return videos === files.length ? ['video', 'videos'] : ['file', 'files'];
+}
 
 // setDateWhy says why a Bad capture dates finding's photo can't have its
 // date set ('' = it can): RAW files are never rewritten, and SD2NAS

@@ -14,7 +14,7 @@
   import {
     CHECKS, checkTitle, checkState, progressPercent, runProblem, groupByFolder, defaultKeep, removals, removalBytes,
     removalCount, actionToast, localDay, leadOf, handledCount, changeToast, bare, setDatePick, setDateNote, changeFindings, revertSteps,
-    FOLDER_GROUPS, reviewPhotos, photoKey, dirOf,
+    openGroups, handledLine, reviewPhotos, photoKey, dirOf,
   } from '../lib/checks.js';
   import SelectionBar from '../components/SelectionBar.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -23,6 +23,7 @@
   import BrokenList from '../components/review/BrokenList.svelte';
   import PairsList from '../components/review/PairsList.svelte';
   import DatesList from '../components/review/DatesList.svelte';
+  import StrayList from '../components/review/StrayList.svelte';
   import MismatchList from '../components/review/MismatchList.svelte';
   import FixedList from '../components/review/FixedList.svelte';
   import RenameFolderDialog from '../components/review/RenameFolderDialog.svelte';
@@ -239,10 +240,10 @@
   const nounN = (n) => plural(n, ...noun);
   const inSession = $derived(shown.filter((f) => selected.has(f.id) && f.capture_one).length);
 
-  // Folder/date mismatch: the summary's group counts as links to their sections (MismatchList's mmg-* ids).
-  const jumps = $derived(id === 'folder_dates' && sum?.groups ? FOLDER_GROUPS.filter((x) => sum.groups[x.key] > 0) : []);
+  // A check whose findings are grouped: the summary's group counts as links to their sections (the list's grp-* ids).
+  const jumps = $derived(sum ? openGroups(sum) : []);
   function jump(e, key) {
-    const el = document.getElementById(`mmg-${key}`);
+    const el = document.getElementById(`grp-${key}`);
     if (!el) return; // that section isn't on this tab: let the link do nothing
     e.preventDefault();
     el.scrollIntoView({ block: 'start' });
@@ -253,7 +254,7 @@
   // list's photos as they were when it opened: a refresh doesn't move it.
   // As on the Folder page, Back closes it.
   let viewing = $state([]); // reviewPhotos when the viewer opened
-  let folded = $state(new Set()); // Bad capture dates: the folders folded away (DatesList)
+  let folded = $state(new Set()); // Bad capture dates, Stray photos: the folders folded away
   let open = $state(-1); // index into viewing; -1 = none
   onMount(() => {
     if (history.state?.lightbox) history.back();
@@ -297,7 +298,7 @@
   <p class="sub">
     {#if sum?.last}
       {#if jumps.length}
-        {plural(sum.open, 'folder', 'folders')}:{' '}{#each jumps as x, i (x.key)}{#if i}{' · '}{/if}<a class="jump" href="#mmg-{x.key}" onclick={(e) => jump(e, x.key)}>{x.title}&nbsp;{formatCount(sum.groups[x.key])}</a>{/each}
+        {plural(sum.open, ...meta.unit)}:{' '}{#each jumps as x, i (x.key)}{#if i}{' · '}{/if}<a class="jump" href="#grp-{x.key}" onclick={(e) => jump(e, x.key)}>{x.title}&nbsp;{formatCount(x.n)}</a>{/each}
       {:else}
         {meta.summary ? meta.summary(sum, all) : plural(sum.open, ...meta.unit)}
       {/if}
@@ -370,11 +371,11 @@
         <p class="muted">Changes you make from the Open list show up here, each with Revert.</p>
       {:else if handledCount(sum) > 0}
         <h2>All {formatCount(handledCount(sum))} handled</h2>
-        <p class="muted">{formatCount(sum.resolved)} quarantined, {formatCount(sum.dismissed)} dismissed{sum.fixed ? `, ${formatCount(sum.fixed)} fixed` : ''}.</p>
+        <p class="muted">{handledLine(sum)}.</p>
         {#if sum.resolved}<a class="btn" href="/archive/checks/quarantine">Open quarantine →</a>{/if}
         {#if sum.dismissed}<button class="btn" onclick={() => (chip = 'dismissed')}>See dismissed →</button>{/if}
       {:else}
-        <h2>No {meta.title.toLowerCase()} found</h2>
+        <h2>{meta.empty}</h2>
         <p class="muted">Last run {formatWhen(sum.last.finished_at)} checked {plural(sum.last.checked, 'file', 'files')}.</p>
       {/if}
     </div>
@@ -411,6 +412,9 @@
       {:else if id === 'bad_dates'}
         <DatesList {groups} {selected} ontoggle={toggle} onselect={setSelected} ondismiss={shownChip === 'dismissed' ? null : dismissIds}
           onopen={shownChip === 'dismissed' ? openIds : null} onsetdate={setDate ? openSetDate : null} onview={view} bind:folded />
+      {:else if id === 'stray_photos'}
+        <StrayList {groups} {selected} ontoggle={toggle} onselect={setSelected} ondismiss={shownChip === 'dismissed' ? null : dismissIds}
+          onopen={shownChip === 'dismissed' ? openIds : null} onview={view} bind:folded />
       {:else if id === 'folder_dates'}
         <MismatchList findings={shown} {selected} ontoggle={toggle} actions={checkActions} onaction={shownChip === 'open' || shownChip === 'possible' ? openAction : null}
           onopen={shownChip === 'dismissed' ? openIds : null} days={sum?.options?.span_days} onview={view} />

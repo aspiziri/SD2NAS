@@ -161,11 +161,18 @@ Labels in `{braces}` are computed. "→" means it navigates.
 | DatesList | Open folder again | Dismissed tab | folder card header, right |
 | DatesList | row tick | always | row |
 | DatesList | Open again | Dismissed tab | row action column |
-| DatesList | Set date… | Open tab, changes on, eligible photo | row action column |
+| DatesList | Set date… | Open tab, changes on, eligible photo or video | row action column |
+| StrayList | folder checkbox (tri-state) | always | folder card header |
+| StrayList | fold button (name, chevron) | always | folder card header |
+| StrayList | Dismiss folder | Open tab | folder card header, right |
+| StrayList | Open folder again | Dismissed tab | folder card header, right |
+| StrayList | row tick | always | row |
+| StrayList | Copy (suggested folder) | Open tab, a folder fits | row action column |
+| StrayList | Open again | Dismissed tab | row action column |
 | MismatchList | row tick | always | folder card header |
-| MismatchList | Shift times… | changes on, has dated cameras | card footer, right |
-| MismatchList | Rename folder… | changes on | card footer, left |
-| MismatchList | Copy (suggested name) | changes off | card footer, left |
+| MismatchList | Shift times… | changes on, has dated cameras, folder date exists | card footer, right |
+| MismatchList | Rename folder… | changes on, has a suggested name | card footer, left |
+| MismatchList | Copy (suggested name) | changes off, has a suggested name | card footer, left |
 | MismatchList | Open again | Dismissed tab | card footer, right |
 | PairsList | folder checkbox (tri-state) | always | folder card header |
 | PairsList | pair tick | always | pair card top row |

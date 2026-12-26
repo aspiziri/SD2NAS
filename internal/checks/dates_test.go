@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -34,11 +35,24 @@ func TestFolderOf(t *testing.T) {
 		{"Archive/2007-09-31 - Random Party/a.jpg", "Archive/2007-09-31 - Random Party", "2007-09-31", 31, true},
 		{"Archive/Scans/a.jpg", "", "", 0, false},
 		{"Archive/2019-13-01 - x/a.jpg", "", "", 0, false},
+		{"Archive/2021-22 - Season/2021-11-03 - Game/a.jpg", "Archive/2021-22 - Season/2021-11-03 - Game", "2021-11-03", 3, true},
 		{"Archive/a.jpg", "", "", 0, false},
 	} {
 		df, ok := folderOf(c.rel)
 		if ok != c.ok || df.path != c.path || df.prefix != c.prefix || df.day != c.day {
 			t.Errorf("folderOf(%q) = %+v, %v", c.rel, df, ok)
+		}
+	}
+	for rel, impossible := range map[string]bool{"Archive/2019-13-01 - x/a.jpg": true, "Archive/2019-05-32/a.jpg": true, "Archive/2019-13/a.jpg": true,
+		"Archive/2007-09-31 - x/a.jpg": false, "Archive/2020-12-00/a.jpg": false} {
+		if df, ok := anyFolderOf(rel); !ok || df.impossible != impossible {
+			t.Errorf("anyFolderOf(%q) = %+v, %v", rel, df, ok)
+		}
+	}
+	for _, rel := range []string{"Archive/2019-00-15 - x/a.jpg", // month 00
+		"Archive/2019-20 - Season/a.jpg", "Archive/2012-13 - Hockey/a.jpg", "Archive/2015-18 - College/a.jpg"} { // ranges of years
+		if df, ok := anyFolderOf(rel); ok {
+			t.Errorf("anyFolderOf(%q) = %+v; want no date", rel, df)
 		}
 	}
 	df, _ := folderOf("Archive/2007-09-31 - Random Party/a.jpg")
@@ -259,4 +273,95 @@ func TestFolderDatesUTC(t *testing.T) {
 func leafOf(p string) string {
 	df, _ := folderOf(p + "/x.jpg")
 	return df.name
+}
+
+func TestFolderDatesImpossible(t *testing.T) {
+	e := newEnv(t)
+	e.putDated("Archive/2019-13-01 - Typo/a.jpg", "Canon", "2019-01-13 12:00:00") // one file is enough
+	e.putDated("Archive/2019-13-01 - Typo/b.jpg", "Canon", "2019-01-14 12:00:00")
+	e.putDated("Archive/2020/2020-15 - Month/a.jpg", "", "2020-05-02 12:00:00")
+	e.archive("Archive/2018-05-32 - Scans/a.png", png("IEND"), 0) // no date in any of its files
+	// Handled on purpose, or no date at all.
+	e.putDated("Archive/2007-09-31 - Party/a.jpg", "", "2007-10-01 12:00:00")
+	e.putDated("Archive/2020-12-00/a.jpg", "", "2020-12-05 12:00:00")
+	e.putDated("Archive/2019-00 - Unknown/a.jpg", "", "2019-03-05 12:00:00")
+	e.putDated("Archive/2019-00-15 - Unknown/a.jpg", "", "2019-03-05 12:00:00")
+	e.putDated("Archive/2019-20 - Season/a.jpg", "", "2019-11-05 12:00:00")
+	e.putDated("Archive/2012-13 - Hockey/a.jpg", "", "2012-11-05 12:00:00")
+	e.putDated("Archive/2015-18 - College/a.jpg", "", "2015-11-05 12:00:00")
+	sum := e.run(CheckFolderDates)
+	got := map[string]Finding{}
+	for _, f := range e.findings(CheckFolderDates, catalog.FindingOpen) {
+		got[fileOf(f.Key)] = f
+	}
+	if len(got) != 3 || sum.Groups[groupImpossible] != 3 || sum.Last.Checked != 6 {
+		t.Fatalf("findings = %+v, groups %v, checked %d", got, sum.Groups, sum.Last.Checked)
+	}
+	f := got["2019-13-01 - Typo"]
+	if f.Reason != folderImpossible || f.Group != groupImpossible || f.FolderDate != "2019-13-01" || f.Suggest != "2019-01-13 - Typo" ||
+		f.From != "2019-01-13" || f.To != "2019-01-14" || f.Total != 2 || len(f.Samples) != 2 || len(f.Cameras) != 1 {
+		t.Errorf("month 13 = %+v", f)
+	}
+	if f := got["2020-15 - Month"]; f.Suggest != "2020-05 - Month" {
+		t.Errorf("a month folder suggests %q", f.Suggest)
+	}
+	if f := got["2018-05-32 - Scans"]; f.Suggest != "" || f.From != "" || f.Total != 0 || len(f.Samples) != 1 {
+		t.Errorf("no dated file = %+v", f)
+	}
+	// Rename folder takes it, and a revert brings it back.
+	ops := e.engine()
+	in, _ := json.Marshal(RenameFolderInput{Date: "2019-01-13", Title: "Typo"})
+	cs, err := ops.Preview(t.Context(), ActionRenameFolder, f.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := ops.Apply(t.Context(), cs.ID); err != nil || res.Done != 1 || !e.exists("Archive/2019-01-13 - Typo/a.jpg") {
+		t.Fatalf("apply: %+v, %v", res, err)
+	}
+	if sum := e.run(CheckFolderDates); sum.Open != 2 || sum.Fixed != 1 {
+		t.Errorf("after the rename: %+v", sum)
+	}
+	if res, err := ops.Revert(t.Context(), cs.ID); err != nil || res.Done != 1 || !e.exists("Archive/2019-13-01 - Typo/a.jpg") {
+		t.Errorf("revert: %+v, %v", res, err)
+	}
+	// The new name still has to be a real date.
+	bad, _ := json.Marshal(RenameFolderInput{Date: "2019-13-02", Title: "Typo"})
+	if _, err := ops.Preview(t.Context(), ActionRenameFolder, f.ID, bad); err == nil {
+		t.Error("renamed to another date that can't exist")
+	}
+}
+
+// videoAt is an MP4 whose header says at (zero: no date).
+func videoAt(t *testing.T, at time.Time) []byte {
+	t.Helper()
+	s := mediatest.VideoSpec{Timescale: 1000, Duration: 2000, Width: 64, Height: 48, MediaTimescale: 30, SampleCount: 60, SampleDelta: 1}
+	if !at.IsZero() {
+		s.CreationTime = uint64(at.Unix() + 2082844800) // seconds since 1904
+	}
+	b, err := mediatest.MP4(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestBadDatesVideos(t *testing.T) {
+	e := newEnv(t)
+	at := func(y int) time.Time { return time.Date(y, 7, 4, 12, 0, 0, 0, time.Local) }
+	future := e.archive(lake19+"/future.mp4", videoAt(t, at(2031)), 0)
+	reset := e.archive(lake19+"/reset.MOV", videoAt(t, at(2001)), 0)
+	e.archive(lake19+"/fine.mp4", videoAt(t, at(2019)), 0)
+	e.archive("Archive/2002-07-04 - Old/old.mp4", videoAt(t, at(2002)), 0)
+	e.archive(lake19+"/undated.mp4", videoAt(t, time.Time{}), 0) // never listed
+	sum := e.run(CheckBadDates)
+	got := map[string]Finding{}
+	for _, f := range e.findings(CheckBadDates, catalog.FindingOpen) {
+		got[f.Key] = f
+	}
+	if len(got) != 2 || got[future].Reason != dateFuture || got[reset].Reason != dateReset || got[reset].Members[0].Capture != "2001-07-04T12:00:00" {
+		t.Fatalf("findings = %+v", got)
+	}
+	if sum.Last.Checked != 4 {
+		t.Errorf("checked %d; the undated video has no date to judge", sum.Last.Checked)
+	}
 }

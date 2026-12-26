@@ -59,8 +59,12 @@ type Finding struct {
 	Suggest    string   `json:"suggest,omitempty"`
 	Samples    []Member `json:"samples,omitempty"`
 	OffsetDays int      `json:"offset_days,omitempty"` // how many days the folder's date is off From
-	Group      string   `json:"group,omitempty"`       // year | month | days | utc: how urgent; Summary.Groups counts them
+	Group      string   `json:"group,omitempty"`       // impossible | year | month | days | utc: how urgent; Summary.Groups counts them
 	Cameras    []Camera `json:"cameras,omitempty"`     // the folder's dated files by camera: is the name wrong, or one camera's clock?
+
+	// stray photos (with FolderDate, From, OffsetDays; Outside and Total count
+	// the folder's strays and its dated files): the folders the file fits, best first
+	Fits []string `json:"fits,omitempty"`
 
 	// old file names: the folder's files by tier (MYPR-587)
 	Names *NameCounts `json:"names,omitempty"`

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   countLabel, countClass, checkState, statusPill, runProblem, phaseSteps, progressPercent, progressLine,
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, copyLines, removals, removalBytes, removalCount,
-  brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, brokenOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
+  checkSections, orderedChecks, openGroups, handledLine, strayOff, strayFits, strayWhere, mediaNoun, brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, brokenOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
   mismatchOff, folderWindow, cameraMatches, reviewPhotos, photoKey,
 } from './checks.js';
 
@@ -186,8 +186,8 @@ test('folder/date mismatch groups', () => {
   assert.equal(mismatchLine({ outside: 5, total: 5, from: '2014-08-05', to: '2014-08-05', folder_date: '2014-07-04', offset_days: 32 }), "5 of 5 photos were taken 2014-08-05, 32 days after the folder's date.");
   assert.equal(mismatchLine({ outside: 5, total: 5, from: '2021-01-09', to: '2021-01-09', folder_date: '2020-12', offset_days: 39 }), '5 of 5 photos were taken 2021-01-09.');
   const nb = (t) => t.replaceAll(' ', '\u00a0');
-  assert.equal(groupCounts({ groups: { utc: 140, year: 2, days: 1 } }), [nb('Wrong year 2'), nb('Days off 1'), nb('Off by one day (UTC) 140')].join(' · '));
-  assert.equal(groupCounts({ groups: {} }), '');
+  assert.equal(groupCounts({ id: 'folder_dates', groups: { utc: 140, year: 2, days: 1 } }), [nb('Wrong year 2'), nb('Days off 1'), nb('Off by one day (UTC) 140')].join(' · '));
+  assert.equal(groupCounts({ id: 'folder_dates', groups: {} }), '');
   assert.equal(groupCounts({}), '');
   assert.equal(CHECKS.folder_dates.summary({ open: 3, groups: { utc: 2, month: 1 } }), `3 folders: ${nb('Wrong month 1')} · ${nb('Off by one day (UTC) 2')}`);
   assert.equal(CHECKS.folder_dates.summary({ open: 1 }), '1 folder');
@@ -196,7 +196,65 @@ test('folder/date mismatch groups', () => {
   const secs = mismatchGroups([f(1, 'utc', 1, 'Archive/b'), f(2, 'days', 5), f(3, 'year', 400), f(4, 'year', 800), f(5, 'utc', 1, 'Archive/a'), f(6, undefined, 0)]);
   assert.deepEqual(secs.map((s) => s.key), ['year', 'days', 'utc', '']);
   assert.deepEqual(secs.map((s) => s.findings.map((x) => x.id)), [[4, 3], [2], [5, 1], [6]]);
-  assert.deepEqual(FOLDER_GROUPS.map((g) => g.key), ['year', 'month', 'days', 'utc']);
+  assert.deepEqual(FOLDER_GROUPS.map((g) => g.key), ['impossible', 'year', 'month', 'days', 'utc']);
+  // Any check with groups can use them; one without has none.
+  assert.deepEqual(openGroups({ id: 'folder_dates', groups: { utc: 1, impossible: 2 } }).map((x) => [x.key, x.n]), [['impossible', 2], ['utc', 1]]);
+  assert.deepEqual(openGroups({ id: 'broken', groups: { utc: 1 } }), []);
+});
+
+test('a folder date that cannot exist', () => {
+  const f = { reason: 'impossible', group: 'impossible', folder: 'Archive/2019-13-01 - Typo', folder_date: '2019-13-01', suggest: '2019-01-13 - Typo', total: 4, outside: 4, from: '2019-01-13', to: '2019-01-14' };
+  assert.equal(mismatchLine(f), 'There is no month 13. Its photos were taken 2019-01-13 – 2019-01-14.');
+  assert.equal(mismatchLine({ ...f, folder_date: '2019-05-32', total: 1, to: f.from }), 'There is no day 32. Its photo was taken 2019-01-13.');
+  assert.equal(mismatchLine({ reason: 'impossible', folder_date: '2019-15' }), 'There is no month 15.');
+  assert.equal(mismatchOff(f), 'No such date');
+  assert.equal(mismatchGroups([{ ...f, id: 2, group: 'year' }, { ...f, id: 1 }])[0].key, 'impossible');
+});
+
+test('checks under their sections, in the order the pages list them', () => {
+  // The server's order is the nightly queue's.
+  const sums = ['heic_jpg', 'duplicates', 'broken', 'bad_dates', 'folder_dates', 'stray_photos', 'old_names'].map((id) => ({ id }));
+  assert.deepEqual(checkSections(sums).map((s) => [s.title, s.checks.map((c) => c.id)]), [
+    ['Damaged or missed files', ['broken']],
+    ['Dates and folders', ['bad_dates', 'folder_dates', 'stray_photos']],
+    ['Duplicates and names', ['heic_jpg', 'duplicates', 'old_names']],
+  ]);
+  assert.deepEqual(orderedChecks(sums).map((c) => c.id), Object.keys(CHECKS));
+  // A check this UI doesn't know is still listed, last; a section with none isn't shown.
+  assert.deepEqual(checkSections([{ id: 'new_one' }, { id: 'duplicates' }]).map((s) => s.checks.map((c) => c.id)), [['duplicates', 'new_one']]);
+  assert.deepEqual(checkSections(undefined), []);
+  for (const [id, c] of Object.entries(CHECKS)) assert.match(c.empty, /^No \S/, id);
+});
+
+test('handledLine leaves quarantine out of a check that only dismisses', () => {
+  assert.equal(handledLine({ id: 'stray_photos', resolved: 0, dismissed: 3 }), '3 dismissed');
+  assert.equal(handledLine({ id: 'folder_dates', dismissed: 1, fixed: 2 }), '1 dismissed, 2 fixed');
+  assert.equal(handledLine({ id: 'broken', resolved: 0, dismissed: 1200 }), '0 quarantined, 1,200 dismissed');
+});
+
+test('stray photos', () => {
+  const lake = 'Archive/2019/2019-08-10 - Lake';
+  const f = { id: 1, reason: 'stray', folder: lake, folder_date: '2019-08-10', from: '2015-07-04', offset_days: 1498, outside: 4, total: 13,
+    members: [{ rel_path: `${lake}/IMG_0101.JPG` }], fits: ['Archive/2015/2015-07-04 - BBQ', 'Archive/2015/2015-07 - misc'] };
+  assert.equal(mismatchOff(f), '~4 years early');
+  assert.equal(mismatchOff({ ...f, folder_date: '2017-03-11', from: '2016-03-11', offset_days: 365 }), '~1 year early');
+  assert.equal(mismatchOff({ ...f, from: '2019-09-20', offset_days: 41 }), '41 days late');
+  assert.deepEqual(strayOff(f), { text: '4 of 13 dated files', every: false });
+  assert.deepEqual(strayOff({ outside: 1, total: 1 }), { text: '1 of 1 dated file', every: true });
+  assert.deepEqual(strayFits(f), { best: '2015/2015-07-04 - BBQ/', also: '2015-07 - misc also covers this date' });
+  assert.equal(strayFits({ fits: ['Archive/a', 'Archive/b', 'Archive/c'] }).also, '2 other folders also cover this date');
+  assert.deepEqual(strayFits({ fits: ['Archive/a'] }), { best: 'a/', also: '' });
+  assert.deepEqual(strayFits({}), { best: '', also: '' });
+  assert.equal(strayWhere(f), '');
+  assert.equal(strayWhere({ ...f, members: [{ rel_path: `${lake}/Capture/a.jpg` }, { rel_path: `${lake}/a copy.jpg` }] }), 'In Capture/ · Also here as a copy.jpg');
+  assert.equal(CHECKS.stray_photos.summary({ open: 8 }, [{ folder: 'a' }, { folder: 'b' }]), '8 files in 2 folders');
+  assert.deepEqual(reviewPhotos('stray_photos', [f, { ...f, id: 2, folder: 'Archive/x' }], new Set([lake])).map((p) => p.key), [`2/${lake}/IMG_0101.JPG`]);
+});
+
+test('mediaNoun', () => {
+  assert.deepEqual(mediaNoun([{ kind: 'image' }, { kind: 'raw' }]), ['photo', 'photos']);
+  assert.deepEqual(mediaNoun([{ kind: 'video' }]), ['video', 'videos']);
+  assert.deepEqual(mediaNoun([{ kind: 'video' }, { kind: 'image' }]), ['file', 'files']);
 });
 
 test('Rename folder helpers mirror the Go planner', async () => {

@@ -52,6 +52,15 @@ details.set[open] > summary { margin-bottom: 0; }
 .review .group.folded .chev { transform: rotate(-90deg); }
 .dgrid .when { color: var(--text); }
 
+/* Stray photos (MYPR-652): Bad capture dates' cards, with the folder each file fits. */
+.tgrid { grid-template-columns: var(--hit) 60px minmax(0, 1fr) 160px 130px minmax(0, 1.3fr); }
+.tgrid .when { color: var(--text); }
+.tgrid .where, .tgrid .also { display: block; overflow-wrap: anywhere; }
+.tgrid .sugg { display: flex; align-items: center; justify-content: space-between; gap: 2px 8px; }
+.tgrid .sugg .p { min-width: 0; overflow-wrap: anywhere; }
+.tgrid .sugg .to { color: var(--text); }
+.review .card-head .line .warnline { color: var(--warn); }
+
 /* Folder/date mismatch: section titles, then one card per folder (strip | camera table). */
 .mmgroup { scroll-margin-top: 64px; }
 .mmgroup:first-child .sec { margin-top: 0; }
@@ -145,10 +154,11 @@ table.cams .st.ok { color: var(--ok); }
   details.set > summary { margin-left: 0; }
   .chk .card-head .acts { flex-direction: row-reverse; justify-content: flex-end; }
   /* Rows: tick | thumbnail | everything else stacked under the name, in source order. */
-  .dgrid, .dupgrid, .bgrid { grid-template-columns: var(--hit) 64px minmax(0, 1fr); row-gap: 2px; padding-top: 8px; padding-bottom: 8px; align-items: start; }
-  .dgrid > :nth-child(n+3), .dupgrid > :nth-child(n+3), .bgrid > :nth-child(n+3) { grid-column: 3; }
-  .dgrid .rthumb, .dupgrid .rthumb, .bgrid .rthumb { width: 64px; margin-top: 0; }
-  .dgrid .lpick, .bgrid .lpick { min-height: var(--hit); align-self: start; }
+  .dgrid, .dupgrid, .bgrid, .tgrid { grid-template-columns: var(--hit) 64px minmax(0, 1fr); row-gap: 2px; padding-top: 8px; padding-bottom: 8px; align-items: start; }
+  .dgrid > :nth-child(n+3), .dupgrid > :nth-child(n+3), .bgrid > :nth-child(n+3), .tgrid > :nth-child(n+3) { grid-column: 3; }
+  .dgrid .rthumb, .dupgrid .rthumb, .bgrid .rthumb, .tgrid .rthumb { width: 64px; margin-top: 0; }
+  .dgrid .lpick, .bgrid .lpick, .tgrid .lpick { min-height: var(--hit); align-self: start; }
+  .tgrid .lpick, .tgrid .rthumb { grid-row: 1 / span 4; } /* so the date sits right under the name */
   .review .card-row .end { justify-content: flex-start; justify-self: start; }
   .review .card-row .end .rowact { padding-left: 0; }
   .dupgrid .file, .bgrid .file { padding: 0; }

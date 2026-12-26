@@ -5,7 +5,7 @@
   import { live } from '../lib/live.svelte.js';
   import { formatBytes, formatWhen } from '../lib/format.js';
   import { plural } from '../lib/messages.js';
-  import { checkTitle, countLabel, countClass, checkState, nightlyLine, groupCounts } from '../lib/checks.js';
+  import { checkTitle, countLabel, countClass, checkState, nightlyLine, groupCounts, orderedChecks } from '../lib/checks.js';
   import Icon from './Icon.svelte';
 
   let loaded = $state(null); // GET /api/checks until the stream has spoken
@@ -15,6 +15,7 @@
     return () => ctl.abort();
   });
   const st = $derived(live.checks.version !== 0 ? live.checks : loaded);
+  const checks = $derived(orderedChecks(st?.checks));
   const lastRun = $derived(
     (st?.checks ?? []).map((c) => c.last?.finished_at).filter(Boolean).sort((a, b) => new Date(a) - new Date(b)).at(-1) ?? '',
   );
@@ -29,7 +30,7 @@
   <div class="card flush">
     <div class="cols sumgrid" aria-hidden="true"><span>Check</span><span class="num">Open</span><span>Last run</span><span></span></div>
     <ul class="sum">
-      {#each st.checks as c (c.id)}
+      {#each checks as c (c.id)}
         {@const state = checkState(st, c.id)}
         <li>
           <a class="card-row sumgrid" href="/archive/checks/{c.id}">
@@ -56,7 +57,7 @@
           Quarantine is empty.
         {/if}
       </div>
-      <div>{nightlyLine(st.checks)}{#if lastRun}{' '}Last run {formatWhen(lastRun)}.{/if}</div>
+      <div>{nightlyLine(checks)}{#if lastRun}{' '}Last run {formatWhen(lastRun)}.{/if}</div>
     </div>
   </div>
 {/if}
