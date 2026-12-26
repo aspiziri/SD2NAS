@@ -164,8 +164,8 @@ type Summary struct {
 
 // Coverage is how much of the archive a check has read so far.
 type Coverage struct {
-	Files     int `json:"files"`               // silent damage: files under Archive/, copies included; damaged pictures: photos, each content once
-	Checked   int `json:"checked"`             // of those, read in full at least once since they were indexed; photos with a result
+	Files     int `json:"files"`               // silent damage: files under Archive/, copies included; damaged pictures, GPS clock: photos, each content once
+	Checked   int `json:"checked"`             // of those, read in full at least once since they were indexed; photos with a result; photos whose header was read for GPS time
 	Unchecked int `json:"unchecked,omitempty"` // damaged pictures: of Checked, photos SD2NAS can't decode (format, size, time)
 	Skipped   int `json:"skipped,omitempty"`   // damaged pictures: photos an error kept from being checked when last tried
 	Disk      int `json:"disk,omitempty"`      // damaged pictures: of Skipped, those only a run of Silent damage can clear
@@ -221,6 +221,7 @@ type Service struct {
 	decoder PictureDecoder
 	removed func([]string)
 	hash    func(context.Context, string) (string, error) // media.HashFileContext; a seam for tests
+	header  func(string) (header, error)                  // readHeader; likewise
 	readDir func(string) ([]os.DirEntry, error)           // os.ReadDir; likewise
 	now     func() time.Time
 	log     *slog.Logger
@@ -260,7 +261,7 @@ func New(cfg Config) (*Service, error) {
 		return nil, errors.New("checks: no photos root")
 	}
 	s := &Service{db: cfg.DB, photos: cfg.PhotosRoot, lock: cfg.Lock, held: cfg.Held, busy: cfg.Busy, thumbs: cfg.Thumbs, decoder: cfg.Decoder,
-		removed: cfg.Removed, hash: media.HashFileContext, readDir: os.ReadDir, now: cfg.Now, log: cfg.Log, rules: media.DefaultRules(),
+		removed: cfg.Removed, hash: media.HashFileContext, header: readHeader, readDir: os.ReadDir, now: cfg.Now, log: cfg.Log, rules: media.DefaultRules(),
 		wake: make(chan struct{}, 1), idleEvery: 2 * time.Second, listEvery: listEvery}
 	if s.now == nil {
 		s.now = time.Now
@@ -314,7 +315,7 @@ func New(cfg Config) (*Service, error) {
 // allChecks is every check in the order the nightly queue runs them: the
 // ones that read whole files last, so they hold up no other.
 func allChecks() []*check {
-	return []*check{heicJPGCheck(), duplicatesCheck(), brokenCheck(), badDatesCheck(), folderDatesCheck(), strayPhotosCheck(), oldNamesCheck(), unsupportedCheck(), silentDamageCheck(),
+	return []*check{heicJPGCheck(), duplicatesCheck(), brokenCheck(), badDatesCheck(), folderDatesCheck(), strayPhotosCheck(), gpsClockCheck(), oldNamesCheck(), unsupportedCheck(), silentDamageCheck(),
 		damagedPicturesCheck()}
 }
 
@@ -817,6 +818,8 @@ type run struct {
 	opts  map[string]any
 	res   *RunResult
 	metas map[string]catalog.AssetMeta // after the header pass
+	// diskErrs is how many files in a row the header pass got a disk error for.
+	diskErrs int
 	// paused is called while the run waits for the owner, an import or a promote.
 	paused func() error
 }

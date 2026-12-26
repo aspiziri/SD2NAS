@@ -258,10 +258,12 @@ func (r *run) folderFiles(assets []catalog.Asset, dayStartsAt time.Duration) map
 		}
 	}
 	for _, g := range out {
-		slices.SortFunc(g.dated, func(a, b datedFile) int { return strings.Compare(a.date+a.a.RelPath, b.date+b.a.RelPath) })
+		slices.SortFunc(g.dated, byDate)
 	}
 	return out
 }
+
+func byDate(a, b datedFile) int { return strings.Compare(a.date+a.a.RelPath, b.date+b.a.RelPath) }
 
 // finding is what Folder/date mismatch lists for the folder, if anything.
 func (g *folderFiles) finding(span int) (Finding, bool) {

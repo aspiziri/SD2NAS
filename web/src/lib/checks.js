@@ -13,6 +13,9 @@ export const SECTIONS = [
 // inFolders is a summary for a check with one finding per file: "8 files in 2 folders".
 const inFolders = (sum, findings) => `${plural(sum.open, 'file', 'files')} in ${plural(new Set(findings.map((f) => f.folder)).size, 'folder', 'folders')}`;
 
+// possibleOf ends a summary with how many of what is open is only possible.
+const possibleOf = (sum) => (!sum.possible ? '' : sum.possible < sum.open ? `, ${formatCount(sum.possible)} of them possible` : ', possible only');
+
 // FOLDER_GROUPS are a folder/date mismatch's groups (Finding.group), the most urgent first.
 export const FOLDER_GROUPS = [
   { key: 'impossible', title: 'Not a real date', note: "The date in the name can't exist, so SD2NAS can't compare the photos with it." },
@@ -35,6 +38,8 @@ export const SILENT_GROUPS = [
 // bad: its count is red and in the Archive badge: it may mean a lost photo.
 // partial: a run reads only part of the archive (sum.coverage says how much
 // so far), and a stopped run keeps what it read.
+// rereads: a run compares nothing until every photo's header is read, once
+// more after an update; sum.coverage says how far that is.
 // resumes: a run goes on where the last one stopped or ran out of time, and
 // its findings are listed while it runs (sum.coverage counts photos).
 export const CHECKS = {
@@ -82,7 +87,7 @@ export const CHECKS = {
     aside: 'In RAW files SD2NAS looks for blank gaps and checks the built-in preview, but it doesn’t open the RAW picture itself, so a RAW file that isn’t listed can still be damaged. HEIC photos are listed as possible at most. Videos aren’t checked. Thumbnails may have been made before the damage.',
     options: [{ key: 'minutes', type: 'int', min: 10, max: 1440, label: 'Stop a run after', suffix: 'minutes',
       help: 'It keeps what it has checked, and the next run carries on from there. With Run nightly on, that’s the next night. Time spent paused doesn’t count.' }],
-    summary: (sum) => plural(sum.open, 'photo', 'photos') + (!sum.possible ? '' : sum.possible < sum.open ? `, ${formatCount(sum.possible)} of them possible` : ', possible only'),
+    summary: (sum) => plural(sum.open, 'photo', 'photos') + possibleOf(sum),
   },
   unsupported_formats: {
     section: 'files',
@@ -140,6 +145,22 @@ export const CHECKS = {
     headers: true,
     lead: 'Each file’s own date falls outside the dates its folder’s name covers. Where another folder fits, its path is shown so you can move the file yourself, then rescan the archive. How many days a folder covers is set under Folder/date mismatch. Dismiss the files that belong where they are.',
     summary: inFolders,
+  },
+  gps_clock: {
+    section: 'dates',
+    title: 'GPS clock mismatch',
+    empty: 'No GPS clock mismatches found',
+    blurb: 'Cameras whose clock disagreed with GPS time. Only covers photos that carry GPS time.',
+    unit: ['camera', 'cameras'],
+    headers: true,
+    possible: true,
+    rereads: true,
+    // lead depends on the master switch (the findings' `changes`).
+    lead: ({ changes }) => `These cameras’ clocks disagree with the GPS time in the same photos by more than 5 minutes. A difference of whole hours is usually a time zone, so those are listed as possible. ${changes
+      ? 'Shift times… corrects a camera’s dates inside its files, and the Fixed tab can revert it. '
+      : 'Correcting them from here is off: turn on “Let SD2NAS change the archive” in Settings. '}Dismiss the ones that are right as they are.`,
+    aside: 'Older cameras don’t record a time zone. SD2NAS can’t notice when their clock is wrong by whole hours, and lists them as possible at most. Videos aren’t checked.',
+    summary: (sum) => plural(sum.open, 'camera', 'cameras') + possibleOf(sum),
   },
   heic_jpg: {
     section: 'names',
@@ -223,8 +244,9 @@ const nothingFound = (sum) => (partly(sum) ? 'Nothing found so far' : 'Nothing f
 // failed: the last run ended in an error, so it says nothing about the archive.
 const failed = (sum) => !!sum.last?.error && !sum.last.stopped;
 
-// cutShort: the last run was stopped before it listed anything. (What a
-// partial or resuming check found until then is listed.)
+// cutShort: the last run was stopped before it listed anything. Headers it had
+// yet to read may have been read since, by another check. (What a partial or
+// resuming check found until then is listed.)
 const cutShort = (sum) => !!sum.last?.stopped && !CHECKS[sum.id]?.partial && !CHECKS[sum.id]?.resumes;
 
 // noVerdict words a last run that can't say nothing was found; '' when it can.
@@ -291,10 +313,12 @@ export function runLine(sum, nightlyAt = '03:00') {
 
 // coverageLine is how much of the archive a partial check has read at least
 // once: "41,200 of 148,210 files checked at least once", '' for the others.
-// A resuming check says where it stopped, and nothing once it has read all.
+// A resuming check says where it stopped, and nothing once it has read all;
+// nor does one that rereads.
 export function coverageLine(sum) {
   const c = sum?.coverage;
   if (!c?.files) return '';
+  if (CHECKS[sum.id]?.rereads) return sum.last && partly(sum) ? `Read ${photosDone(c.checked, c.files)} for their GPS time so far. The next run reads the rest.` : '';
   if (CHECKS[sum.id]?.resumes) {
     const at = photosDone(c.checked, c.files);
     if (!unfinished(sum)) return sum.last && c.checked < c.files ? `${at} checked` : '';
@@ -325,16 +349,20 @@ export function uncheckedLine(sum) {
 // emptyTitle is a check's empty heading, "so far" while photos are left to
 // read. While it runs (running), how the run before ended doesn't matter.
 export function emptyTitle(sum, running = false) {
-  const { empty, resumes } = CHECKS[sum.id];
+  const { empty, resumes, rereads } = CHECKS[sum.id];
   if (!running && failed(sum)) return 'The last run failed';
-  if (!running && cutShort(sum)) return 'The last run was stopped';
-  return (resumes || unreadFolders(sum)) && partly(sum) ? `${empty} so far` : empty;
+  if (!running && cutShort(sum)) return rereads ? 'Not compared yet' : 'The last run was stopped';
+  return (resumes || rereads || unreadFolders(sum)) && partly(sum) ? `${empty} so far` : empty;
 }
 
 // emptyLine is what the page says under that heading.
 export function emptyLine(sum) {
   const c = sum.coverage;
-  if (cutShort(sum) || (failed(sum) && !c?.checked)) return 'Only a run that finishes can say whether there is anything to find.';
+  if (cutShort(sum) && CHECKS[sum.id]?.rereads) return 'A run compares the clocks once it has read every photo’s header.';
+  if (cutShort(sum) || (failed(sum) && !(c?.checked && !CHECKS[sum.id]?.rereads))) return 'Only a run that finishes can say whether there is anything to find.';
+  if (CHECKS[sum.id]?.rereads) {
+    return sum.last.checked ? `Compared ${plural(sum.last.checked, 'photo', 'photos')} with GPS time.` : 'None of the photos read carry GPS time.';
+  }
   if (c && CHECKS[sum.id]?.resumes) {
     const left = c.files - c.checked;
     return `Read ${plural(c.checked - (c.unchecked ?? 0), 'photo', 'photos')} and found no damage.${left > 0 ? ` ${formatCount(left)} ${left === 1 ? 'hasn’t' : 'haven’t'} been checked yet.` : ''}`;
@@ -374,14 +402,17 @@ export function unreadLine(sum) {
   return `${plural(n, 'file', 'files')} couldn’t be opened in the last run, so ${n === 1 ? 'it wasn’t' : 'they weren’t'} checked. Look at ${n === 1 ? 'its' : 'their'} permissions: SD2NAS’s log names ${n === 1 ? 'it' : 'them'} (on Unraid: Docker → SD2NAS → Logs).`;
 }
 
+// rereadStopped: what a stopped run read of the headers is kept.
+const rereadStopped = (sum) => cutShort(sum) && !!CHECKS[sum.id]?.rereads;
+
 // runProblem is the note for a run that failed or stopped; '' when it finished.
 // problemClass is its colour: nothing is lost when a partial check stops.
-export const problemClass = (sum) => (sum.last?.stopped && CHECKS[sum.id]?.partial ? '' : 'bad');
+export const problemClass = (sum) => (sum.last?.stopped && CHECKS[sum.id]?.partial || rereadStopped(sum) ? '' : 'bad');
 export function runProblem(sum) {
   const l = sum.last;
   if (!l) return '';
   const when = formatWhen(l.finished_at);
-  const kept = CHECKS[sum.id]?.resumes ? ' What it has checked is kept, and the next run carries on from there.'
+  const kept = rereadStopped(sum) ? ` What it read is kept.${sum.open + sum.dismissed > 0 ? ' The list is from the run before.' : ''}` : CHECKS[sum.id]?.resumes ? ' What it has checked is kept, and the next run carries on from there.'
     : sum.open + sum.dismissed > 0 ? ' The list is from the run before.' : '';
   if (failed(sum)) return `The last run failed at ${when}: ${l.error}${kept && !/[.?!]$/.test(l.error) ? '.' : ''}${kept}`;
   if (l.stopped && CHECKS[sum.id]?.resumes) return ''; // coverageLine says where it stopped
@@ -871,6 +902,53 @@ export function mismatchGroups(findings) {
   return sections.filter((sec) => sec.findings.length);
 }
 
+// clockAmount words a difference between two clocks: "1 h 12 min", "18 h", "1,974 days 3 h".
+export function clockAmount(secs) {
+  const min = Math.round(Math.abs(secs) / 60);
+  const days = Math.floor(min / 1440);
+  const h = Math.floor(min / 60) % 24;
+  const m = min % 60;
+  return [days && plural(days, 'day', 'days'), h && `${h} h`, m && !days && `${m} min`].filter(Boolean).join(' ').replaceAll(' ', '\u00a0');
+}
+
+// clockOff is a GPS clock finding's pill: "1 h 12 min ahead", "Possible · 1 h behind",
+// or, when its photos name no time zone, how far off the clock was at least.
+export function clockOff(f) {
+  const { seconds, least, again } = f.clock;
+  if (f.reason === 'no_zone') return `Possible · ${clockAmount(least)} or more off`;
+  return `${f.possible ? 'Possible · ' : ''}${f.reason === 'loose' && !again ? 'about ' : ''}${clockAmount(seconds)} ${seconds < 0 ? 'behind' : 'ahead'}`;
+}
+
+// CLOCK_WHY is why a difference from GPS time may not be the clock's.
+const CLOCK_WHY = {
+  zone: ': probably another time zone, not a wrong clock',
+  day: ': its date was set wrong, or it writes GPS time with the wrong date',
+  loose: ', but too few photos agree on the amount: probably old GPS positions, not a wrong clock',
+};
+
+// clockLine words a GPS clock finding: "38 of 64 photos carry GPS time. This
+// camera’s clock was 1 h 12 min ahead of it in 30 of them." After an earlier
+// shift it is about what that left: "After an earlier shift it was still …".
+// clock.again: they are off by what that shift corrected in the others.
+export function clockLine(f) {
+  const { seconds, least, gps, off, photos, after, rest, again } = f.clock;
+  const clock = after ? 'After an earlier shift, this camera’s clock was still' : 'This camera’s clock was';
+  const others = rest ? ` ${plural(rest, 'other is', 'others are')} off by another amount.` : '';
+  const some = off < gps ? ` in ${formatCount(off)} of them` : '';
+  const carry = `${formatCount(gps)} of ${plural(photos, 'photo', 'photos')} ${gps === 1 ? 'carries' : 'carry'} GPS time`;
+  if (f.reason === 'no_zone') return `${carry}, but no time zone. ${clock} ${clockAmount(seconds)} ${seconds < 0 ? 'behind' : 'ahead of'} UTC${some}, which fits no time zone, so it was probably wrong by ${clockAmount(least)} or more.${again ? ' The earlier shift corrected the same in other files.' : ''}${others}`;
+  const zone = Math.round(seconds / 900) * 900; // zones are quarter hours apart
+  const by = f.reason === 'zone' ? `${Math.abs(seconds - zone) < 60 ? 'exactly' : 'about'} ${clockAmount(zone)}` : `${f.reason === 'loose' && !again ? 'about ' : ''}${clockAmount(seconds)}`;
+  return `${carry}. ${clock} ${by} ${seconds < 0 ? 'behind' : 'ahead of'} it${some}${again ? ', the amount that shift corrected in other files' : CLOCK_WHY[f.reason] ?? ''}.${others}`;
+}
+
+// clockStuck says that Shift times can't correct any of a GPS clock finding's
+// photos; '' when it can.
+export function clockStuck(f) {
+  if (f.clock.shift !== 0) return '';
+  return `SD2NAS can’t shift ${f.clock.off === 1 ? 'this photo: it is a RAW file, or another' : 'these photos: they are RAW files, or others'} it never rewrites. Dismiss this to hide it.`;
+}
+
 // strayOff is the header line of a folder's stray photos: "4 of 13 dated files",
 // and whether every dated file is off.
 export function strayOff(f) {
@@ -945,6 +1023,7 @@ export function reviewPhotos(id, findings, folded = new Set()) {
     case 'folder_dates':
       shown = mismatchGroups(findings).flatMap((sec) => sec.findings.map((f) => [f, f.samples ?? []]));
       break;
+    case 'gps_clock':
     case 'old_names':
       shown = findings.map((f) => [f, f.samples ?? []]);
       break;
@@ -1129,7 +1208,7 @@ export function renameGroups(steps) {
   return out;
 }
 
-// shownSteps caps a change's steps for a card or a dialog: { shown, more }.
+// shownSteps caps a change's steps for a card or a dialog (max Infinity: all of them): { shown, more }.
 export function shownSteps(steps, max = 6) {
   const list = steps ?? [];
   return { shown: list.slice(0, max), more: Math.max(0, list.length - max) };
@@ -1157,6 +1236,23 @@ export function shiftCameraLine(c) {
   const left = c.files.length - c.shiftable;
   const n = left ? `${c.shiftable} of ${plural(c.files.length, 'file', 'files')}` : plural(c.files.length, 'file', 'files');
   return `${c.camera || 'Unknown camera'}: ${n}, ${range}`;
+}
+
+// noGPSLine says how many of the files a GPS clock shift moves have no GPS
+// time to go by; '' when none.
+export function noGPSLine(files) {
+  const n = (files ?? []).filter((f) => f.no_gps && !f.left).length;
+  if (!n) return '';
+  return `${plural(n, 'file has', 'files have')} no usable GPS time, so SD2NAS can’t tell whether ${n === 1 ? 'its' : 'their'} clock was right. ${n === 1 ? 'It is' : 'They are'} shifted with the others.`;
+}
+
+// clockAheadNote is what the dialog says above the files that a GPS clock
+// shift of secs moves, when the clock ran ahead (secs < 0): a right photo
+// taken long after its last GPS fix looks ahead just the same.
+export function clockAheadNote(secs) {
+  return secs < 0
+    ? "Check this list first. A photo whose time was already right can be in it, if it was taken long after the camera's last GPS fix."
+    : '';
 }
 
 // shiftLeft groups a plan's files left alone by reason: [{reason, n}].

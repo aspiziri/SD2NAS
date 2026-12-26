@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 )
@@ -120,5 +122,40 @@ func TestRecordRewriteRefusesAMovedFile(t *testing.T) {
 	}
 	if qs, _ := d.QuarantineFiles(ctx); len(qs) != 0 {
 		t.Errorf("quarantine: %+v", qs)
+	}
+}
+
+// Past steps are the renames that are done, and the rewrites that are done,
+// were skipped or were undone: only the last two leave the file as it was.
+func TestPastSteps(t *testing.T) {
+	d := openTest(t)
+	ctx := t.Context()
+	var steps []ChangeStep
+	for i, op := range []string{OpRename, OpRename, OpRename, OpRewrite, OpRewrite, OpRewrite, OpRewrite, OpRewrite} {
+		steps = append(steps, ChangeStep{Op: op, From: fmt.Sprintf("Archive/s/%d.jpg", i+1), To: fmt.Sprintf("Archive/s/n%d.jpg", i+1), SHA256: hexN(byte(i + 1)), Size: 1, Files: 1})
+	}
+	id, err := d.AddChangeset(ctx, Changeset{Action: "a", CheckID: "c", Title: "t", CreatedAt: t0, Steps: steps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, state := range []string{StepDone, StepSkipped, StepUndone, StepDone, StepSkipped, StepUndone, StepPending} { // the last stays planned
+		if err := d.SetStepState(ctx, id, i+1, StepPlanned, state, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past, err := d.PastSteps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range past {
+		if p.Changeset != id || p.Action != "a" {
+			t.Errorf("step of changeset %d, action %q", p.Changeset, p.Action)
+		}
+		got = append(got, fmt.Sprintf("%s %s %v", p.Op, p.From, p.Done))
+	}
+	want := []string{OpRename + " Archive/s/1.jpg true", OpRewrite + " Archive/s/4.jpg true", OpRewrite + " Archive/s/5.jpg false", OpRewrite + " Archive/s/6.jpg false"}
+	if !slices.Equal(got, want) {
+		t.Errorf("past steps = %q, want %q", got, want)
 	}
 }

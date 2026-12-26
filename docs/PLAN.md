@@ -989,6 +989,7 @@ Implementation plan: `docs/plans/m7-polish.md`.
 - [x] Metadata pass and HEIC/JPG twins (same folder and name, confirmed by thumbnail dHash, HEIC kept)
 - [x] Bad capture dates and folder/date mismatch
 - [x] Stray photos: single files whose date doesn't fit their folder, with the folder they fit (MYPR-652)
+- [x] GPS clock mismatch: cameras whose clock disagrees with the GPS time in their photos, by folder, with Shift times (MYPR-652)
 - [x] Silent damage: re-reads a part of the archive on each run, and blocks "safe to format" while a card may hold the last good copy (MYPR-652)
 - [x] Damaged pictures: decodes every photo once per content, over as many runs as it takes, and lists those that can't be read all the way through (MYPR-652)
 - [ ] First run against the real archive (the owner's): note how long the first header pass takes for ~150k files

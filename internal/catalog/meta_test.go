@@ -13,7 +13,8 @@ func TestAssetMetaRoundTrip(t *testing.T) {
 	archivedAt(t, d, 6, "Staging/b/y.jpg", 0)
 	capture := time.Date(2017, 6, 18, 10, 0, 1, 0, time.Local)
 	m := AssetMeta{SHA256: sha, Reader: 2, ReadAt: t0, CaptureTime: capture, CaptureSource: "exif", Camera: "Apple iPhone 7",
-		Width: 4032, Height: 3024, Software: "11.2", Duration: 0}
+		Width: 4032, Height: 3024, Software: "11.2", Duration: 0,
+		GPSTime: time.Date(2017, 6, 18, 8, 0, 2, 0, time.UTC), TZOffset: "+02:00"}
 	if err := d.PutAssetMeta(ctx, m); err != nil {
 		t.Fatal(err)
 	}
@@ -31,11 +32,12 @@ func TestAssetMetaRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.DHash = "0123456789abcdef"
-	if !got.CaptureTime.Equal(capture) || got.Camera != m.Camera || got.Width != 4032 || got.Software != "11.2" || got.DHash != m.DHash || !got.ReadAt.Equal(t0) {
+	if !got.CaptureTime.Equal(capture) || got.Camera != m.Camera || got.Width != 4032 || got.Software != "11.2" || got.DHash != m.DHash || !got.ReadAt.Equal(t0) ||
+		!got.GPSTime.Equal(m.GPSTime) || got.TZOffset != "+02:00" {
 		t.Fatalf("meta = %+v", got)
 	}
 	all, err := d.AssetMetas(ctx)
-	if err != nil || len(all) != 1 || all[sha].Camera != m.Camera {
+	if err != nil || len(all) != 1 || all[sha].Camera != m.Camera || !all[sha].GPSTime.Equal(m.GPSTime) || all[sha].TZOffset != "+02:00" {
 		t.Fatalf("metas = %+v, %v; want only the archived one", all, err)
 	}
 	if _, err := d.AssetMetaOf(ctx, hexN(9)); !errors.Is(err, ErrNotFound) {
@@ -45,7 +47,8 @@ func TestAssetMetaRoundTrip(t *testing.T) {
 	if err := d.PutAssetMeta(ctx, AssetMeta{SHA256: sha, Reader: 3, ReadAt: t0, Camera: "Apple iPhone 8"}); err != nil {
 		t.Fatal(err)
 	}
-	if got, err = d.AssetMetaOf(ctx, sha); err != nil || got.Reader != 3 || got.Camera != "Apple iPhone 8" || got.Width != 0 || !got.CaptureTime.IsZero() || got.DHash != m.DHash {
+	if got, err = d.AssetMetaOf(ctx, sha); err != nil || got.Reader != 3 || got.Camera != "Apple iPhone 8" || got.Width != 0 || !got.CaptureTime.IsZero() ||
+		!got.GPSTime.IsZero() || got.TZOffset != "" || got.DHash != m.DHash {
 		t.Fatalf("re-read meta = %+v, %v; want the new read with the old dhash", got, err)
 	}
 }
@@ -71,4 +74,43 @@ func TestMetaToReadAndBatches(t *testing.T) {
 	if todo, _ := d.MetaToRead(ctx, 2); len(todo) != 2 {
 		t.Fatalf("after the failed batch: %d to read; want it rolled back", len(todo))
 	}
+}
+
+// A file known to be damaged isn't read again: what an older reader read
+// from it is from when it was whole. One never read is read.
+func TestMetaToReadLeavesDamagedFiles(t *testing.T) {
+	d := openTest(t)
+	ctx := t.Context()
+	photos := func(want ...int) {
+		t.Helper()
+		n, read, err := d.PhotosRead(ctx, 2)
+		if err != nil || n != want[0] || read != want[1] {
+			t.Errorf("photos read: %d of %d, %v; want %d of %d", read, n, err, want[1], want[0])
+		}
+	}
+	for i := range 3 {
+		sha := archivedAt(t, d, byte(i+1), []string{"Archive/a/1.jpg", "Archive/a/2.jpg", "Archive/a/3.jpg"}[i], 0)
+		if i < 2 {
+			if err := d.PutAssetMeta(ctx, AssetMeta{SHA256: sha, Reader: 1 + i, ReadAt: t0}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	archivedAt(t, d, 4, "Staging/x/4.jpg", 0)
+	photos(3, 1)
+	for i := range 3 {
+		aa, err := d.AssetsByHash(ctx, []string{hexN(byte(i + 1))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := aa[hexN(byte(i+1))]
+		if err := d.RecordDamage(ctx, ArchiveDamage{RelPath: a.RelPath, SHA256: a.SHA256, FoundSHA256: hexN(9), Size: a.Size, Mtime: a.Mtime}, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	todo, err := d.MetaToRead(ctx, 2)
+	if err != nil || len(todo) != 1 || todo[0].RelPath != "Archive/a/3.jpg" {
+		t.Fatalf("to read = %+v, %v; want only the one never read", todo, err)
+	}
+	photos(2, 1)
 }

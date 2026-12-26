@@ -7,6 +7,8 @@ import (
 	"io"
 	"math"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -96,6 +98,27 @@ func ReadExif(path string) (_ *ExifData, err error) {
 	}
 	return d, nil
 }
+
+var offsetPattern = regexp.MustCompile(`^[+-]([01][0-9]|2[0-3]):[0-5][0-9]$`)
+
+// OffsetZone is the zone an EXIF OffsetTime ("+02:00") names; false when it
+// isn't a valid one.
+func OffsetZone(offset string) (*time.Location, bool) {
+	if !offsetPattern.MatchString(offset) {
+		return nil, false
+	}
+	h, _ := strconv.Atoi(offset[1:3])
+	m, _ := strconv.Atoi(offset[4:6])
+	secs := h*3600 + m*60
+	if offset[0] == '-' {
+		secs = -secs
+	}
+	return time.FixedZone("", secs), true
+}
+
+// GPSTolerance is how far a camera's clock may differ from the GPS time
+// before it counts as wrong.
+const GPSTolerance = 5 * time.Minute
 
 // FileModDate returns the file's modification time.
 func FileModDate(path string) (time.Time, error) {

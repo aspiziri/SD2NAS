@@ -30,6 +30,7 @@ func Actions(db *catalog.DB, photosRoot string, thumbs Thumbnailer) []archiveops
 		{ID: ActionRenameAnyway, CheckID: CheckOldNames, Title: "Rename anyway", Plan: names.plan(true),
 			Enabled: names.enabled, Recheck: names.recheck(true)},
 		shiftAction(db, photosRoot, thumbs),
+		shiftClockAction(db, photosRoot, thumbs),
 		setDateAction(db, photosRoot, thumbs),
 	}
 }
