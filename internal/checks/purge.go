@@ -29,6 +29,7 @@ type PurgePlan struct {
 	KeptGone    []catalog.QuarantineFile `json:"kept_gone"`    // their kept copy is no longer in the archive: left out
 	KeptChanged []catalog.QuarantineFile `json:"kept_changed"` // their kept copy isn't as the last scan saw it, or can't be read: left out
 	LastGood    []catalog.QuarantineFile `json:"last_good"`    // the archive's copy is damaged, so they may be the last healthy ones: left out
+	BothDamaged []catalog.QuarantineFile `json:"both_damaged"` // damaged, as is the archive's copy: the purge compares the two, and deletes this one only when they are identical
 	Missing     int                      `json:"missing"`      // already gone from the quarantine folder: only forgotten
 	Reads       int                      `json:"reads"`        // kept copies the purge reads first
 	ReadBytes   int64                    `json:"read_bytes"`
@@ -110,9 +111,12 @@ func (s *Service) keptCopy(ctx context.Context, sha, prefer string, read bool) (
 //   - whyLastGood: that content, or f's own, is in the archive but damaged,
 //     with no copy there that reads as it should, and healthy(f) says that f
 //     isn't damaged itself. Several such files stay even when one would do;
+//   - whyBothBad, whyBothBadEdit: f is damaged too, and identical(f) finds
+//     no archive copy with the very same bytes, so either may be the better;
+//   - whyOnlyBad: f is damaged, and the archive's damaged copy is gone;
 //   - whyKeptChanged, whyKeptUnread: SD2NAS can't tell.
-func neededFor(f catalog.QuarantineFile, kept func(sha string) (keptCopy, error), healthy func(catalog.QuarantineFile) (bool, error)) (string, error) {
-	worst := fit
+func neededFor(f catalog.QuarantineFile, kept func(sha string) (keptCopy, error), healthy, identical func(catalog.QuarantineFile) (bool, error)) (string, error) {
+	worst, there := fit, false // there: a damaged copy is in the archive
 	for _, sha := range slices.Compact([]string{f.KeptSHA256, f.SHA256}) {
 		if sha == "" {
 			continue
@@ -121,6 +125,7 @@ func neededFor(f catalog.QuarantineFile, kept func(sha string) (keptCopy, error)
 		if err != nil {
 			return "", err
 		}
+		there = there || k.state == unfitDamaged
 		if k.state == unfitGone {
 			switch {
 			case sha == f.KeptSHA256:
@@ -136,11 +141,19 @@ func neededFor(f catalog.QuarantineFile, kept func(sha string) (keptCopy, error)
 	case fit:
 		return "", nil
 	case unfitDamaged:
-		ok, err := healthy(f)
-		if err != nil || !ok {
+		if ok, err := healthy(f); err != nil || ok {
+			return whyLastGood, err
+		}
+		if !there {
+			return whyOnlyBad, nil
+		}
+		if same, err := identical(f); err != nil || same {
 			return "", err
 		}
-		return whyLastGood, nil
+		if f.ChangesetID != 0 {
+			return whyBothBadEdit, nil // it can't be restored by itself
+		}
+		return whyBothBad, nil
 	}
 	return worst.whyKept(), nil
 }
@@ -161,7 +174,8 @@ func (s *Service) PurgePreview(ctx context.Context, ids []int64) (PurgePlan, err
 	if err != nil {
 		return PurgePlan{}, err
 	}
-	p := PurgePlan{KeptGone: []catalog.QuarantineFile{}, KeptChanged: []catalog.QuarantineFile{}, LastGood: []catalog.QuarantineFile{}}
+	p := PurgePlan{KeptGone: []catalog.QuarantineFile{}, KeptChanged: []catalog.QuarantineFile{}, LastGood: []catalog.QuarantineFile{},
+		BothDamaged: []catalog.QuarantineFile{}}
 	kept := map[string]keptCopy{}
 	reads := map[string]bool{}
 	for _, f := range files {
@@ -179,9 +193,8 @@ func (s *Service) PurgePreview(ctx context.Context, ids []int64) (PurgePlan, err
 				kept[sha] = k
 			}
 			return k, nil
-		}, func(f catalog.QuarantineFile) (bool, error) {
-			return f.CheckedAt.IsZero() || !f.VerifiedAt.IsZero(), nil // a read that didn't match clears VerifiedAt
-		})
+		}, func(f catalog.QuarantineFile) (bool, error) { return !knownBad(f), nil },
+			func(catalog.QuarantineFile) (bool, error) { return false, nil }) // only the purge compares
 		if err != nil {
 			return PurgePlan{}, err
 		}
@@ -196,10 +209,12 @@ func (s *Service) PurgePreview(ctx context.Context, ids []int64) (PurgePlan, err
 					p.ReadBytes += k.size
 				}
 			}
-		case whyKeptGone:
+		case whyKeptGone, whyOnlyBad:
 			p.KeptGone = append(p.KeptGone, f)
 		case whyLastGood:
 			p.LastGood = append(p.LastGood, f)
+		case whyBothBad, whyBothBadEdit:
+			p.BothDamaged = append(p.BothDamaged, f)
 		default:
 			p.KeptChanged = append(p.KeptChanged, f)
 		}
@@ -330,7 +345,12 @@ func (s *Service) purgeFile(r *run, f catalog.QuarantineFile, kept map[string]ke
 	if !quarantinePath(f.QPath) {
 		return "Its quarantine path is not inside the quarantine folder.", false, nil
 	}
+	var twin onDisk // the archive copy f is identical to, when both are damaged
 	if !s.purged(f) {
+		if why := s.unusable(f); why != "" {
+			return why, false, nil
+		}
+		found := "" // what f holds, when it is damaged
 		why, err := neededFor(f, func(sha string) (keptCopy, error) {
 			k, ok := kept[sha]
 			if !ok {
@@ -341,7 +361,13 @@ func (s *Service) purgeFile(r *run, f catalog.QuarantineFile, kept map[string]ke
 				kept[sha] = k
 			}
 			return k, nil
-		}, func(f catalog.QuarantineFile) (bool, error) { return s.quarantinedHealthy(r.ctx, f) })
+		}, func(f catalog.QuarantineFile) (ok bool, err error) {
+			ok, found, err = s.readQuarantined(r.ctx, f)
+			return ok, err
+		}, func(f catalog.QuarantineFile) (ok bool, err error) {
+			twin, ok, err = s.archivedTwin(r.ctx, f, found)
+			return ok, err
+		})
 		if err != nil || why != "" {
 			return why, false, err
 		}
@@ -361,12 +387,11 @@ func (s *Service) purgeFile(r *run, f catalog.QuarantineFile, kept map[string]ke
 	if s.purged(f) {
 		res.Missing++
 	} else {
-		present, same := s.inQuarantine(f)
-		switch {
-		case !present:
-			return "SD2NAS couldn't read it.", false, nil
-		case !same:
-			return whyQChanged, false, nil
+		if why := s.unusable(f); why != "" {
+			return why, false, nil
+		}
+		if twin.rel != "" && !s.present(twin, true) {
+			return whyKeptChanged, false, nil
 		}
 		for _, sha := range []string{f.KeptSHA256, f.SHA256} {
 			if k := kept[sha]; k.rel != "" {
@@ -391,6 +416,50 @@ func (s *Service) purgeFile(r *run, f catalog.QuarantineFile, kept map[string]ke
 	}
 	s.pruneDirs(path.Dir(f.QPath))
 	return "", true, nil
+}
+
+// unusable is why quarantined file f, which is there, can't be purged as it is; "" when it can.
+func (s *Service) unusable(f catalog.QuarantineFile) string {
+	switch present, same := s.inQuarantine(f); {
+	case !present:
+		return "SD2NAS couldn't read it."
+	case !same:
+		return whyQChanged
+	}
+	return ""
+}
+
+// archivedTwin finds an archive copy of f's content, or of the one kept in
+// its place, that holds exactly what f was found to hold: the same damage,
+// byte for byte. It reads them now, whatever was recorded before.
+func (s *Service) archivedTwin(ctx context.Context, f catalog.QuarantineFile, found string) (onDisk, bool, error) {
+	if found == "" {
+		return onDisk{}, false, nil // the disk didn't deliver f: nothing to compare
+	}
+	for _, sha := range slices.Compact([]string{f.KeptSHA256, f.SHA256}) {
+		if sha == "" {
+			continue
+		}
+		ps, err := s.paths(ctx, sha)
+		if err != nil {
+			return onDisk{}, false, err
+		}
+		for _, d := range ps {
+			if d.size != f.Size || !s.present(d, true) {
+				continue
+			}
+			sum, err := s.hash(ctx, s.abs(d.rel))
+			switch {
+			case ctx.Err() != nil:
+				return onDisk{}, false, ctx.Err()
+			case err != nil:
+				s.log.Warn("purge: a damaged archive file can't be compared", "path", d.rel, "err", err)
+			case sum == found:
+				return d, true, nil
+			}
+		}
+	}
+	return onDisk{}, false, nil
 }
 
 // recoverPurge closes a purge a stop left unfinished. Files it deleted

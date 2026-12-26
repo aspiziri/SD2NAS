@@ -11,7 +11,7 @@
   import { describeError, plural } from '../lib/messages.js';
   import { toast } from '../lib/toast.svelte.js';
   import { prune, toggleKey } from '../lib/selection.js';
-  import { PURGE, checkState, checkTitle, progressLine, progressPercent, batchTitle, batchLine, purgeTitle, purgeNotes, purgeToast, purgeLeft, actionToast, fileName, leaf, sessionOf } from '../lib/checks.js';
+  import { PURGE, checkState, checkTitle, progressLine, progressPercent, batchTitle, batchLine, purgeTitle, purgeButton, purgeNotes, purgeToast, purgeLeft, actionToast, fileName, leaf, sessionOf } from '../lib/checks.js';
   import Thumb from '../components/Thumb.svelte';
   import SelectionBar from '../components/SelectionBar.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -248,7 +248,7 @@
   {#if purge}
     {#if purge.plan.purgeable}
       <p class="muted">They're deleted from the NAS for good, freeing {formatBytes(purge.plan.bytes)}. This can't be undone.</p>
-    {:else}
+    {:else if !purge.plan.both_damaged.length}
       <p class="muted">Nothing here can be purged.</p>
     {/if}
     {#each purgeNotes(purge.plan) as n (n.text)}<div class="note {n.cls}">{n.text}</div>{/each}
@@ -258,8 +258,8 @@
   {/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (purge = null)} disabled={working}>Cancel</button>
-    {#if purge && (purge.plan.purgeable || purge.plan.missing)}
-      <button class="btn bad" onclick={doPurge} disabled={working}>{working ? 'Purging…' : purge.plan.purgeable ? `Purge ${plural(purge.plan.purgeable, 'file', 'files')}` : 'Take them off the list'}</button>
+    {#if purge && purgeButton(purge.plan)}
+      <button class="btn bad" onclick={doPurge} disabled={working}>{working ? 'Purging…' : purgeButton(purge.plan)}</button>
     {/if}
   {/snippet}
 </Dialog>

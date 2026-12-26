@@ -448,7 +448,7 @@ func TestPurgeKeepsTheLastHealthyCopy(t *testing.T) {
 }
 
 // TestPurgeOfADamagedQuarantinedCopy: a file that is no longer what was
-// moved there protects nothing.
+// archived is no reason to keep it when the archive holds the very same bytes.
 func TestPurgeOfADamagedQuarantinedCopy(t *testing.T) {
 	e := newEnv(t)
 	e.shortCycle()
@@ -467,7 +467,7 @@ func TestPurgeOfADamagedQuarantinedCopy(t *testing.T) {
 	if f := e.silent(cycle)["Archive/A/a.JPG"]; f.Group != groupNoCopy || len(f.Members) != 2 || f.Members[1].State != StateDamaged {
 		t.Fatalf("finding = %+v", f)
 	}
-	if res := e.purge([]int64{q.ID}); res.Done != 1 {
+	if res := e.purge([]int64{q.ID}); res.Done != 1 || e.exists(q.QPath) || !e.exists("Archive/A/a.JPG") {
 		t.Fatalf("purge = %+v", res)
 	}
 }

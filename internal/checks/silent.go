@@ -416,20 +416,30 @@ func diskError(err error) bool {
 // reports whether it still holds its content. A file that can't be judged
 // counts as healthy, so nothing deletes it by mistake, but isn't recorded.
 func (s *Service) quarantinedHealthy(ctx context.Context, q catalog.QuarantineFile) (bool, error) {
+	ok, _, err := s.readQuarantined(ctx, q)
+	return ok, err
+}
+
+// readQuarantined is quarantinedHealthy, with the hash of what the file
+// holds instead; "" when the disk couldn't deliver it.
+func (s *Service) readQuarantined(ctx context.Context, q catalog.QuarantineFile) (healthy bool, found string, err error) {
 	if present, _ := s.inQuarantine(q); !present {
-		return false, nil
+		return false, "", nil
 	}
-	found, err := s.readContent(ctx, s.abs(q.QPath), q.SHA256)
+	found, err = s.readContent(ctx, s.abs(q.QPath), q.SHA256)
 	if errors.Is(err, errUnreadable) {
 		s.log.Warn("silent damage: a quarantined file can't be read", "path", q.QPath, "err", err)
-		return true, nil
+		return true, "", nil
 	}
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	err = s.db.MarkQuarantineRead(context.WithoutCancel(ctx), q.ID, found == q.SHA256, s.now())
 	if errors.Is(err, catalog.ErrNotFound) {
 		err = nil // purged or restored meanwhile
 	}
-	return found == q.SHA256, err
+	return found == q.SHA256, found, err
 }
+
+// knownBad reports whether the last read of quarantined file q found it damaged.
+func knownBad(q catalog.QuarantineFile) bool { return !q.CheckedAt.IsZero() && q.VerifiedAt.IsZero() }

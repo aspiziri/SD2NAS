@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   countLabel, countClass, checkState, statusPill, runProblem, phaseSteps, progressPercent, progressLine,
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, copyLines, removals, removalBytes, removalCount,
-  checkSections, orderedChecks, openGroups, handledLine, strayOff, strayFits, strayWhere, mediaNoun, brokenLabel, ingestLine, purgeTitle, purgeNotes, purgeToast, purgeLeft, actionToast, nightlyLine, damagedOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
+  checkSections, orderedChecks, openGroups, handledLine, strayOff, strayFits, strayWhere, mediaNoun, brokenLabel, ingestLine, purgeTitle, purgeButton, purgeNotes, purgeToast, purgeLeft, actionToast, nightlyLine, damagedOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
   mismatchOff, folderWindow, cameraMatches, reviewPhotos, photoKey, SILENT_GROUPS, silentGroups, silentCopies, silentFound, coverageLine, coveragePercent, emptyLine, unreadLine, problemClass,
 } from './checks.js';
 
@@ -140,6 +140,19 @@ test('purge dialog: what is read first, and a kept copy that changed', () => {
   assert.equal(n[1].text, 'SD2NAS reads the 3 kept copies first (12.0 MB), in the background, and leaves out any file whose kept copy is damaged.');
   const odd = purgeNotes({ purgeable: 0, kept_gone: [], last_good: [], kept_changed: [{}], missing: 0, reads: 0 });
   assert.deepEqual(odd, [{ cls: 'warn', text: "The copy kept for one of these files changed since the last scan, or can't be read. It is left out of the purge: rescan the archive, then try again." }]);
+});
+
+test('purge dialog: both copies damaged', () => {
+  const plan = { purgeable: 0, kept_gone: [], last_good: [], both_damaged: [{}], kept_changed: [], missing: 0, reads: 0 };
+  assert.equal(purgeTitle(plan), 'Purge 1 file?');
+  assert.equal(purgeButton(plan), 'Compare and purge');
+  assert.deepEqual(purgeNotes(plan), [{ cls: 'warn', text: "One of these files is damaged, and so is the archive's copy. The purge compares the two and deletes this one only if they're identical. Otherwise it stays, and this page says what you can do." }]);
+  const two = { ...plan, purgeable: 3, both_damaged: [{}, {}] };
+  assert.deepEqual([purgeTitle(two), purgeButton(two)], ['Purge 3 files?', 'Purge 3 files']);
+  assert.deepEqual(purgeNotes(two).map((n) => n.cls), ['warn']); // not "the copy kept is still in the archive"
+  assert.match(purgeNotes(two)[0].text, /^2 of these files are damaged, and so are the archive's copies\./);
+  assert.equal(purgeButton({ ...plan, both_damaged: [], missing: 2 }), 'Take them off the list');
+  assert.equal(purgeButton({ ...plan, both_damaged: [] }), '');
 });
 
 test('purge progress and result', () => {

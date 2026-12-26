@@ -471,7 +471,14 @@ export function batchLine(b) {
 }
 
 // purgeTitle and purgeNotes word the purge dialog from a PurgePlan.
-export const purgeTitle = (plan) => `Purge ${plural(plan.purgeable, 'file', 'files')}?`;
+export const purgeTitle = (plan) => `Purge ${plural(plan.purgeable || (plan.both_damaged?.length ?? 0), 'file', 'files')}?`;
+
+// purgeButton is the dialog's button for that plan; '' when there is nothing to do.
+export function purgeButton(plan) {
+  if (plan.purgeable) return `Purge ${plural(plan.purgeable, 'file', 'files')}`;
+  if (plan.both_damaged?.length) return 'Compare and purge';
+  return plan.missing ? 'Take them off the list' : '';
+}
 
 export function purgeNotes(plan) {
   const notes = [];
@@ -488,6 +495,15 @@ export function purgeNotes(plan) {
       text: `The archive's copy of ${good === 1 ? 'one of these files' : `${formatCount(good)} of these files`} is damaged, so ${good === 1 ? 'this may be the last healthy one. It is' : 'these may be the last healthy ones. Those are'} left out of the purge: restore ${good === 1 ? 'it' : 'them'} instead.`,
     });
   }
+  const both = plan.both_damaged?.length ?? 0;
+  if (both) {
+    notes.push({
+      cls: 'warn',
+      text: both === 1
+        ? "One of these files is damaged, and so is the archive's copy. The purge compares the two and deletes this one only if they're identical. Otherwise it stays, and this page says what you can do."
+        : `${formatCount(both)} of these files are damaged, and so are the archive's copies. The purge compares each with its copy and deletes it only if the two are identical. The others stay, and this page says what you can do.`,
+    });
+  }
   const odd = plan.kept_changed?.length ?? 0;
   if (odd) {
     notes.push({
@@ -495,7 +511,7 @@ export function purgeNotes(plan) {
       text: `The copy kept for ${odd === 1 ? 'one of these files' : `${formatCount(odd)} of these files`} changed since the last scan, or can't be read. ${odd === 1 ? 'It is' : 'Those are'} left out of the purge: rescan the archive, then try again.`,
     });
   }
-  if (!plan.kept_gone.length && !good && !odd && plan.purgeable) {
+  if (!plan.kept_gone.length && !good && !both && !odd && plan.purgeable) {
     notes.push({ cls: 'ok', text: '✓ The copy kept in place of each of these is still in the archive.' });
   }
   if (plan.reads) {

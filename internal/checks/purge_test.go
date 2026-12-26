@@ -529,6 +529,149 @@ func TestCullReadsTheFile(t *testing.T) {
 	}
 }
 
+// bothDamaged is a content whose archive copy (Archive/0/keep.JPG) and
+// quarantined one are damaged in different ways. known: the checks read both
+// since.
+func (e *env) bothDamaged(known bool) (q catalog.QuarantineFile, better []byte) {
+	e.t.Helper()
+	e.shortCycle()
+	q = e.duplicated(0, 1)[0]
+	good, _ := pair(0)
+	better = append([]byte{'X'}, good[1:]...)
+	e.damage("Archive/0/keep.JPG", make([]byte, len(good)))
+	e.damage(q.QPath, better)
+	if known {
+		e.silent(cycle)
+	}
+	return q, better
+}
+
+// leftFor purges q and checks that it stays, for that reason.
+func (e *env) leftFor(q catalog.QuarantineFile, why string) {
+	e.t.Helper()
+	if res := e.purge(idsOf(q)); res.Done != 0 || res.Missing != 0 || len(res.Left) != 1 || res.Left[0].Reason != why || !e.exists(q.QPath) {
+		e.t.Fatalf("purge = %+v; want it left: %s", res, why)
+	}
+}
+
+// TestPurgeKeepsBothDamagedCopies: with both copies damaged, SD2NAS can't
+// tell which is better, so it deletes neither unless they are identical.
+// What the reason tells the owner to do works.
+func TestPurgeKeepsBothDamagedCopies(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		t.Run(fmt.Sprintf("known %v", known), func(t *testing.T) {
+			e := newEnv(t)
+			q, better := e.bothDamaged(known)
+			e.leftFor(q, whyBothBad)
+			// Now that both were read, the preview says so.
+			plan, err := e.s.PurgePreview(t.Context(), idsOf(q))
+			if err != nil || plan.Purgeable != 0 || len(plan.LastGood) != 0 || len(plan.BothDamaged) != 1 {
+				t.Fatalf("preview = %+v, %v", plan, err)
+			}
+			// "If this one is better, restore it."
+			if n := e.settledOrRestorable([]catalog.QuarantineFile{q}); n != 0 {
+				t.Fatalf("%d purged", n)
+			}
+			if b, err := os.ReadFile(filepath.Join(e.photos, q.RelPath)); err != nil || string(b) != string(better) {
+				t.Fatalf("restored %q, %v; want the better copy", b, err)
+			}
+			if ff := e.findings(CheckSilentDamage, catalog.FindingOpen); len(ff) != 2 {
+				t.Fatalf("findings = %+v; want both copies listed as damaged", ff)
+			}
+		})
+	}
+	t.Run("deleted by hand", func(t *testing.T) {
+		e := newEnv(t)
+		q, _ := e.bothDamaged(false)
+		e.leftFor(q, whyBothBad)
+		if err := os.Remove(filepath.Join(e.photos, q.QPath)); err != nil {
+			t.Fatal(err)
+		}
+		if plan, err := e.s.PurgePreview(t.Context(), idsOf(q)); err != nil || plan.Missing != 1 {
+			t.Fatalf("preview = %+v, %v", plan, err)
+		}
+		if res := e.purge(idsOf(q)); res.Missing != 1 || len(res.Left) != 0 || !e.exists("Archive/0/keep.JPG") {
+			t.Fatalf("purge = %+v; want it taken off the list", res)
+		}
+		if n := e.settledOrRestorable([]catalog.QuarantineFile{q}); n != 1 {
+			t.Fatal("it is still listed")
+		}
+	})
+	// The archive's copy changed since the check read it: what is there now counts.
+	t.Run("identical by now", func(t *testing.T) {
+		e := newEnv(t)
+		q, better := e.bothDamaged(true)
+		e.damage("Archive/0/keep.JPG", better)
+		if res := e.purge(idsOf(q)); res.Done != 1 || !e.exists("Archive/0/keep.JPG") {
+			t.Fatalf("purge = %+v; want one of two identical files deleted", res)
+		}
+	})
+	t.Run("no longer identical", func(t *testing.T) {
+		e := newEnv(t)
+		q, better := e.bothDamaged(false)
+		e.damage("Archive/0/keep.JPG", better)
+		e.silent(cycle)
+		e.damage("Archive/0/keep.JPG", make([]byte, len(better)))
+		e.leftFor(q, whyBothBad)
+	})
+	t.Run("the disk can't read either", func(t *testing.T) {
+		e := newEnv(t)
+		q, _ := e.bothDamaged(false)
+		e.s.hash = func(_ context.Context, p string) (string, error) {
+			return "", &os.PathError{Op: "read", Path: p, Err: syscall.EIO}
+		}
+		e.leftFor(q, whyBothBad)
+	})
+	t.Run("the identical copy goes before the deletion", func(t *testing.T) {
+		e := newEnv(t)
+		q, better := e.bothDamaged(true)
+		e.damage("Archive/0/keep.JPG", better)
+		inner := e.s.hash
+		e.s.hash = func(ctx context.Context, p string) (string, error) {
+			sum, err := inner(ctx, p)
+			if strings.HasSuffix(p, "keep.JPG") {
+				if err := os.Remove(p); err != nil {
+					t.Error(err)
+				}
+			}
+			return sum, err
+		}
+		e.leftFor(q, whyKeptChanged)
+	})
+}
+
+// TestPurgeKeepsTheOnlyDamagedCopy: the archive's damaged copy is gone, so
+// the damaged one in quarantine is all there is.
+func TestPurgeKeepsTheOnlyDamagedCopy(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	q, better := e.bothDamaged(true)
+	// Its row names no kept copy, as after Broken files.
+	old := q.ID
+	q.ID, q.KeptSHA256, q.KeptRelPath, q.CheckID = 0, "", "", CheckBroken
+	if err := errors.Join(e.db.DropQuarantine(ctx, old), os.Remove(filepath.Join(e.photos, "Archive/0/keep.JPG")),
+		e.db.PutArchiveCopy(ctx, catalog.ArchiveCopy{RelPath: q.RelPath, SHA256: q.SHA256, Size: q.Size, Mtime: q.Mtime, CheckedAt: e.now}),
+		e.db.RecordQuarantine(ctx, catalog.QuarantineMove{File: q}), e.db.MarkMissing(ctx, q.SHA256, e.now)); err != nil {
+		t.Fatal(err)
+	}
+	q = e.quarantined()
+	e.leftFor(q, whyOnlyBad)
+	if plan, err := e.s.PurgePreview(ctx, idsOf(q)); err != nil || plan.Purgeable != 0 || len(plan.KeptGone) != 1 {
+		t.Fatalf("preview = %+v, %v", plan, err)
+	}
+	if n := e.settledOrRestorable([]catalog.QuarantineFile{q}); n != 0 {
+		t.Fatalf("%d purged", n)
+	}
+	if b, err := os.ReadFile(filepath.Join(e.photos, q.RelPath)); err != nil || string(b) != string(better) {
+		t.Fatalf("restored %q, %v", b, err)
+	}
+	// Back in the archive, it is known to be damaged at once.
+	dd, err := e.db.ArchiveDamagesOf(ctx, q.SHA256)
+	if err != nil || !slices.ContainsFunc(dd, func(d catalog.ArchiveDamage) bool { return d.RelPath == q.RelPath && d.Live }) {
+		t.Fatalf("damage = %+v, %v; want the restored file", dd, err)
+	}
+}
+
 // TestPurgeStopAtTheLock: Stop pressed while the purge waits for a running
 // quarantine, right before a deletion. It must not delete that file after.
 func TestPurgeStopAtTheLock(t *testing.T) {

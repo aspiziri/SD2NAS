@@ -52,12 +52,18 @@ const (
 	whyOthersBad   = "Every other copy of this file in the archive is damaged, so this may be the last healthy one. See Silent damage."
 	whyOthersOdd   = "The other copies of this file changed since the last scan or can't be read. Rescan the archive, then try again."
 	whyLastGood    = "The copy in the archive is damaged, so this may be the last healthy one. See Silent damage."
+	whyBothBad     = "Both this copy and the one in the archive are damaged, and SD2NAS can't tell which is better. Compare them: Silent damage names the one in the archive. If this one is better, restore it. " + byHand
+	whyBothBadEdit = "Both this copy and the one in the archive are damaged, and SD2NAS can't tell which is better. Compare them: Silent damage names the one in the archive. If this one is better, copy it over the one in the archive. " + byHand
+	whyOnlyBad     = "It's damaged, but the copy in the archive is gone, so this may be all that's left of the file. Restore it to keep it. " + byHand
 	whyOtherDisk   = "The quarantine folder is on another disk, so it can't be moved there."
 	whyTaken       = "Something else is at its old path now."
 	whyQGone       = "It's no longer in the quarantine folder."
 	whyQChanged    = "Its quarantined file changed size."
 	whyChange      = "It belongs to a %s change, so it isn't restored by itself: Revert on the Fixed tab of Folder/date mismatch brings an original back. A copy a revert set aside can only be purged."
 )
+
+// byHand is how the owner gets rid of a quarantined file no purge deletes.
+const byHand = "If you don't need it, delete it by hand in Management/SD2NAS/Quarantine/, then purge again to take it off the list."
 
 // lockNames are the archive folder names whose locks cover rel: every
 // folder from the one right below Archive/ down to rel's own folder. A
@@ -748,9 +754,10 @@ func (s *Service) finishRestore(ctx context.Context, f catalog.QuarantineFile, d
 	}
 	s.pruneDirs(path.Dir(f.QPath))
 	// Back beside a damaged copy, it is read at once: a healthy one lifts
-	// the "safe to format" block, a damaged one is listed too.
+	// the "safe to format" block, a damaged one is listed too. So is one
+	// that was read in quarantine and found damaged.
 	ps, err := s.paths(ctx, f.SHA256)
-	if err != nil || !anyDamaged(ps) {
+	if err != nil || !anyDamaged(ps) && !knownBad(f) {
 		return err
 	}
 	for _, d := range ps {

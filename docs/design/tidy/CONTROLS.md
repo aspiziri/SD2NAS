@@ -131,7 +131,7 @@ Labels in `{braces}` are computed. "→" means it navigates.
 | Purge… (danger) | per batch | batch card header |
 | Show all / Show fewer | batch > 12 files | batch card body, under the tiles |
 | Selection bar: Select all, Clear, Restore, Purge… (danger) | files selected | selection bar |
-| Purge dialog: Cancel, Purge N files / Take them off the list (bad) | Purge… | dialog |
+| Purge dialog: Cancel, Purge N files / Compare and purge (only files damaged like their kept copy) / Take them off the list (bad) | Purge… | dialog |
 
 ## Check review, shared (`CheckReview.svelte`)
 | Control | Shown when | Where in Tidy |
