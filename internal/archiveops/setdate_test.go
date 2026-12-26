@@ -3,6 +3,7 @@ package archiveops_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path"
@@ -473,7 +474,8 @@ func TestSetDateMovesAVideo(t *testing.T) {
 	e := newShiftEnv(t)
 	ctx := t.Context()
 	const name, moved = "2000-01-01 00.04.00.MP4", "2014-07-04 13.04.00.MP4"
-	e.put(bbq+"/"+name, e.tagged("gopro.MP4", "-QuickTime:CreateDate=2000:01:01 08:04:00")) // UTC: 00:04 in Los Angeles
+	orig := e.tagged("gopro.MP4", "-QuickTime:CreateDate=2000:01:01 08:04:00") // UTC: 00:04 in Los Angeles
+	e.put(bbq+"/"+name, orig)
 	e.index()
 	open := e.badDates(catalog.FindingOpen)
 	f, ok := open[name]
@@ -499,7 +501,106 @@ func TestSetDateMovesAVideo(t *testing.T) {
 	if left := e.badDates(catalog.FindingOpen); len(left) != 0 {
 		t.Errorf("open after the apply: %+v", left)
 	}
-	if res, err := e.ops.Revert(ctx, cs.ID); err != nil || res.Done != 1 || !e.exists(bbq+"/"+name) {
+	if res, err := e.ops.Revert(ctx, cs.ID); err != nil || res.Done != 1 || e.exists(bbq+"/"+moved) {
 		t.Errorf("revert: %+v, %v", res, err)
+	}
+	if b, err := os.ReadFile(e.abs(bbq + "/" + name)); err != nil || shaOf(b) != shaOf(orig) {
+		t.Errorf("after the revert the video isn't the original (%v)", err)
+	}
+}
+
+// Where the clocks change between a video's old date and its new one, a
+// video that would end up with a wrong date is skipped, saying why, and its
+// bytes stay as they were: one that also holds a local-time date, one whose
+// old time fell in the repeated hour, and one given a time that is skipped.
+func TestSetDateSkipsAVideoTheClocksWouldMislead(t *testing.T) {
+	la, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Skip(err)
+	}
+	was := time.Local
+	time.Local = la
+	t.Cleanup(func() { time.Local = was })
+	const reset = "-QuickTime:CreateDate=2000:01:01 08:04:00" // 00:04 in Los Angeles
+	for name, c := range map[string]struct {
+		file   string
+		args   []string
+		actual string
+		says   string // "" = set
+		tag    string // when set: a local-time tag and its new value
+		want   string
+	}{
+		"xmp": {"gopro.MP4", []string{reset, "-XMP-exif:DateTimeOriginal=2000:01:01 00:04:00"}, "2014-07-04T13:04:00",
+			"It also holds a date in local time (XMP-exif:DateTimeOriginal 2000:01:01 00:04:00), which would come out wrong", "", ""},
+		"iphone": {"iphone.MOV", []string{reset, "-Keys:CreationDate=2000:01:01 00:04:00-08:00"}, "2014-07-04T13:04:00",
+			"It also holds a date in local time (Keys:CreationDate 2000:01:01 00:04:00-08:00), which would come out wrong", "", ""},
+		"xmp, no clock change": {"gopro.MP4", []string{reset, "-XMP-exif:DateTimeOriginal=2000:01:01 00:04:00"}, "2014-12-04T13:04:00",
+			"", "XMP-exif:DateTimeOriginal", "2014:12:04 13:04:00"},
+		"repeated hour, first": {"gopro.MP4", []string{"-QuickTime:CreateDate=2031:11:02 08:30:00"}, "2014-07-04T12:00:00", "", "", ""},
+		"repeated hour, second": {"gopro.MP4", []string{"-QuickTime:CreateDate=2031:11:02 09:30:00"}, "2014-07-04T12:00:00",
+			"The copy with its new date was not used: it reads 2014-07-04 13:00:00, not 2014-07-04 12:00:00", "", ""},
+		"skipped hour": {"gopro.MP4", []string{reset}, "2014-03-09T02:30:00",
+			"The copy with its new date was not used: it reads 2014-03-09 01:30:00, not 2014-03-09 02:30:00", "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newShiftEnv(t)
+			ctx := t.Context()
+			src := filepath.Join(t.TempDir(), c.file)
+			if err := os.WriteFile(src, fixture(t, c.file), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command("exiftool", append(append([]string{"-q", "-overwrite_original"}, c.args...), src)...).CombinedOutput(); err != nil {
+				t.Fatalf("exiftool: %v: %s", err, out)
+			}
+			orig, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel := bbq + "/" + c.file // no stamp in its name, so it keeps it
+			e.put(rel, orig)
+			e.index()
+			f, ok := e.badDates(catalog.FindingOpen)[c.file]
+			if !ok {
+				t.Fatal("the video isn't listed")
+			}
+			old, err1 := time.Parse(catalog.CaptureLayout, f.Members[0].Capture)
+			actual, err2 := time.Parse(catalog.CaptureLayout, c.actual)
+			if err := errors.Join(err1, err2); err != nil {
+				t.Fatal(err)
+			}
+			secs := int64(actual.Sub(old) / time.Second)
+			input, _ := json.Marshal(checks.SetDateInput{Seconds: &secs, Reference: rel, Actual: c.actual})
+			cs, err := e.ops.Preview(ctx, checks.ActionSetDate, f.ID, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := e.ops.Apply(ctx, cs.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(e.abs(rel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.says != "" {
+				if res.Done != 0 || len(res.Skipped) != 1 || !strings.HasPrefix(res.Skipped[0].Reason, c.says) {
+					t.Errorf("%+v; want it skipped saying %q", res, c.says)
+				}
+				if _, open := e.badDates(catalog.FindingOpen)[c.file]; !open || shaOf(b) != shaOf(orig) {
+					t.Errorf("the video changed, or its finding isn't open (%v)", open)
+				}
+				return
+			}
+			v, err := media.ReadVideoMeta(e.abs(rel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.CreationTime.In(la).Format(catalog.CaptureLayout); res.Done != 1 || got != c.actual {
+				t.Errorf("%+v; the video reads %s, want %s", res, got, c.actual)
+			}
+			if c.tag != "" && tags(t, e.abs(rel))[c.tag] != c.want {
+				t.Errorf("%s = %v; want %s", c.tag, tags(t, e.abs(rel))[c.tag], c.want)
+			}
+		})
 	}
 }

@@ -38,7 +38,9 @@ import (
 //
 // Videos (MYPR-652) are listed only for a date that is wrong, so they are
 // always shifted, never written to. Their header is in UTC, so the shift
-// inside the file allows for daylight saving (headerShift).
+// inside the file allows for daylight saving (headerShift). Where that
+// changes the shift, a video that also holds local-time dates is left alone
+// (localDate): one shift can't be right for both.
 const (
 	ActionSetDate = "set_date"
 	// SetDateLabel is the quarantine batch the originals go to.
@@ -333,25 +335,53 @@ func headerShift(kind media.Kind, t time.Time, secs int64) int64 {
 	return time.Date(to.Year(), to.Month(), to.Day(), to.Hour(), to.Minute(), to.Second(), 0, time.Local).Unix() - t.Unix()
 }
 
-// setDateShift is the shift of a Set date step: secs on the wall clock, and
-// inside its file (headerShift).
-func (d shiftDeps) setDateShift(ctx context.Context, cs catalog.Changeset, st catalog.ChangeStep) (header, secs int64, err error) {
-	if secs, err = shiftSeconds(cs); err != nil {
-		return 0, 0, err
+// dateShift is the shift of a Set date step: wall on the wall clock, and
+// header inside its file (headerShift). want is the capture time a video
+// must read afterwards, zero for a photo (verifyShift checks a photo's).
+type dateShift struct {
+	header, wall int64
+	want         time.Time
+}
+
+func (d shiftDeps) setDateShift(ctx context.Context, cs catalog.Changeset, st catalog.ChangeStep) (dateShift, error) {
+	secs, err := shiftSeconds(cs)
+	if err != nil {
+		return dateShift{}, err
 	}
 	as, err := d.db.AssetsByHash(ctx, []string{st.SHA256})
 	if err != nil {
-		return 0, 0, err
+		return dateShift{}, err
 	}
 	a, ok := as[st.SHA256]
 	if !ok || a.Kind != media.KindVideo {
-		return secs, secs, nil // verify refuses a file the index no longer lists
+		return dateShift{header: secs, wall: secs}, nil // verify refuses a file the index no longer lists
 	}
 	m, err := d.db.AssetMetaOf(ctx, st.SHA256)
 	if err != nil {
-		return 0, 0, err
+		return dateShift{}, err
 	}
-	return headerShift(a.Kind, m.CaptureTime, secs), secs, nil
+	return dateShift{header: headerShift(a.Kind, m.CaptureTime, secs), wall: secs,
+		want: media.ShiftWall(m.CaptureTime, time.Duration(secs)*time.Second)}, nil
+}
+
+// headerDates are the dates in a video's own header (its movie, track and
+// media boxes), which are in UTC.
+var headerDates = map[string]bool{"CreateDate": true, "ModifyDate": true, "TrackCreateDate": true, "TrackModifyDate": true,
+	"MediaCreateDate": true, "MediaModifyDate": true}
+
+// localDate names a date a shift would move in a video that isn't one of
+// headerDates ("" = none), as "Group1:Name value": an iPhone's CreationDate
+// or an XMP date gives the wall clock, not UTC.
+func localDate(before archiveops.Tags) string {
+	for _, k := range slices.Sorted(maps.Keys(before)) {
+		t := before[k]
+		g1, name := splitKey(k)
+		header := t.Group0 == "QuickTime" && (g1 == "QuickTime" || strings.HasPrefix(g1, "Track")) && headerDates[name]
+		if shifts(k, t) && !header && !placeholder(t.Value) {
+			return shown(k) + " " + value(t.Value)
+		}
+	}
+	return ""
 }
 
 // setDateAction is the Set date action on Bad capture dates findings. It
@@ -489,18 +519,25 @@ func writeAt(cs catalog.Changeset, st catalog.ChangeStep) (at time.Time, ok bool
 }
 
 // setDateArgs are exiftool's arguments for a Set date step: Shift times'
-// (shiftArgs), or for a photo with no date writeArgs.
+// (shiftArgs), or for a photo with no date writeArgs. A video whose header
+// moves by more or less than the wall clock is left alone when it holds a
+// local-time date too (localDate): that one would come out wrong.
 func (d shiftDeps) setDateArgs(cs catalog.Changeset, st catalog.ChangeStep, before archiveops.Tags) ([]string, error) {
 	at, ok, err := writeAt(cs, st)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		header, _, err := d.setDateShift(context.Background(), cs, st)
+		s, err := d.setDateShift(context.Background(), cs, st)
 		if err != nil {
 			return nil, err
 		}
-		return shiftArgs(header, before)
+		if s.header != s.wall {
+			if local := localDate(before); local != "" {
+				return nil, fmt.Errorf("it also holds a date in local time (%s), which would come out wrong because the clocks change between the old date and the new one", local)
+			}
+		}
+		return shiftArgs(s.header, before)
 	}
 	return writeArgs(at, before)
 }
@@ -528,19 +565,34 @@ func writeArgs(at time.Time, before archiveops.Tags) ([]string, error) {
 	return out, nil
 }
 
-// setDateVerify checks a Set date step's copy: Shift times' verify, or
-// for a photo with no date verifyWrite.
+// setDateVerify checks a Set date step's copy: as Shift times' (verifyShift),
+// or for a photo with no date verifyWrite. A video must then read the time
+// asked for. It doesn't when that time is skipped as the clocks go forward,
+// or when its old one fell in the hour repeated as they go back: the
+// catalog doesn't say which of the two it was.
 func (d shiftDeps) setDateVerify(ctx context.Context, req archiveops.VerifyRequest) (archiveops.Verified, error) {
 	at, ok, err := writeAt(req.Changeset, req.Step)
 	if err != nil {
 		return archiveops.Verified{}, err
 	}
 	if !ok {
-		header, secs, err := d.setDateShift(ctx, req.Changeset, req.Step)
+		s, err := d.setDateShift(ctx, req.Changeset, req.Step)
 		if err != nil {
 			return archiveops.Verified{}, err
 		}
-		return d.verifyShift(ctx, req, header, secs)
+		v, err := d.verifyShift(ctx, req, s.header, s.wall)
+		if err != nil || v.Why != "" || s.want.IsZero() {
+			return v, err
+		}
+		m, err := media.ReadVideoMeta(req.Copy)
+		if err != nil {
+			return archiveops.Verified{}, err
+		}
+		if got := m.CreationTime.In(time.Local); wallSeconds(got) != wallSeconds(s.want) {
+			return archiveops.Verified{Why: fmt.Sprintf("The copy with its new date was not used: it reads %s, not %s, because the clocks change around its old or new time.",
+				got.Format(noteLayout), s.want.Format(noteLayout))}, nil
+		}
+		return v, nil
 	}
 	return d.verifyWrite(ctx, req, at)
 }
