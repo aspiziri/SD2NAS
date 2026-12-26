@@ -14,7 +14,7 @@
   import {
     CHECKS, checkTitle, checkState, progressPercent, runProblem, groupByFolder, defaultKeep, removals, removalBytes,
     removalCount, actionToast, localDay, leadOf, handledCount, changeToast, bare, setDatePick, setDateNote, changeFindings, revertSteps,
-    openGroups, handledLine, reviewPhotos, photoKey, dirOf, emptyLine, emptyTitle, unreadLine, problemClass, runLabel, coverageLine, uncheckedLine,
+    openGroups, handledLine, reviewPhotos, photoKey, dirOf, emptyLine, emptyTitle, noVerdict, unreadLine, problemClass, runLabel, coverageLine, uncheckedLine,
   } from '../lib/checks.js';
   import SelectionBar from '../components/SelectionBar.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -24,6 +24,7 @@
   import SilentList from '../components/review/SilentList.svelte';
   import PairsList from '../components/review/PairsList.svelte';
   import DatesList from '../components/review/DatesList.svelte';
+  import FormatsList from '../components/review/FormatsList.svelte';
   import StrayList from '../components/review/StrayList.svelte';
   import MismatchList from '../components/review/MismatchList.svelte';
   import FixedList from '../components/review/FixedList.svelte';
@@ -297,7 +298,9 @@
     </div>
   </div>
   <p class="sub">
-    {#if sum?.last || sum?.open}
+    {#if sum && !sum.open && noVerdict(sum)}
+      {noVerdict(sum)} {formatWhen(sum.last.finished_at)}
+    {:else if sum?.last || sum?.open}
       {#if jumps.length}
         {plural(sum.open, ...meta.unit)}:{' '}{#each jumps as x, i (x.key)}{#if i}{' · '}{/if}<a class="jump" href="#grp-{x.key}" onclick={(e) => jump(e, x.key)}>{x.title}&nbsp;{formatCount(x.n)}</a>{/each}
       {:else}
@@ -366,7 +369,7 @@
   {:else if shown.length === 0}
     <div class="waiting">
       {#if running && meta.resumes && !sum?.open}
-        <h2>{emptyTitle(sum)}</h2>
+        <h2>{emptyTitle(sum, true)}</h2>
       {:else if shownChip === 'possible' && sum?.open > 0}
         <h2>Nothing possible</h2>
         <p class="muted">What is open is listed under Open.</p>
@@ -421,6 +424,8 @@
         <BrokenList {id} findings={shown} {selected} ontoggle={toggle} onview={view} />
       {:else if id === 'silent_damage'}
         <SilentList findings={shown} {selected} ontoggle={toggle} onview={view} />
+      {:else if id === 'unsupported_formats'}
+        <FormatsList findings={shown} {selected} ontoggle={toggle} />
       {:else if id === 'bad_dates'}
         <DatesList {groups} {selected} ontoggle={toggle} onselect={setSelected} ondismiss={shownChip === 'dismissed' ? null : dismissIds}
           onopen={shownChip === 'dismissed' ? openIds : null} onsetdate={setDate ? openSetDate : null} onview={view} bind:folded />

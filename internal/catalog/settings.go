@@ -98,7 +98,7 @@ func hasControl(s string) bool {
 const archiveSkipReason = `want a comma-separated list such as "Output/, CaptureOne/, *.cosessiondb"`
 
 // ParseArchiveSkip splits and validates an archive_skip value: the entries in
-// order (trimmed, empty ones dropped), as written. Matching is the indexer's.
+// order (trimmed, empty ones dropped), as written. ArchiveSkipRules matches them.
 func ParseArchiveSkip(s string) ([]string, error) {
 	if len(s) > 2048 || hasControl(s) {
 		return nil, errors.New(archiveSkipReason)

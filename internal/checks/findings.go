@@ -50,7 +50,7 @@ type Finding struct {
 	Members  []Member `json:"members"`
 	Reason   string   `json:"reason"`           // a check's own code
 	Detail   string   `json:"detail,omitempty"` // a sentence
-	Bytes    int64    `json:"bytes"`            // what quarantining the suggested files frees
+	Bytes    int64    `json:"bytes"`            // what quarantining the suggested files frees (unsupported formats: their size)
 
 	ExpectedSize int64      `json:"expected_size,omitempty"` // broken: the size the file's layout asks for
 	Ingest       *IngestRef `json:"ingest,omitempty"`        // broken, silent damage: where it came from
@@ -66,7 +66,7 @@ type Finding struct {
 	Suggest    string   `json:"suggest,omitempty"`
 	Samples    []Member `json:"samples,omitempty"`
 	OffsetDays int      `json:"offset_days,omitempty"` // how many days the folder's date is off From
-	Group      string   `json:"group,omitempty"`       // impossible | year | month | days | utc: how urgent (silent damage: none | healthy); Summary.Groups counts them
+	Group      string   `json:"group,omitempty"`       // impossible | year | month | days | utc: how urgent (silent damage: none | healthy; unsupported formats: the extension); Summary.Groups counts them
 	Cameras    []Camera `json:"cameras,omitempty"`     // the folder's dated files by camera: is the name wrong, or one camera's clock?
 
 	// stray photos (with FolderDate, From, OffsetDays; Outside and Total count

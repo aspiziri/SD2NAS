@@ -2,6 +2,7 @@ package media
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -58,6 +59,32 @@ func TestTypeSubdir(t *testing.T) {
 	for kind, want := range map[Kind]string{KindImage: "", KindRaw: "Capture", KindVideo: "Videos", Kind("other"): ""} {
 		if got := TypeSubdir(kind, r); got != want {
 			t.Errorf("TypeSubdir(%q) = %q, want %q", kind, got, want)
+		}
+	}
+}
+
+func TestUnsupported(t *testing.T) {
+	r := DefaultRules()
+	for name, want := range map[string]string{"P1.RW2": "rw2", "a.b.mts": "mts", "x.JPE": "jpe", "x.jpg": "", "x.arw": "", "x.mov": "",
+		"x.lrv": "", "x.thm": "", "x.psd": "", "x.txt": "", "x.xmp": "", "rw2": "", "x.": "", ".rw2.txt": ""} {
+		f, ok := r.Unsupported(name)
+		if f.Ext != want || ok != (want != "") {
+			t.Errorf("Unsupported(%q) = %+v, %v; want %q", name, f, ok, want)
+		}
+	}
+	seen := map[string]bool{}
+	for _, f := range formats {
+		if seen[f.Ext] || f.Ext != strings.ToLower(f.Ext) || f.Name == "" || f.Kind == "" {
+			t.Errorf("format %+v", f)
+		}
+		seen[f.Ext] = true
+		// A format the rules come to list drops off by itself.
+		with := Rules{ImageFormats: []string{f.Ext}}
+		if _, ok := with.Unsupported("x." + f.Ext); ok {
+			t.Errorf(".%s is unsupported by rules that list it", f.Ext)
+		}
+		if _, ok := (Rules{}).Unsupported("x." + f.Ext); !ok {
+			t.Errorf(".%s is unknown", f.Ext)
 		}
 	}
 }

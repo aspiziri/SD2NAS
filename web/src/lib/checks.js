@@ -84,6 +84,23 @@ export const CHECKS = {
       help: 'It keeps what it has checked, and the next run carries on from there. With Run nightly on, that’s the next night. Time spent paused doesn’t count.' }],
     summary: (sum) => plural(sum.open, 'photo', 'photos') + (!sum.possible ? '' : sum.possible < sum.open ? `, ${formatCount(sum.possible)} of them possible` : ', possible only'),
   },
+  unsupported_formats: {
+    section: 'files',
+    title: 'Unsupported formats',
+    empty: 'No unsupported photos or videos found',
+    blurb: 'Photos and videos in the archive that SD2NAS doesn’t index, so no other check covers them.',
+    unit: ['folder', 'folders'],
+    // Findings are a folder and a format each, so the folders are counted
+    // from the list, and the formats where only the summary is known.
+    count: (sum) => plural(Object.keys(sum.groups ?? {}).length || sum.open, 'format', 'formats'),
+    lead: 'SD2NAS doesn’t index these formats: it can’t tell whether these files are duplicated, broken or already backed up from a card. The files themselves are untouched. Dismiss the folders you don’t need covered: more files of that format there won’t be pointed out.',
+    aside: 'Only photo and video formats SD2NAS knows by their extension are listed. Folders and files the archive scan skips (Settings) are left out here too.',
+    summary: (sum, findings) => {
+      const open = findings.filter((f) => f.state === 'open');
+      if (open.length !== sum.open) return CHECKS.unsupported_formats.count(sum);
+      return `${plural(open.reduce((n, f) => n + f.total, 0), 'file', 'files')} in ${plural(new Set(open.map((f) => f.folder)).size, 'folder', 'folders')}`;
+    },
+  },
   bad_dates: {
     section: 'dates',
     title: 'Bad capture dates',
@@ -194,26 +211,39 @@ export const checkTitle = (id) => CHECKS[id]?.title ?? id;
 // skipped counts the photos an error kept a check from reading when it last tried.
 const skipped = (sum) => sum?.coverage?.skipped ?? 0;
 
+// unreadFolders counts the folders Unsupported formats couldn't list in its last run.
+const unreadFolders = (sum) => sum?.last?.unread_folders ?? 0;
+
 // partly: files are left that a check never read, or skipped.
-const partly = (sum) => (sum.coverage?.checked ?? 0) < (sum.coverage?.files ?? 0) || skipped(sum) > 0;
+const partly = (sum) => unreadFolders(sum) > 0 || (sum.coverage?.checked ?? 0) < (sum.coverage?.files ?? 0) || skipped(sum) > 0;
 
 // nothingFound words an empty result.
 const nothingFound = (sum) => (partly(sum) ? 'Nothing found so far' : 'Nothing found');
 
+// failed: the last run ended in an error, so it says nothing about the archive.
+const failed = (sum) => !!sum.last?.error && !sum.last.stopped;
+
+// cutShort: the last run was stopped before it listed anything. (What a
+// partial or resuming check found until then is listed.)
+const cutShort = (sum) => !!sum.last?.stopped && !CHECKS[sum.id]?.partial && !CHECKS[sum.id]?.resumes;
+
+// noVerdict words a last run that can't say nothing was found; '' when it can.
+export const noVerdict = (sum) => (failed(sum) ? 'Last run failed' : cutShort(sum) ? 'Last run stopped' : '');
+
 // countLabel is a summary's count as the Archive card shows it: "312 pairs",
-// "Not run yet", "Nothing found". A purge or another check can list damage
-// before Silent damage ever ran, so what is open comes first.
+// "Not run yet", "Last run failed", "Last run stopped", "Nothing found". A purge or another check
+// can list damage before Silent damage ever ran, so what is open comes first.
 export function countLabel(sum) {
-  if (sum.open > 0) return plural(sum.open, ...(CHECKS[sum.id]?.unit ?? ['finding', 'findings']));
-  return sum.last ? nothingFound(sum) : 'Not run yet';
+  if (sum.open > 0) return CHECKS[sum.id]?.count?.(sum) ?? plural(sum.open, ...(CHECKS[sum.id]?.unit ?? ['finding', 'findings']));
+  return noVerdict(sum) || (sum.last ? nothingFound(sum) : 'Not run yet');
 }
 
 // openClass colours what is open: red for damaged files, amber for the rest
 // and for damage that is only possible.
 const openClass = (sum) => (CHECKS[sum.id]?.bad && sum.open > (sum.possible ?? 0) ? 'bad' : 'warn');
 
-// countClass colours that count; muted when none.
-export const countClass = (sum) => (sum.open === 0 ? 'muted' : openClass(sum));
+// countClass colours that count; muted when none, unless the last run failed.
+export const countClass = (sum) => (sum.open > 0 ? openClass(sum) : failed(sum) ? 'bad' : 'muted');
 
 // photosDone is a resuming check's progress: "11,040 of 131,900 photos".
 const photosDone = (done, total) => `${formatCount(done)} of ${plural(total, 'photo', 'photos')}`;
@@ -245,8 +275,9 @@ export function statusPill(st, sum) {
   if (unfinished(sum)) return { text: `${coveragePercent(sum)}% checked`, cls: '' };
   if (sum.open > 0) return { text: `${formatCount(sum.open)} open`, cls: openClass(sum) };
   if (!sum.last) return { text: 'Not run yet', cls: '' };
-  if (sum.last.error && !sum.last.stopped) return { text: 'Last run failed', cls: 'bad' };
+  if (noVerdict(sum)) return { text: noVerdict(sum), cls: failed(sum) ? 'bad' : '' };
   if (skipped(sum)) return { text: `${formatCount(skipped(sum))} skipped`, cls: 'warn' };
+  if (unreadFolders(sum)) return { text: `${plural(unreadFolders(sum), 'folder', 'folders')} not read`, cls: 'warn' };
   return { text: `✓ ${nothingFound(sum)}`, cls: 'ok' };
 }
 
@@ -291,15 +322,19 @@ export function uncheckedLine(sum) {
   return `SD2NAS can’t check ${plural(n, 'photo', 'photos')}: a format it can’t decode, more than 120 megapixels, or a decoder that took too long or stopped. The next run tries the last kind again.`;
 }
 
-// emptyTitle is a check's empty heading, "so far" while photos are left to read.
-export function emptyTitle(sum) {
+// emptyTitle is a check's empty heading, "so far" while photos are left to
+// read. While it runs (running), how the run before ended doesn't matter.
+export function emptyTitle(sum, running = false) {
   const { empty, resumes } = CHECKS[sum.id];
-  return resumes && partly(sum) ? `${empty} so far` : empty;
+  if (!running && failed(sum)) return 'The last run failed';
+  if (!running && cutShort(sum)) return 'The last run was stopped';
+  return (resumes || unreadFolders(sum)) && partly(sum) ? `${empty} so far` : empty;
 }
 
 // emptyLine is what the page says under that heading.
 export function emptyLine(sum) {
   const c = sum.coverage;
+  if (cutShort(sum) || (failed(sum) && !c?.checked)) return 'Only a run that finishes can say whether there is anything to find.';
   if (c && CHECKS[sum.id]?.resumes) {
     const left = c.files - c.checked;
     return `Read ${plural(c.checked - (c.unchecked ?? 0), 'photo', 'photos')} and found no damage.${left > 0 ? ` ${formatCount(left)} ${left === 1 ? 'hasn’t' : 'haven’t'} been checked yet.` : ''}`;
@@ -327,6 +362,13 @@ function skippedAdvice(s, disk) {
 export function unreadLine(sum) {
   const s = skipped(sum);
   if (s) return `SD2NAS skipped ${plural(s, 'photo', 'photos')} because of an error. ${skippedAdvice(s, sum.coverage.disk ?? 0)}`;
+  const dirs = unreadFolders(sum);
+  if (dirs) {
+    const at = (sum.last.unread_at ?? []).map((d) => `${bare(d)}/`);
+    const more = dirs - at.length;
+    const it = dirs === 1 ? 'it' : 'them';
+    return `${plural(dirs, 'folder', 'folders')} couldn’t be read in the last run: ${joinList(more > 0 ? [...at, `${formatCount(more)} more`] : at)}. Files in ${it} may be missing from this list; what an earlier run found there is kept. Check ${dirs === 1 ? 'its' : 'their'} permissions and the disk, then run this check again.`;
+  }
   const n = sum?.last?.unread ?? 0;
   if (!n) return '';
   return `${plural(n, 'file', 'files')} couldn’t be opened in the last run, so ${n === 1 ? 'it wasn’t' : 'they weren’t'} checked. Look at ${n === 1 ? 'its' : 'their'} permissions: SD2NAS’s log names ${n === 1 ? 'it' : 'them'} (on Unraid: Docker → SD2NAS → Logs).`;
@@ -341,7 +383,7 @@ export function runProblem(sum) {
   const when = formatWhen(l.finished_at);
   const kept = CHECKS[sum.id]?.resumes ? ' What it has checked is kept, and the next run carries on from there.'
     : sum.open + sum.dismissed > 0 ? ' The list is from the run before.' : '';
-  if (l.error && !l.stopped) return `The last run failed at ${when}: ${l.error}${kept && !/[.?!]$/.test(l.error) ? '.' : ''}${kept}`;
+  if (failed(sum)) return `The last run failed at ${when}: ${l.error}${kept && !/[.?!]$/.test(l.error) ? '.' : ''}${kept}`;
   if (l.stopped && CHECKS[sum.id]?.resumes) return ''; // coverageLine says where it stopped
   if (l.stopped && CHECKS[sum.id]?.partial) return `The last run was stopped at ${when}. What it read is kept, and the next run carries on from there.`;
   if (l.stopped) return `The last run was stopped at ${when}.${kept}`;
@@ -352,6 +394,7 @@ export const PHASE_LABELS = {
   index: 'Reading the index',
   headers: 'Reading file headers',
   pictures: 'Comparing pictures',
+  folders: 'Listing folders',
   contents: 'Reading files',
   decoding: 'Reading pictures',
   checking: 'Checking',
@@ -378,6 +421,7 @@ export function progressLine(p) {
   if (p.paused_by === 'busy') return 'Waiting for an import or promote to finish. It carries on by itself.';
   if ((p.phase === 'headers' || p.phase === 'contents' || p.phase === 'purging') && p.total) return `${formatCount(p.done)} of ${plural(p.total, 'file', 'files')}`;
   if (p.phase === 'decoding' && p.total) return photosDone(p.done, p.total);
+  if (p.phase === 'folders') return `${plural(p.done, 'folder', 'folders')} so far`;
   if (p.phase === 'pictures' && p.total) return `${formatCount(p.done)} of ${plural(p.total, 'pair', 'pairs')} compared`;
   if (p.total) return `${formatCount(p.done)} of ${formatCount(p.total)}`;
   return PHASE_LABELS[p.phase] ? `${PHASE_LABELS[p.phase]}…` : 'Starting…';
@@ -848,6 +892,28 @@ export function strayWhere(f) {
   const [first, ...copies] = f.members.map((m) => m.rel_path.slice(f.folder.length + 1));
   const sub = first.slice(0, first.lastIndexOf('/') + 1);
   return [sub && `In ${sub}`, copies.length && `Also here as ${joinList(copies)}`].filter(Boolean).join(' · ');
+}
+
+// formatSections splits unsupported files into a section per extension, the
+// one with the most files first: { key, title, note, files, findings }.
+export function formatSections(findings) {
+  const by = new Map();
+  for (const f of findings) {
+    const sec = by.get(f.group) ?? { key: f.group, title: `.${f.group}`, note: f.detail ?? '', files: 0, findings: [] };
+    sec.files += f.total;
+    sec.findings.push(f);
+    by.set(f.group, sec);
+  }
+  const out = [...by.values()].sort((a, b) => b.files - a.files || a.key.localeCompare(b.key));
+  for (const sec of out) sec.findings.sort((a, b) => a.folder.localeCompare(b.folder));
+  return out;
+}
+
+// formatFiles names a folder's first files: "a.rw2, b.rw2, c.rw2 and 81 more".
+export function formatFiles(f) {
+  const names = (f.samples ?? []).map((m) => fileName(m.rel_path));
+  const more = f.total - names.length;
+  return `${names.join(', ')}${more > 0 ? ` and ${formatCount(more)} more` : ''}`;
 }
 
 // reviewPhotos is every thumbnail a check's list shows, in the order it shows

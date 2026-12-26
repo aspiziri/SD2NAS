@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -13,74 +12,20 @@ import (
 	"github.com/aspiziri/SD2NAS/internal/media"
 )
 
-// metadataNames are NAS and OS housekeeping names that never hold the
-// owner's photos: the same list as staging's skipName (internal/staging/
-// reconcile.go); keep them in sync. Dot-names are skipped as well.
-var metadataNames = []string{"@eaDir", "@Recycle", "@Recently-Snapshot", "#recycle", "#snapshot",
-	"$RECYCLE.BIN", "System Volume Information"}
-
-// builtinSkip: names no setting can make the indexer look at.
-func builtinSkip(name string) bool {
-	if strings.HasPrefix(name, ".") {
-		return true
-	}
-	for _, m := range metadataNames {
-		if strings.EqualFold(name, m) {
-			return true
-		}
-	}
-	return false
-}
-
-// skipRules are the built-in rules plus archive_skip, fixed for one pass
-// (Decision 6).
+// skipRules are what the listing leaves out, and the formats it indexes.
 type skipRules struct {
+	catalog.ArchiveSkipRules
 	media media.Rules
-	dirs  []string // lower-cased directory-name patterns ("output"), from entries ending in "/"
-	files []string // lower-cased file-name patterns ("*.cosessiondb")
 }
 
-// newSkipRules splits the entries from catalog.ParseArchiveSkip into
-// directory-name and file-name patterns.
 func newSkipRules(rules media.Rules, entries []string) skipRules {
-	k := skipRules{media: rules}
-	for _, e := range entries {
-		if p, ok := strings.CutSuffix(e, "/"); ok {
-			k.dirs = append(k.dirs, strings.ToLower(p))
-		} else {
-			k.files = append(k.files, strings.ToLower(e))
-		}
-	}
-	return k
-}
-
-// dir reports a directory the listing never walks into; depth is its depth
-// below Archive/ (1 = a session folder: only built-in rules apply).
-func (k skipRules) dir(name string, depth int) bool {
-	if builtinSkip(name) {
-		return true
-	}
-	if depth >= 2 {
-		n := strings.ToLower(name)
-		for _, p := range k.dirs {
-			if ok, _ := path.Match(p, n); ok { // patterns were validated by the catalog
-				return true
-			}
-		}
-	}
-	return false
+	return skipRules{ArchiveSkipRules: catalog.NewArchiveSkipRules(entries), media: rules}
 }
 
 // file reports whether a regular file named name is indexed, and its kind.
 func (k skipRules) file(name string) (media.Kind, bool) {
-	if builtinSkip(name) {
+	if k.File(name) {
 		return "", false
-	}
-	n := strings.ToLower(name)
-	for _, p := range k.files {
-		if ok, _ := path.Match(p, n); ok {
-			return "", false
-		}
 	}
 	return k.media.KindOf(name)
 }
@@ -94,7 +39,7 @@ func (k skipRules) reaches(rel string) bool {
 			_, ok := k.file(p)
 			return ok
 		}
-		if k.dir(p, i+1) {
+		if k.Dir(p, i+1) {
 			return false
 		}
 	}
@@ -196,7 +141,7 @@ func (sc *scan) walk(dir, rel string, depth int) error {
 		child := rel + "/" + name
 		switch {
 		case e.IsDir():
-			if sc.skip.dir(name, depth+1) {
+			if sc.skip.Dir(name, depth+1) {
 				continue
 			}
 			if err := sc.walk(filepath.Join(dir, name), child, depth+1); err != nil {
