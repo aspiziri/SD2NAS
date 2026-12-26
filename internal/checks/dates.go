@@ -155,8 +155,8 @@ func badDate(m catalog.AssetMeta, rel string, now time.Time) string {
 
 // badDateReason is why Bad capture dates lists asset a, whose header is m
 // ("" = it doesn't), and whether the check judges it at all. A photo with
-// no date is dateNone. A video with none isn't judged: many cameras write
-// no date into a video.
+// no date is dateNone, but not one whose date SD2NAS can't read (notRead). A
+// video with none isn't judged: many cameras write no date into a video.
 func badDateReason(a catalog.Asset, m catalog.AssetMeta, now time.Time) (reason string, judged bool) {
 	switch {
 	case m.Problem != catalog.ProblemNone:
@@ -165,7 +165,7 @@ func badDateReason(a catalog.Asset, m catalog.AssetMeta, now time.Time) (reason 
 		if !hasCapture(m) {
 			return "", false
 		}
-	case !isPhoto(a.Kind) || !exifFormat(a.RelPath):
+	case !isPhoto(a.Kind) || !exifFormat(a.RelPath) || m.Detail == notRead:
 		return "", false
 	case !hasCapture(m):
 		return dateNone, true

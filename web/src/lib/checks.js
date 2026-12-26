@@ -1181,7 +1181,7 @@ export function batchTitle(b) {
 // or for photos with no date a date written into them (MYPR-611).
 
 // REWRITE_EXTS are the file types a shift rewrites (checks.shiftExts).
-const REWRITE_EXTS = new Set(['jpg', 'jpeg', 'heic', 'mp4', 'mov']);
+const REWRITE_EXTS = new Set(['jpg', 'jpeg', 'heic', 'mp4', 'm4v', 'mov']);
 
 // mediaNoun is what to call files (each with its kind): photos, videos, or files when both.
 export function mediaNoun(files) {

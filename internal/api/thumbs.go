@@ -173,10 +173,10 @@ func (h *thumbHandlers) serve(size int) http.HandlerFunc {
 }
 
 // videoTypes are the Content-Types of the video formats browsers may play.
-// A .mov is the same ISO container as an .mp4, and a browser that would
-// refuse video/quicktime plays it as video/mp4 when its codecs allow. Any
+// A .mov or .m4v is the same ISO container as an .mp4, and a browser that
+// would refuse video/quicktime or video/x-m4v plays it as video/mp4 when its codecs allow. Any
 // other extension is left to ServeContent's sniffing.
-var videoTypes = map[string]string{".mp4": "video/mp4", ".mov": "video/mp4"}
+var videoTypes = map[string]string{".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4"}
 
 // video serves a video's original file for the lightbox's player. Range
 // requests (seeking) are answered by ServeContent. Whether the browser can

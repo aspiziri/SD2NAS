@@ -88,12 +88,25 @@ func (d *DB) SkipPicture(ctx context.Context, sha string, now time.Time) error {
 	return nil
 }
 
+// KeepPictureChecks makes results of version from count as results of
+// version to, but for the photos listed because of why (a code in detail):
+// those are to be checked again.
+func (d *DB) KeepPictureChecks(ctx context.Context, from, to int, why string) error {
+	if _, err := d.db.ExecContext(ctx, `UPDATE picture_checks SET decoder = ? WHERE decoder = ?
+		AND NOT (verdict IN ('damaged','possible') AND instr(',' || detail || ',', ?) > 0)`, to, from, ","+why+","); err != nil {
+		return fmt.Errorf("keep picture checks: %w", err)
+	}
+	return nil
+}
+
 // PicturesToCheck returns the photos without a result from decoder or a
-// newer version, by path; then those to try again, tried longest ago first.
+// newer version, by path, those first that an older one lists; then those to
+// try again, tried longest ago first.
 func (d *DB) PicturesToCheck(ctx context.Context, decoder int) ([]Picture, error) {
 	// Those never tried have no time here, and NULL sorts first.
 	return d.pictures(ctx, "pictures to check", `AND (p.sha256 IS NULL OR p.decoder < ? OR p.again != '')
-		ORDER BY CASE WHEN p.again != '' THEN p.checked_at END, a.rel_path`, decoder)
+		ORDER BY CASE WHEN p.again != '' THEN p.checked_at END,
+			CASE WHEN p.again = '' AND p.verdict IN ('damaged','possible') THEN 0 ELSE 1 END, a.rel_path`, decoder)
 }
 
 // PictureProblems returns the photos whose picture is damaged or possibly

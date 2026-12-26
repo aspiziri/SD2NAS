@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1507,4 +1508,31 @@ func TestTwoRowsAtPathReadFails(t *testing.T) {
 			wantAsset(t, db, tc.gone, catalog.StateMissing, "Archive/T/"+tc.to)
 		})
 	}
+}
+
+// Files a version without .tiff and .m4v left alone are indexed by the next
+// ordinary scan: nothing else is read again, and .rw2 is still left alone.
+func TestRescanIndexesNewlySupportedFormats(t *testing.T) {
+	s, db, photos := setup(t)
+	rules := s.rules
+	drop := func(in []string, ext string) []string {
+		return slices.DeleteFunc(slices.Clone(in), func(x string) bool { return x == ext })
+	}
+	s.rules.ImageFormats, s.rules.VideoFormats = drop(rules.ImageFormats, "tiff"), drop(rules.VideoFormats, "m4v")
+	for _, name := range []string{"a.JPG", "b.TIFF", "Videos/c.m4v", "Capture/d.RW2"} {
+		put(t, photos, "Archive/T/"+name, name, t0)
+	}
+	wantCounts(t, rescan(t, s), ScanResult{Listed: 1, Added: 1})
+	s.rules = rules // the update
+	n := countHashes(s)
+	wantCounts(t, rescan(t, s), ScanResult{Listed: 3, Unchanged: 1, Added: 2})
+	if n.Load() != 2 {
+		t.Errorf("hash calls = %d; want 2", n.Load())
+	}
+	for name, kind := range map[string]media.Kind{"b.TIFF": media.KindImage, "Videos/c.m4v": media.KindVideo} {
+		if a := asset(t, db, name); a.RelPath != "Archive/T/"+name || a.Kind != kind || a.State != catalog.StateArchived {
+			t.Errorf("%s: %+v", name, a)
+		}
+	}
+	noAsset(t, db, "Capture/d.RW2")
 }

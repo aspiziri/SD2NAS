@@ -2,10 +2,12 @@ package ingest
 
 import (
 	"bytes"
+	"encoding/binary"
 	"os"
 	"path"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -583,5 +585,52 @@ func TestFinishKeepsPipelineErrorWhenWarningsFail(t *testing.T) {
 				t.Errorf("ingest = %+v, want failed with error starting %q", out, tc.want)
 			}
 		})
+	}
+}
+
+// A card imported when .tiff and .m4v weren't supported was never safe to
+// format, and still isn't after the update: its import says what it left out.
+// The card's next import brings those files in, dated and filed like .tif and
+// .mp4, and is the one that says safe.
+func TestRunImportsTIFFAndM4V(t *testing.T) {
+	e := newEnv(t)
+	card := e.fixtureCard(t, "GOPRO")
+	const scan, clip = "DCIM/100GOPRO/scan.TIFF", "DCIM/100GOPRO/clip.m4v"
+	writeFile(t, card, scan, mt.TIFF(binary.LittleEndian, mt.SonyExif))
+	mp4, err := os.ReadFile(cardPath(card, "DCIM/100GOPRO/GX010001.MP4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(mp4[8:], "M4V ")
+	writeFile(t, card, clip, mp4)
+	rules := e.r.rules
+	drop := func(in []string, ext string) []string {
+		return slices.DeleteFunc(slices.Clone(in), func(x string) bool { return x == ext })
+	}
+	e.r.rules.ImageFormats, e.r.rules.VideoFormats = drop(rules.ImageFormats, "tiff"), drop(rules.VideoFormats, "m4v")
+	old := e.run(t, card)
+	wantDone(t, old, catalog.Counts{Seen: 1, New: 1, Unsupported: 2}, false)
+
+	e.r.rules = rules // the update
+	past := func(when string) {
+		t.Helper()
+		in, err := e.cat.Ingest(t.Context(), old.ID)
+		if err != nil || in.SafeToFormat {
+			t.Errorf("%s the old import: safe %v, %v", when, in.SafeToFormat, err)
+		}
+		if _, msg := Describe(in); !strings.Contains(msg, "2 files not imported (.m4v, .tiff). Do not format the card.") {
+			t.Errorf("%s the old import says %q", when, msg)
+		}
+	}
+	past("after the update")
+	out := e.run(t, card)
+	wantDone(t, out, catalog.Counts{Seen: 3, New: 2, InStaging: 1}, true)
+	past("after the next import")
+	files := e.files(t, out.ID)
+	if f := files[scan]; f.Outcome != catalog.OutcomeNew || f.RelPath != "Staging/2025-05-30/2025-05-31 01.30.12.TIFF" {
+		t.Errorf("TIFF row = %+v", f)
+	}
+	if f := files[clip]; f.Outcome != catalog.OutcomeNew || !strings.Contains(f.RelPath, "/Videos/2025-05-3") || !strings.HasSuffix(f.RelPath, "sec.m4v") {
+		t.Errorf("M4V row = %+v", f)
 	}
 }

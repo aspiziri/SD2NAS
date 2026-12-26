@@ -301,6 +301,9 @@ func New(cfg Config) (*Service, error) {
 	if err := s.dropSupported(ctx); err != nil {
 		return nil, err
 	}
+	if err := s.keepPictures(ctx); err != nil {
+		return nil, err
+	}
 	if err := s.refresh(ctx); err != nil {
 		return nil, err
 	}

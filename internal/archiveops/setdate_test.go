@@ -469,10 +469,19 @@ func TestSetDateMovesAVideo(t *testing.T) {
 	was := time.Local
 	time.Local = la
 	t.Cleanup(func() { time.Local = was })
+	for _, ext := range []string{".MP4", ".M4V"} {
+		t.Run(ext, func(t *testing.T) { setDateMovesAVideo(t, la, ext) })
+	}
+}
+
+func setDateMovesAVideo(t *testing.T, la *time.Location, ext string) {
 	e := newShiftEnv(t)
 	ctx := t.Context()
-	const name, moved = "2000-01-01 00.04.00.MP4", "2014-07-04 13.04.00.MP4"
+	name, moved := "2000-01-01 00.04.00"+ext, "2014-07-04 13.04.00"+ext
 	orig := e.tagged("gopro.MP4", "-QuickTime:CreateDate=2000:01:01 08:04:00") // UTC: 00:04 in Los Angeles
+	if ext == ".M4V" {
+		copy(orig[8:], "M4V ") // the brand such a file starts with
+	}
 	e.put(bbq+"/"+name, orig)
 	e.index()
 	open := e.badDates(catalog.FindingOpen)

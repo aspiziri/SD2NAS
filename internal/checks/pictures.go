@@ -22,8 +22,17 @@ import (
 const CheckDamagedPictures = "damaged_pictures"
 
 // pictureDecoder is the version of how pictures are checked; results from
-// an older one are redone.
-const pictureDecoder = 1
+// an older one are redone. 2: a TIFF with its colour planes apart isn't
+// damaged because the decoders object to it. The other results of 1 stand
+// (keepPictures).
+const pictureDecoder = 2
+
+// keepPictures takes the results of version 1 over that version 2 would
+// repeat, so that an update doesn't read every photo again: all but those
+// that list a photo because a decoder objects to it.
+func (s *Service) keepPictures(ctx context.Context) error {
+	return s.db.KeepPictureChecks(ctx, 1, pictureDecoder, whyDecode)
+}
 
 // PictureDecoder reads a photo's picture all the way through. Each method
 // returns nil when it could, or an error wrapping one of the errors thumbs
@@ -312,7 +321,7 @@ func (s stoppable) ReadAt(b []byte, off int64) (int, error) {
 // is wrong, or first for TIFF and GIF, which ffmpeg knows less well.
 func (s *Service) judgeImage(ctx context.Context, f io.ReaderAt, size int64, path string, format picFormat) (string, string, error) {
 	var (
-		gap, fax      bool
+		gap, odd      bool
 		err           error
 		first, second = s.decoder.DecodeStrict, s.decoder.DecodeGo
 	)
@@ -320,7 +329,7 @@ func (s *Service) judgeImage(ctx context.Context, f io.ReaderAt, size int64, pat
 	case picJPEG:
 		gap, err = jpegGap(f, size)
 	case picTIFF:
-		gap, fax, err = tiffGap(f, size)
+		gap, odd, err = tiffGap(f, size)
 		first, second = second, first
 	case picGIF:
 		first, second = second, first
@@ -330,7 +339,7 @@ func (s *Service) judgeImage(ctx context.Context, f io.ReaderAt, size int64, pat
 	}
 	decode := func(by func(context.Context, string) error) (decoding, error) {
 		d, err := decoded(by(ctx, path))
-		if d.bad && fax { // neither decoder knows all kinds of fax compression
+		if d.bad && odd { // it may well be a form the decoder doesn't know
 			d = decoding{why: whyUnsupported}
 		}
 		return d, err
