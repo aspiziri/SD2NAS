@@ -65,6 +65,7 @@ type ScanResult struct {
 	Recovered     int       `json:"recovered"`    // culled content found in the archive, now archived
 	Missing       int       `json:"missing"`      // newly marked missing
 	Copies        int       `json:"copies"`       // new duplicate paths of archived content
+	Damaged       int       `json:"damaged"`      // same size and time, other content (only a re-index reads those): silent damage
 	InStaging     int       `json:"in_staging"`   // content still staged (a promote in flight): left alone
 	BusyFolders   int       `json:"busy_folders"` // skipped: a promote held them
 	Errors        []string  `json:"errors"`       // at most 20, never null
@@ -197,7 +198,7 @@ func New(cfg Config) (*Service, error) {
 	if s.log == nil {
 		s.log = slog.Default()
 	}
-	s.hash = hashFile
+	s.hash = media.HashFileContext
 	if err := s.loadState(context.Background()); err != nil {
 		return nil, err
 	}

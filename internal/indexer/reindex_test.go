@@ -71,7 +71,10 @@ func TestFullReindexRereadsEverything(t *testing.T) {
 	}
 }
 
-func TestFullReindexFindsChange(t *testing.T) {
+// TestFullReindexFindsSilentDamage: content that changed with no change to
+// the file's size or time isn't an edit. The asset keeps the hash it should
+// have, so the damage is recorded and never becomes the archive's content.
+func TestFullReindexFindsSilentDamage(t *testing.T) {
 	s, db, photos := setup(t)
 	put(t, photos, "Archive/T/a.JPG", "aaaa", t0)
 	put(t, photos, "Archive/T/b.JPG", "bbbb", t0)
@@ -84,15 +87,20 @@ func TestFullReindexFindsChange(t *testing.T) {
 	}
 
 	r := fullRescan(t, s)
-	wantCounts(t, r, ScanResult{Listed: 2, Unchanged: 1, Changed: 1})
+	wantCounts(t, r, ScanResult{Listed: 2, Unchanged: 1, Damaged: 1})
 	noErrors(t, r)
-	noAsset(t, db, "aaaa")
-	wantAsset(t, db, "AAAA", catalog.StateArchived, "Archive/T/a.JPG")
-	if a, err := db.AssetBySHA(t.Context(), sum("aaaa")); err != nil || a.SHA256 != sum("AAAA") {
-		t.Errorf("AssetBySHA(old) = %+v, %v; want the alias to the new content", a, err)
+	noAsset(t, db, "AAAA")
+	wantAsset(t, db, "aaaa", catalog.StateArchived, "Archive/T/a.JPG")
+	if ch := changeEntries(t, db); len(ch) != 0 {
+		t.Errorf("changes = %+v; want none", ch)
 	}
-	if ch := changeEntries(t, db); len(ch) != 1 || ch[0].OldSHA256 != sum("aaaa") || ch[0].SHA256 != sum("AAAA") {
-		t.Errorf("changes = %+v", ch)
+	first := wantDamage(t, db, damage{"Archive/T/a.JPG", "aaaa", "AAAA"})
+
+	// Re-indexing again finds it again, not a second time.
+	r = fullRescan(t, s)
+	wantCounts(t, r, ScanResult{Listed: 2, Unchanged: 1, Damaged: 1})
+	if again := wantDamage(t, db, damage{"Archive/T/a.JPG", "aaaa", "AAAA"}); !again[0].FoundAt.Equal(first[0].FoundAt) {
+		t.Errorf("found_at moved from %v to %v", first[0].FoundAt, again[0].FoundAt)
 	}
 }
 
