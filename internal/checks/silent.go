@@ -37,7 +37,11 @@ const (
 func silentDamageCheck() *check {
 	return &check{id: CheckSilentDamage, title: "Silent damage", contents: true, grouped: true,
 		options: []option{{key: "cycle_days", def: 90, min: 7, max: 365}},
-		run:     runSilentDamage, stored: silentFindings}
+		run:     runSilentDamage, stored: silentFindings,
+		coverage: func(ctx context.Context, db *catalog.DB) (c Coverage, err error) {
+			c.Files, c.Checked, err = db.ArchiveCoverage(ctx)
+			return c, err
+		}}
 }
 
 func runSilentDamage(r *run) ([]Finding, error) {

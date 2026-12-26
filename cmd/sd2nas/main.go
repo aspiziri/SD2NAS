@@ -228,6 +228,7 @@ func run(log *slog.Logger) error {
 			}}
 		if cacheErr == nil {
 			ccfg.Thumbs = thumbnailer{cache} // HEIC/JPG compares the pairs' thumbnails
+			ccfg.Decoder = cache             // Damaged pictures
 		}
 		chk, chkErr := checks.New(ccfg)
 		if chkErr != nil {
