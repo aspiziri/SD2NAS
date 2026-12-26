@@ -5,12 +5,14 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -336,6 +338,84 @@ func TestRunLooksForTheArchiveCopy(t *testing.T) {
 				if _, msg := Describe(out); strings.Contains(msg, "may have been moved: run an archive scan") != (tc.missing > 0) {
 					t.Errorf("message = %q", msg)
 				}
+			})
+		}
+	}
+}
+
+// A disk error while looking for the archived file isn't a missing file: the
+// import says that it couldn't check. A copy that can be seen settles it.
+func TestRunCannotLookForTheArchiveCopy(t *testing.T) {
+	const at, dup = "Archive/2025/1.JPG", "Archive/Other/1.JPG"
+	for _, tc := range []struct {
+		name    string
+		copied  bool   // the archive has a copy of the file
+		badDisk string // looking below it fails
+		gone    string // deleted
+		failed  bool
+	}{
+		{"the file's disk", false, "2025", "", true},
+		{"the file's disk, a copy elsewhere", true, "2025", "", false},
+		{"the copy's disk, the file is fine", true, "Other", "", false},
+		{"the copy's disk, the file is gone", true, "Other", at, true},
+		{"the file's disk, the copy is gone", true, "2025", dup, true},
+		{"both", true, "Archive", "", true},
+	} {
+		for _, verify := range []string{"quick", "full"} {
+			t.Run(tc.name+", "+verify, func(t *testing.T) {
+				e := newEnv(t)
+				if err := e.cat.SetSetting(t.Context(), catalog.KeyVerifyKnown, verify); err != nil {
+					t.Fatal(err)
+				}
+				p := writeJPEG(t, e.cards, "DCIM/100MSDCF/DSC00001.JPG", mt.ExifSpec{DateTimeOriginal: "2025:06:01 10:00:00"})
+				a := catalog.Asset{SHA256: mustHash(t, p), Size: mustSize(t, p), Kind: media.KindImage, State: catalog.StateArchived, RelPath: at, UpdatedAt: testNow}
+				if err := e.cat.InsertAsset(t.Context(), a, mustFP(t, p)); err != nil {
+					t.Fatal(err)
+				}
+				e.keep(t, p, at)
+				if tc.copied {
+					e.keep(t, p, dup)
+					if err := e.cat.PutArchiveCopy(t.Context(), catalog.ArchiveCopy{RelPath: dup, SHA256: a.SHA256, Size: a.Size, CheckedAt: testNow}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var back []byte
+				if tc.gone != "" {
+					abs := filepath.Join(e.photos, tc.gone)
+					back, _ = os.ReadFile(abs)
+					if err := os.Remove(abs); err != nil {
+						t.Fatal(err)
+					}
+				}
+				lstat := e.r.lstat
+				e.r.lstat = func(p string) (fs.FileInfo, error) {
+					if strings.Contains(p, "/"+tc.badDisk+"/") {
+						return nil, &fs.PathError{Op: "lstat", Path: p, Err: syscall.EIO}
+					}
+					return lstat(p)
+				}
+				out := e.run(t, e.cards)
+				wantStaged(t, e) // known, so not copied again
+				if !tc.failed {
+					wantDone(t, out, catalog.Counts{Seen: 1, InArchive: 1}, true)
+					return
+				}
+				wantDone(t, out, catalog.Counts{Seen: 1, Failed: 1}, false)
+				f := e.files(t, out.ID)["DCIM/100MSDCF/DSC00001.JPG"]
+				if f.Outcome != catalog.OutcomeFailed || !strings.Contains(f.Error, "couldn't check that it is still in the archive, because of a disk error at Archive/") ||
+					!strings.Contains(f.Error, "input/output error") || strings.Contains(f.Error, e.photos) {
+					t.Errorf("row = %+v; want the disk error", f)
+				}
+				if _, msg := Describe(out); strings.Contains(msg, "missing") || strings.Contains(msg, "moved") || !strings.Contains(msg, "Do not format the card.") {
+					t.Errorf("message = %q", msg)
+				}
+
+				e.r.lstat = lstat // the disk is fine again
+				if back != nil {
+					writeFile(t, e.photos, tc.gone, back)
+				}
+				wantDone(t, e.run(t, e.cards), catalog.Counts{Seen: 1, InArchive: 1}, true)
+				wantStaged(t, e)
 			})
 		}
 	}

@@ -4,15 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime/debug"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/aspiziri/SD2NAS/internal/archivefs"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/media"
 	"github.com/aspiziri/SD2NAS/internal/staging"
@@ -44,6 +45,7 @@ type Runner struct {
 	fingerprint func(path string) (string, error)                                         // media.QuickFingerprint
 	hashFile    func(path string) (string, error)                                         // media.HashFile
 	copyFile    func(ctx context.Context, src, dst string, _ func(int64)) (string, error) // media.CopyHashedProgress
+	lstat       func(path string) (fs.FileInfo, error)                                    // os.Lstat, for files in the archive
 	rules       media.Rules                                                               // media.DefaultRules()
 }
 
@@ -54,7 +56,7 @@ func NewRunner(cfg Config) *Runner {
 		locks = staging.NewLocks()
 	}
 	return &Runner{cfg: cfg, locks: locks, fingerprint: media.QuickFingerprint, hashFile: media.HashFile, copyFile: media.CopyHashedProgress,
-		rules: media.DefaultRules()}
+		lstat: os.Lstat, rules: media.DefaultRules()}
 }
 
 func (r *Runner) now() time.Time {
@@ -351,25 +353,52 @@ func knownOutcome(s catalog.AssetState) (catalog.Outcome, error) {
 // disk, neither its own nor a copy, counts as missing, so its card isn't
 // called safe to format. The catalog only knows what the last archive scan
 // saw: the file may be deleted or moved since, or its share not mounted.
+//
+// When a disk error keeps it from looking and no copy is found elsewhere,
+// that is the error: the file is neither known to be there nor missing.
 func (j *ingestRun) inView(a catalog.Asset) (catalog.Asset, error) {
-	if a.State != catalog.StateArchived || j.onDisk(a.RelPath, a.Size) {
+	if a.State != catalog.StateArchived {
+		return a, nil
+	}
+	there, diskErr := j.onDisk(a.RelPath, a.Size)
+	if there {
 		return a, nil
 	}
 	copies, err := j.cat().ArchiveCopiesOf(j.dbctx, a.SHA256)
 	if err != nil {
 		return a, fmt.Errorf("look for the archive copy: %w", err)
 	}
-	if !slices.ContainsFunc(copies, func(c catalog.ArchiveCopy) bool { return j.onDisk(c.RelPath, a.Size) }) {
-		a.State = catalog.StateMissing
+	for _, c := range copies {
+		there, err := j.onDisk(c.RelPath, a.Size)
+		if there {
+			return a, nil
+		}
+		if diskErr == nil {
+			diskErr = err
+		}
 	}
+	if diskErr != nil {
+		return a, diskErr
+	}
+	a.State = catalog.StateMissing
 	return a, nil
 }
 
-// onDisk reports whether rel is a file of size bytes right now. One that
-// can't be looked at isn't: the card isn't safe to format on a guess.
-func (j *ingestRun) onDisk(rel string, size int64) bool {
-	fi, err := os.Lstat(filepath.Join(j.r.cfg.PhotosRoot, filepath.FromSlash(rel)))
-	return err == nil && fi.Mode().IsRegular() && fi.Size() == size
+// onDisk reports whether rel is a file of size bytes right now. The error,
+// worded for the owner, is that the disk didn't let it look.
+func (j *ingestRun) onDisk(rel string, size int64) (bool, error) {
+	fi, err := j.r.lstat(filepath.Join(j.r.cfg.PhotosRoot, filepath.FromSlash(rel)))
+	if archivefs.IsGone(err) {
+		return false, nil
+	}
+	if err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err // without the path inside the container
+		}
+		return false, fmt.Errorf("SD2NAS knows this file but couldn't check that it is still in the archive, because of a disk error at %s: %w. Import the card again once the disk can be read", rel, err)
+	}
+	return fi.Mode().IsRegular() && fi.Size() == size, nil
 }
 
 // classifyRecovered is classifyOne with a panic turned into a failed file:

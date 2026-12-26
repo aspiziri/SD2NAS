@@ -166,3 +166,82 @@ func TestImportAfterAMoveInTheArchive(t *testing.T) {
 		t.Errorf("after the scan: %s", in.Message)
 	}
 }
+
+// locked makes folder rel one that SD2NAS may not open, until unlock.
+func locked(t *testing.T, f fullServer, rel string) (unlock func()) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root opens every folder")
+	}
+	dir := filepath.Join(f.photos, filepath.FromSlash(rel))
+	if err := errors.Join(os.MkdirAll(dir, 0o755), os.Chmod(dir, 0)); err != nil {
+		t.Fatal(err)
+	}
+	unlock = func() {
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(unlock)
+	return unlock
+}
+
+// The Reviewer's case: a folder in Archive/ that SD2NAS can't open, such as
+// lost+found, kept promotes out of new folders, and kept the scan from
+// noticing a deleted one, when the disk listed it first.
+func TestArchiveWithAnUnreadableFolder(t *testing.T) {
+	for _, name := range []string{"#private", "lost+found", "zz"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFullServer(t)
+			locked(t, f, "Archive/"+name)
+			putArchive(t, f, "Old/a.jpg", "aaa")
+			rescanNow(t, f)
+			first := promotedImport(t, f) // into a new folder
+			if q := waitPromoted(t, f); q.Last.State != staging.PromoteDone {
+				t.Fatalf("promote = %+v", q.Last)
+			}
+			rel, _, _ := aJPEG(t, f)
+			folder := strings.Split(rel, "/")[1]
+			if folder == "Old" {
+				t.Fatalf("%s isn't from the card", rel)
+			}
+			if err := os.RemoveAll(filepath.Join(f.photos, "Archive", folder)); err != nil {
+				t.Fatal(err)
+			}
+			rescanNow(t, f)
+			if in := importOf(t, f, first.ID); in.SafeToFormat || in.Gone == 0 {
+				t.Errorf("%s is deleted, but its card is still safe to format: %s", folder, in.Message)
+			}
+		})
+	}
+}
+
+// The Reviewer's case: the archive's folder can't be opened for a while. The
+// import says that it couldn't check, not that the photo is missing, and the
+// next one is right.
+func TestImportDuringADiskError(t *testing.T) {
+	f := newFullServer(t)
+	promotedImport(t, f)
+	rel, _, _ := aJPEG(t, f)
+	unlock := locked(t, f, filepath.ToSlash(filepath.Dir(rel)))
+	in := importOf(t, f, importCard(t, f).ID)
+	if in.SafeToFormat || strings.Contains(in.Message, "missing") || !strings.Contains(in.Message, "failed. Do not format the card.") {
+		t.Errorf("safe %v, message %q", in.SafeToFormat, in.Message)
+	}
+	files, err := f.db.IngestFiles(t.Context(), in.ID)
+	if err != nil || len(files) == 0 {
+		t.Fatalf("files = %+v, %v", files, err)
+	}
+	for _, file := range files {
+		if !strings.Contains(file.Error, "because of a disk error at Archive/") {
+			t.Errorf("%s: %s, %q; want the disk error", file.CardPath, file.Outcome, file.Error)
+		}
+	}
+	unlock()
+	if in := importOf(t, f, importCard(t, f).ID); !in.SafeToFormat {
+		t.Errorf("once the disk can be read: %s", in.Message)
+	}
+	if got := stagedFiles(t, f); len(got) != 0 {
+		t.Errorf("copied again: %v", got)
+	}
+}
