@@ -450,7 +450,7 @@ test('old file names: tiers, reasons, groups and capped steps', async () => {
 });
 
 test('Shift times helpers (MYPR-588)', async () => {
-  const { formatShift, shiftCameraLine, shiftLeft, planBytes, batchTitle } = await import('./checks.js');
+  const { formatShift, shiftCameraLine, shiftLeft, noGPSLine, planBytes, batchTitle } = await import('./checks.js');
   assert.equal(formatShift(1974 * 86400 + 3 * 3600), '+1974 days 3:00:00');
   assert.equal(formatShift(-5), '-0:00:05');
   assert.equal(formatShift(86400 + 61), '+1 day 0:01:01');
@@ -462,6 +462,10 @@ test('Shift times helpers (MYPR-588)', async () => {
   assert.equal(shiftCameraLine({ camera: '', shiftable: 1, files: [{ capture: '2015-06-18T21:30:00' }] }), 'Unknown camera: 1 file, 2015-06-18');
   assert.deepEqual(shiftLeft([{ path: 'a', reason: 'RAW' }, { path: 'b', reason: 'RAW' }, { path: 'c', reason: 'x' }]), [{ reason: 'RAW', n: 2 }, { reason: 'x', n: 1 }]);
   assert.deepEqual(shiftLeft(undefined), []);
+  assert.equal(noGPSLine([{ no_gps: true }, { no_gps: true }, { no_gps: true, left: 'RAW' }, {}]),
+    '2 files have no usable GPS time, so SD2NAS can’t tell whether their clock was right. They are shifted with the others.');
+  assert.match(noGPSLine([{ no_gps: true }]), /^1 file has .* its clock was right\. It is shifted/);
+  assert.equal(noGPSLine([{}]), '');
   assert.equal(planBytes({ steps: [{ size: 10 }, { size: 5 }] }), 15);
   assert.equal(batchTitle({ check_id: 'shift_times', files: [{ rel_path: 'Archive/2015-06-21 - Lake Chelan/a.JPG' }] }), 'Shift times · 2015-06-21 - Lake Chelan');
   assert.equal(batchTitle({ check_id: 'duplicates', files: [] }), 'Exact duplicates');
@@ -762,10 +766,6 @@ test('a run that failed never says nothing was found', () => {
   assert.equal(statusPill({}, pictures(0, 14, failed, { coverage: { files: 14, checked: 0, skipped: 10, disk: 10 } })).text, 'Last run failed');
 });
 
-test('GPS clock mismatch: the pill and the line', () => {
-  const f = (reason, seconds, o = {}) => ({ reason, possible: reason !== 'clock', clock: { seconds, gps: 38, off: o.gps ?? 38, photos: 64, ...o } });
-  const words = (x) => [clockOff(x), clockLine(x)].map((t) => t.replaceAll('\u00a0', ' '));
-  assert.deepEqual(words(f('clock', 4320)), ['1 h 12 min ahead', '38 of 64 photos carry GPS time. This camera’s clock was 1 h 12 min ahead of it.']);
 test('a run stopped before it listed anything never says nothing was found', () => {
   const last = { finished_at: '2026-12-26T10:00:00Z', checked: 0, stopped: true, error: '' };
   const lists = Object.keys(CHECKS).filter((id) => !['silent_damage', 'damaged_pictures'].includes(id));
@@ -787,8 +787,19 @@ test('a run stopped before it listed anything never says nothing was found', () 
   assert.equal(statusPill({}, pictures(4, 9, { ...last })).text, '44% checked');
 });
 
+test('GPS clock mismatch: the pill and the line', () => {
+  const f = (reason, seconds, o = {}) => ({ reason, possible: reason !== 'clock', clock: { seconds, gps: 38, off: o.gps ?? 38, photos: 64, ...o } });
+  const words = (x) => [clockOff(x), clockLine(x)].map((t) => t.replaceAll('\u00a0', ' '));
+  assert.deepEqual(words(f('clock', 4320)), ['1 h 12 min ahead', '38 of 64 photos carry GPS time. This camera’s clock was 1 h 12 min ahead of it.']);
   assert.deepEqual(words(f('zone', -3605, { gps: 112, photos: 112 })), ['Possible · 1 h behind',
     '112 of 112 photos carry GPS time. This camera’s clock was exactly 1 h behind it: probably another time zone, not a wrong clock.']);
+  // Some of them agree with GPS time: Shift times leaves those.
+  assert.match(words(f('clock', 4320, { off: 30 }))[1], /was 1 h 12 min ahead of it in 30 of them\.$/);
+  assert.match(words(f('no_zone', 4320, { least: 720, off: 30 }))[1], /ahead of UTC in 30 of them, which fits no time zone/);
+  assert.deepEqual(words(f('day', 86400)), ['Possible · 1 day ahead',
+    '38 of 64 photos carry GPS time. This camera’s clock was 1 day ahead of it: its date was set wrong, or it writes GPS time with the wrong date.']);
+  assert.deepEqual(words(f('loose', 780, { off: 20 })), ['Possible · about 13 min ahead',
+    '38 of 64 photos carry GPS time. This camera’s clock was about 13 min ahead of it in 20 of them, but not by the same amount each time: probably old GPS positions, not a wrong clock.']);
   // The clock may be a few minutes off as well: half-hour and 45-minute zones the same way.
   assert.match(words(f('zone', 12600 - 200))[1], /was about 3 h 30 min ahead of it: probably another time zone/);
   assert.match(words(f('zone', 13500))[1], /was exactly 3 h 45 min ahead of it/);

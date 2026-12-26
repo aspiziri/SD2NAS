@@ -886,19 +886,26 @@ export function clockAmount(secs) {
 export function clockOff(f) {
   const { seconds, least } = f.clock;
   if (f.reason === 'no_zone') return `Possible · ${clockAmount(least)} or more off`;
-  return `${f.possible ? 'Possible · ' : ''}${clockAmount(seconds)} ${seconds < 0 ? 'behind' : 'ahead'}`;
+  return `${f.possible ? 'Possible · ' : ''}${f.reason === 'loose' ? 'about ' : ''}${clockAmount(seconds)} ${seconds < 0 ? 'behind' : 'ahead'}`;
 }
 
+// CLOCK_WHY is why a difference from GPS time may not be the clock's.
+const CLOCK_WHY = {
+  zone: ': probably another time zone, not a wrong clock',
+  day: ': its date was set wrong, or it writes GPS time with the wrong date',
+  loose: ', but not by the same amount each time: probably old GPS positions, not a wrong clock',
+};
+
 // clockLine words a GPS clock finding: "38 of 64 photos carry GPS time. This
-// camera’s clock was 1 h 12 min ahead of it."
+// camera’s clock was 1 h 12 min ahead of it in 30 of them."
 export function clockLine(f) {
-  const { seconds, least, gps, photos } = f.clock;
+  const { seconds, least, gps, off, photos } = f.clock;
+  const some = off < gps ? ` in ${formatCount(off)} of them` : '';
   const carry = `${formatCount(gps)} of ${plural(photos, 'photo', 'photos')} ${gps === 1 ? 'carries' : 'carry'} GPS time`;
-  if (f.reason === 'no_zone') return `${carry}, but no time zone. This camera’s clock was ${clockAmount(seconds)} ${seconds < 0 ? 'behind' : 'ahead of'} UTC, which fits no time zone, so it was probably wrong by ${clockAmount(least)} or more.`;
+  if (f.reason === 'no_zone') return `${carry}, but no time zone. This camera’s clock was ${clockAmount(seconds)} ${seconds < 0 ? 'behind' : 'ahead of'} UTC${some}, which fits no time zone, so it was probably wrong by ${clockAmount(least)} or more.`;
   const zone = Math.round(seconds / 900) * 900; // zones are quarter hours apart
-  const by = f.reason !== 'zone' ? clockAmount(seconds) : `${Math.abs(seconds - zone) < 60 ? 'exactly' : 'about'} ${clockAmount(zone)}`;
-  const was = `${carry}. This camera’s clock was ${by} ${seconds < 0 ? 'behind' : 'ahead of'} it`;
-  return f.reason === 'zone' ? `${was}: probably another time zone, not a wrong clock.` : `${was}.`;
+  const by = f.reason === 'zone' ? `${Math.abs(seconds - zone) < 60 ? 'exactly' : 'about'} ${clockAmount(zone)}` : `${f.reason === 'loose' ? 'about ' : ''}${clockAmount(seconds)}`;
+  return `${carry}. This camera’s clock was ${by} ${seconds < 0 ? 'behind' : 'ahead of'} it${some}${CLOCK_WHY[f.reason] ?? ''}.`;
 }
 
 // strayOff is the header line of a folder's stray photos: "4 of 13 dated files",
@@ -1166,6 +1173,14 @@ export function shiftCameraLine(c) {
   const left = c.files.length - c.shiftable;
   const n = left ? `${c.shiftable} of ${plural(c.files.length, 'file', 'files')}` : plural(c.files.length, 'file', 'files');
   return `${c.camera || 'Unknown camera'}: ${n}, ${range}`;
+}
+
+// noGPSLine says how many of the files a GPS clock shift moves have no GPS
+// time to go by; '' when none.
+export function noGPSLine(files) {
+  const n = (files ?? []).filter((f) => f.no_gps && !f.left).length;
+  if (!n) return '';
+  return `${plural(n, 'file has', 'files have')} no usable GPS time, so SD2NAS can’t tell whether ${n === 1 ? 'its' : 'their'} clock was right. ${n === 1 ? 'It is' : 'They are'} shifted with the others.`;
 }
 
 // shiftLeft groups a plan's files left alone by reason: [{reason, n}].

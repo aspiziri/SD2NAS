@@ -221,9 +221,9 @@ func (t clockTime) reason() string {
 
 // Why Shift times leaves a photo with GPS time alone.
 const (
-	leftAgrees = "Its time already agrees with GPS time."
-	leftFits   = "It gives no time zone, and its time fits one, so its clock may have been right."
-	leftOther  = "Its clock was off by a different amount."
+	leftAgrees = "The time already agrees with GPS time."
+	leftFits   = "No time zone is given, and the time fits one, so the clock may have been right."
+	leftOther  = "The clock was off by a different amount."
 )
 
 // left says why a finding of off, for reason, isn't about the photo;

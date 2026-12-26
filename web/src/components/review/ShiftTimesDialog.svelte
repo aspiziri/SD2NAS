@@ -15,7 +15,7 @@
   import { toast } from '../../lib/toast.svelte.js';
   import { parseAmount, secondsBetween, shiftWall, MAX_SHIFT } from '../../lib/shift.js';
   import { watchApply, resultOf, stallFor, WatchError } from '../../lib/applywatch.js';
-  import { leaf, changeToast, formatShift, shiftCameraLine, shiftLeft, planBytes, shownSteps } from '../../lib/checks.js';
+  import { leaf, changeToast, formatShift, shiftCameraLine, shiftLeft, noGPSLine, planBytes, shownSteps } from '../../lib/checks.js';
   import Dialog from '../Dialog.svelte';
   import Thumb from '../Thumb.svelte';
 
@@ -76,7 +76,8 @@
 
   function pickCamera(i) {
     camera = i;
-    pickReference((info?.cameras?.[i]?.files ?? []).find((f) => !f.left)?.rel_path ?? '');
+    const can = (info?.cameras?.[i]?.files ?? []).filter((f) => !f.left);
+    pickReference((can.find((f) => !f.no_gps) ?? can[0])?.rel_path ?? '');
   }
 
   function pickReference(rel) {
@@ -104,7 +105,8 @@
   const key = $derived(input ? JSON.stringify(input) : '');
   const current = $derived(!!plan && planKey === key && !previewing);
   const steps = $derived(shownSteps(plan?.steps ?? [], 8));
-  const left = $derived(shiftLeft(plan?.left));
+  // On a GPS clock finding which files stay doesn't depend on the shift, so that shows at once.
+  const left = $derived(shiftLeft(clock ? (cam?.files ?? []).filter((f) => f.left).map((f) => ({ reason: f.left })) : plan?.left));
   const renamed = $derived((plan?.steps ?? []).filter((s) => s.to !== s.from).length);
 
   // Ask for a plan a moment after the last edit.
@@ -202,6 +204,9 @@
 
       {#if cam && !shiftable.length}
         <div class="note">None of its files can be shifted here. {shiftLeft(cam.files.map((f) => ({ reason: f.left }))).map((l) => l.reason).join(' ')}</div>
+      {:else if clock}
+        {#each left as l (l.reason)}<p class="muted small stay">{plural(l.n, 'file is', 'files are')} left alone: {l.reason}</p>{/each}
+        {#if noGPSLine(cam?.files)}<div class="note warn">{noGPSLine(cam.files)}</div>{/if}
       {/if}
       <fieldset class="dests how" disabled={!shiftable.length}>
         <legend class="f">How far</legend>
@@ -259,7 +264,7 @@
           {/each}
         </ul>
         {#if steps.more}<p class="muted small">and {plural(steps.more, 'more', 'more')}.</p>{/if}
-        {#each left as l (l.reason)}<p class="muted small">{plural(l.n, 'file is', 'files are')} left alone: {l.reason}</p>{/each}
+        {#if !clock}{#each left as l (l.reason)}<p class="muted small">{plural(l.n, 'file is', 'files are')} left alone: {l.reason}</p>{/each}{/if}
         <div class="note warn">
           The files' contents are rewritten: every date and time inside them moves by {formatShift(amount.seconds)} (GPS times stay: they come from the satellites).
           The originals ({formatBytes(planBytes(plan))}) go to quarantine as a “Shift times” batch and wait there until you purge them; until then, Revert on the Fixed tab brings them back.
@@ -280,6 +285,7 @@
 
 <style>
   .lead { margin-top: 0; }
+  .stay { margin: 0 0 6px; }
   fieldset { border: 0; padding: 0; margin: 0 0 10px; min-width: 0; }
   legend { padding: 0; margin-bottom: 2px; }
   .dests { display: grid; gap: 2px; }
