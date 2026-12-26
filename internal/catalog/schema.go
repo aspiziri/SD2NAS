@@ -2,7 +2,7 @@ package catalog
 
 // migrations[i] upgrades a database from user_version i to i+1. Append only;
 // never edit a migration that has shipped.
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14}
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14, schemaV15}
 
 const schemaV1 = `
 CREATE TABLE ingests (
@@ -474,4 +474,14 @@ CREATE TABLE picture_checks (
   detail     TEXT NOT NULL DEFAULT '',
   again      TEXT NOT NULL DEFAULT '' CHECK (again IN ('','stopped','error'))
 );
+`
+
+// schemaV15 (MYPR-652): the GPS clock check. gps_time is the GPS date and
+// time (UTC) a photo's EXIF holds, NULL when it has none; tz_offset is the
+// time zone its capture time is in as the file gives it ("+02:00"), ” when
+// it doesn't. Rows from before are read again (asset_meta.reader), and stay
+// in use until then.
+const schemaV15 = `
+ALTER TABLE asset_meta ADD COLUMN gps_time  TEXT;
+ALTER TABLE asset_meta ADD COLUMN tz_offset TEXT NOT NULL DEFAULT '';
 `

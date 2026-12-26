@@ -32,9 +32,12 @@ type AssetMeta struct {
 	Software      string  // the EXIF Software tag
 	Duration      float64 // seconds (video)
 	DHash         string  // the picture's 64-bit difference hash, 16 hex digits; "" = not computed
+
+	GPSTime  time.Time // a photo's EXIF GPS date and time, UTC; zero = none
+	TZOffset string    // the zone CaptureTime is in, as EXIF gives it ("+02:00"); "" = it doesn't
 }
 
-const metaCols = "sha256, reader, read_at, problem, detail, expected_size, capture_time, capture_source, camera, width, height, software, duration, dhash"
+const metaCols = "sha256, reader, read_at, problem, detail, expected_size, capture_time, capture_source, camera, width, height, software, duration, dhash, gps_time, tz_offset"
 
 func scanMeta(s scanner) (AssetMeta, error) {
 	var (
@@ -42,9 +45,10 @@ func scanMeta(s scanner) (AssetMeta, error) {
 		sha     []byte
 		read    string
 		capture sql.NullString
+		gps     sql.NullString
 	)
 	if err := s.Scan(&sha, &m.Reader, &read, &m.Problem, &m.Detail, &m.ExpectedSize, &capture, &m.CaptureSource,
-		&m.Camera, &m.Width, &m.Height, &m.Software, &m.Duration, &m.DHash); err != nil {
+		&m.Camera, &m.Width, &m.Height, &m.Software, &m.Duration, &m.DHash, &gps, &m.TZOffset); err != nil {
 		return AssetMeta{}, err
 	}
 	m.SHA256 = blobToHex(sha)
@@ -56,6 +60,11 @@ func scanMeta(s scanner) (AssetMeta, error) {
 	if capture.Valid {
 		if m.CaptureTime, err = time.ParseInLocation(CaptureLayout, capture.String, time.Local); err != nil {
 			return AssetMeta{}, fmt.Errorf("asset meta %s: parse capture_time: %w", m.SHA256, err)
+		}
+	}
+	if gps.Valid {
+		if m.GPSTime, err = time.Parse(CaptureLayout, gps.String); err != nil {
+			return AssetMeta{}, fmt.Errorf("asset meta %s: parse gps_time: %w", m.SHA256, err)
 		}
 	}
 	return m, nil
@@ -87,18 +96,22 @@ func putMeta(ctx context.Context, tx *sql.Tx, m AssetMeta) error {
 	if err != nil {
 		return err
 	}
-	var capture any
+	var capture, gps any
 	if !m.CaptureTime.IsZero() {
 		capture = m.CaptureTime.Format(CaptureLayout)
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO asset_meta ("+metaCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"+
+	if !m.GPSTime.IsZero() {
+		gps = m.GPSTime.UTC().Format(CaptureLayout)
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO asset_meta ("+metaCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"+
 		` ON CONFLICT (sha256) DO UPDATE SET reader = excluded.reader, read_at = excluded.read_at,
 		problem = excluded.problem, detail = excluded.detail, expected_size = excluded.expected_size,
 		capture_time = excluded.capture_time, capture_source = excluded.capture_source, camera = excluded.camera,
 		width = excluded.width, height = excluded.height, software = excluded.software, duration = excluded.duration,
+		gps_time = excluded.gps_time, tz_offset = excluded.tz_offset,
 		dhash = COALESCE(NULLIF(excluded.dhash, ''), asset_meta.dhash)`,
 		sha, m.Reader, formatTime(m.ReadAt), m.Problem, m.Detail, m.ExpectedSize, capture, m.CaptureSource,
-		m.Camera, m.Width, m.Height, m.Software, m.Duration, m.DHash)
+		m.Camera, m.Width, m.Height, m.Software, m.Duration, m.DHash, gps, m.TZOffset)
 	if err != nil {
 		return fmt.Errorf("put asset meta %s: %w", m.SHA256, err)
 	}
@@ -107,7 +120,8 @@ func putMeta(ctx context.Context, tx *sql.Tx, m AssetMeta) error {
 
 // MetaToRead returns the archived assets under Archive/ that the header
 // pass still has to read: no asset_meta row, or one from a reader older
-// than reader. Ordered by rel_path.
+// than reader. A file known to be damaged keeps the row it has: that was
+// read while the file was whole. Ordered by rel_path.
 func (d *DB) MetaToRead(ctx context.Context, reader int) ([]Asset, error) {
 	lo, hi, err := prefixRange(ArchiveRoot)
 	if err != nil {
@@ -116,7 +130,7 @@ func (d *DB) MetaToRead(ctx context.Context, reader int) ([]Asset, error) {
 	rows, err := d.db.QueryContext(ctx, `SELECT a.sha256, a.size, a.kind, a.capture_time, a.tz_offset, a.state,
 		a.rel_path, a.mtime, a.first_ingest, a.updated_at
 		FROM assets a LEFT JOIN asset_meta m ON m.sha256 = a.sha256
-		WHERE a.state = 'archived' AND a.rel_path >= ? AND a.rel_path < ? AND (m.sha256 IS NULL OR m.reader < ?)
+		WHERE a.state = 'archived' AND a.rel_path >= ? AND a.rel_path < ? AND (m.sha256 IS NULL OR m.reader < ? AND NOT `+damagedAt("a")+`)
 		ORDER BY a.rel_path`, lo, hi, reader)
 	if err != nil {
 		return nil, fmt.Errorf("assets to read: %w", err)
@@ -138,6 +152,19 @@ func (d *DB) MetaToRead(ctx context.Context, reader int) ([]Asset, error) {
 	return out, nil
 }
 
+// PhotosRead counts the archived photos under Archive/ (each content once)
+// and those read by reader or newer. A damaged one MetaToRead leaves alone
+// isn't counted.
+func (d *DB) PhotosRead(ctx context.Context, reader int) (photos, read int, err error) {
+	if err := d.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN m.reader >= ?1 THEN 1 END)
+		FROM assets a LEFT JOIN asset_meta m ON m.sha256 = a.sha256
+		WHERE a.state = 'archived' AND a.kind IN ('image','raw') AND a.rel_path >= 'Archive/' AND a.rel_path < 'Archive0'
+		AND (m.sha256 IS NULL OR m.reader >= ?1 OR NOT `+damagedAt("a")+`)`, reader).Scan(&photos, &read); err != nil {
+		return 0, 0, fmt.Errorf("photos read: %w", err)
+	}
+	return photos, read, nil
+}
+
 // AssetMetas returns every asset_meta row of an archived asset under
 // Archive/, keyed by hash.
 func (d *DB) AssetMetas(ctx context.Context) (map[string]AssetMeta, error) {
@@ -146,7 +173,8 @@ func (d *DB) AssetMetas(ctx context.Context) (map[string]AssetMeta, error) {
 		return nil, err
 	}
 	rows, err := d.db.QueryContext(ctx, `SELECT m.sha256, m.reader, m.read_at, m.problem, m.detail, m.expected_size,
-		m.capture_time, m.capture_source, m.camera, m.width, m.height, m.software, m.duration, m.dhash
+		m.capture_time, m.capture_source, m.camera, m.width, m.height, m.software, m.duration, m.dhash,
+		m.gps_time, m.tz_offset
 		FROM asset_meta m JOIN assets a ON a.sha256 = m.sha256
 		WHERE a.state = 'archived' AND a.rel_path >= ? AND a.rel_path < ?`, lo, hi)
 	if err != nil {

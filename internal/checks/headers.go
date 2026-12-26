@@ -17,8 +17,8 @@ import (
 // headerReader is the version of what the header pass learns; asset_meta
 // rows from an older reader are read again. 2: also the EXIF or video
 // header (readMeta). 3: zeros right after a JPEG's end marker are padding,
-// not a file cut short.
-const headerReader = 3
+// not a file cut short. 4: also a photo's GPS time and time zone.
+const headerReader = 4
 
 // tailSize is how much of a file's end is read: the JPEG end marker, PNG's
 // IEND, a zero-filled tail.
@@ -30,6 +30,7 @@ type header struct {
 	Detail   string // a sentence for the owner
 	Expected int64  // truncated: the size the layout asks for; 0 = unknown
 	Ended    bool   // JPEG: the end marker was found (zeros right after it are padding)
+	Failed   bool   // it couldn't be opened or read: an error, which says nothing about its contents
 }
 
 // errGone: the file wasn't there to read (the indexer's business, not a broken file).
@@ -45,12 +46,12 @@ func readHeader(p string) (header, error) {
 		return header{}, errGone
 	}
 	if err != nil {
-		return unreadable("It can't be opened: %v", err), nil
+		return failed("It can't be opened: %v", err), nil
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return unreadable("It can't be read: %v", err), nil
+		return failed("It can't be read: %v", err), nil
 	}
 	size := fi.Size()
 	if size == 0 {
@@ -61,7 +62,7 @@ func readHeader(p string) (header, error) {
 		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
 			return header{Problem: catalog.ProblemTruncated, Detail: "The file ends inside its own header."}, nil
 		}
-		return unreadable("It can't be read: %v", err), nil
+		return failed("It can't be read: %v", err), nil
 	}
 	if h.Problem != "" {
 		return h, nil
@@ -69,13 +70,13 @@ func readHeader(p string) (header, error) {
 	if size > 2*tailSize {
 		tail := make([]byte, tailSize)
 		if _, err := f.ReadAt(tail, size-tailSize); err != nil {
-			return unreadable("It can't be read: %v", err), nil
+			return failed("It can't be read: %v", err), nil
 		}
 		if allZero(tail) {
 			padded := false
 			if h.Ended {
 				if padded, err = zerosAfterEOI(f, size-tailSize); err != nil {
-					return unreadable("It can't be read: %v", err), nil
+					return failed("It can't be read: %v", err), nil
 				}
 			}
 			if !padded {
@@ -110,6 +111,13 @@ func zerosAfterEOI(r io.ReaderAt, end int64) (bool, error) {
 
 func unreadable(format string, args ...any) header {
 	return header{Problem: catalog.ProblemUnreadable, Detail: fmt.Sprintf(format, args...)}
+}
+
+// failed is unreadable for an error, not for what the file holds.
+func failed(format string, args ...any) header {
+	h := unreadable(format, args...)
+	h.Failed = true
+	return h
 }
 
 func allZero(b []byte) bool {
