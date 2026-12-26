@@ -703,6 +703,65 @@ func TestShiftTimesLakeChelanEndToEnd(t *testing.T) {
 	e.scanClean()
 }
 
+// The originals copied into a second folder after a shift are files of their
+// own to the index, which holds each content once: a revert leaves the
+// shifted files as they are and says why, in words.
+func TestRevertShiftWithTheOriginalsIndexedAgain(t *testing.T) {
+	const second = "Archive/Second/"
+	for _, tc := range []struct {
+		name    string
+		then    func(e *shiftEnv, orig map[string][]byte)
+		want    string
+		missing int
+	}{
+		{"in the archive", func(*shiftEnv, map[string][]byte) {}, "is in the archive again, at Second/gopro.JPG.", 0},
+		{"deleted from there since", func(e *shiftEnv, _ map[string][]byte) {
+			e.put(second+"notes.txt", []byte("so the folder isn't empty"))
+			if err := os.Remove(e.abs(second + "gopro.JPG")); err != nil {
+				e.t.Fatal(err)
+			}
+			e.index()
+		}, "is listed by itself since, last seen at Second/gopro.JPG.", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newShiftEnv(t)
+			ctx := t.Context()
+			orig := e.chelan()
+			cs := e.shiftGoPro()
+			if res, err := e.ops.Apply(ctx, cs.ID); err != nil || res.Done != 4 {
+				t.Fatalf("apply: %+v, %v", res, err)
+			}
+			e.put(second+"gopro.JPG", orig[goproJPG])
+			e.index()
+			tc.then(e, orig)
+
+			res, err := e.ops.Revert(ctx, cs.ID)
+			if err != nil || res.Done != 3 || len(res.Skipped) != 1 {
+				t.Fatalf("revert: %+v, %v; want three back and one left", res, err)
+			}
+			why := res.Skipped[0].Reason
+			t.Log(why)
+			if !strings.Contains(why, tc.want) || !strings.Contains(why, "its original stays in quarantine") || strings.Contains(why, "UNIQUE") {
+				t.Errorf("reason = %q; want %q", why, tc.want)
+			}
+			for _, st := range e.steps(cs.ID) {
+				if st.From != goproJPG {
+					continue
+				}
+				if st.State != catalog.StepDone || sha(t, e.abs(st.To)) != st.NewSHA256 || sha(t, e.abs(st.QPath)) != shaOf(orig[goproJPG]) {
+					t.Errorf("step %+v: want the shifted file in place and its original in quarantine", st)
+				}
+			}
+			if tc.missing == 0 {
+				e.scanClean()
+			}
+			if gone, err := e.db.MissingFiles(ctx, 10); err != nil || len(gone) != tc.missing {
+				t.Errorf("missing files after the revert: %+v, %v; want %d", gone, err, tc.missing)
+			}
+		})
+	}
+}
+
 // The original's bytes are checked before it moves to quarantine: an edit
 // that kept the size and modified time (exiftool -P over SMB) is caught,
 // and that file is left as it is, so quarantine only ever holds the

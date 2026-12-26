@@ -666,6 +666,11 @@ func (e *Engine) revertRewrite(ctx context.Context, id, fixes int64, st catalog.
 	} else if sum != st.SHA256 {
 		return keep(catalog.StepDone, "Its original in quarantine changed, so it is left as it is.")
 	}
+	if why, err := e.indexedAgain(ctx, st.SHA256); err != nil {
+		return keep(catalog.StepDone, "It couldn't be checked: "+err.Error())
+	} else if why != "" {
+		return keep(catalog.StepDone, why)
+	}
 	label := ""
 	if cs, err := e.db.Changeset(ctx, id); err == nil {
 		if a, ok := e.actions[cs.Action]; ok && a.Rewrite != nil {
@@ -721,6 +726,33 @@ func (e *Engine) revertRewrite(ctx context.Context, id, fixes int64, st catalog.
 		return errCrashed
 	}
 	return nil
+}
+
+// indexedAgain says why an original with content sha can't go back: the
+// catalog holds each content once, and since the change it listed this one
+// again as a file of its own (the owner copied the original somewhere).
+func (e *Engine) indexedAgain(ctx context.Context, sha string) (string, error) {
+	found, err := e.db.AssetsByHash(ctx, []string{sha})
+	if err != nil {
+		return "", err
+	}
+	a, ok := found[sha]
+	if !ok {
+		return "", nil
+	}
+	const (
+		before = "The photo as it was before the change is"
+		left   = "SD2NAS can't list it twice, so this file stays as it is and its original stays in quarantine."
+	)
+	switch {
+	case a.State == catalog.StateArchived:
+		return fmt.Sprintf("%s in the archive again, at %s. %s", before, bare(a.RelPath), left), nil
+	case a.State == catalog.StateStaged:
+		return fmt.Sprintf("%s in Staging again, at %s. %s", before, a.RelPath, left), nil
+	case a.RelPath != "":
+		return fmt.Sprintf("%s listed by itself since, last seen at %s. %s", before, bare(a.RelPath), left), nil
+	}
+	return fmt.Sprintf("%s listed by itself since. %s", before, left), nil
 }
 
 // recordUnrewrite records a reverted rewrite whose files are where the
