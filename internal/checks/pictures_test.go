@@ -764,6 +764,21 @@ func TestBigTIFFFromBefore(t *testing.T) {
 	e.wantListed("SD2NAS can't tell whether it has a date", CheckBadDates, "undated.tif")
 }
 
+// TestRawMPEG4FromBefore: a raw MPEG-4 .m4v that Broken files listed is read
+// again and goes, and isn't listed for its missing date instead.
+func TestRawMPEG4FromBefore(t *testing.T) {
+	e := newEnv(t)
+	sha := e.archive("Archive/T/raw.m4v", rawM4V(), 0)
+	e.archive("Archive/T/none.m4v", data(200), 0)
+	if err := e.db.PutAssetMetas(t.Context(), []catalog.AssetMeta{{SHA256: sha, Reader: 5, ReadAt: e.now, Problem: catalog.ProblemUnreadable, Detail: "It isn't an ISO media file (video): it has no box header."}}); err != nil {
+		t.Fatal(err)
+	}
+	e.run(CheckBroken)
+	e.wantListed("after the update", CheckBroken, "none.m4v")
+	e.run(CheckBadDates)
+	e.wantListed("a video without a date", CheckBadDates)
+}
+
 func TestJudgePictureStops(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "a.arw")
 	if err := os.WriteFile(p, tiffOf(data(32<<10), 7), 0o644); err != nil {

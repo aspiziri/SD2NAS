@@ -18,8 +18,8 @@ import (
 // rows from an older reader are read again. 2: also the EXIF or video
 // header (readMeta). 3: zeros right after a JPEG's end marker are padding,
 // not a file cut short. 4: a BigTIFF isn't a broken file. 5: also a photo's
-// GPS time and time zone.
-const headerReader = 5
+// GPS time and time zone. 6: a raw MPEG-4 .m4v isn't a broken file.
+const headerReader = 6
 
 // tailSize is how much of a file's end is read: the JPEG end marker, PNG's
 // IEND, a zero-filled tail.
@@ -137,7 +137,12 @@ func readFormat(r io.ReaderAt, size int64, ext string) (header, error) {
 		return readJPEG(r, size)
 	case "heic", "heif", "hif":
 		return readBMFF(r, size, "meta", "image")
-	case "mp4", "m4v", "mov", "cr3":
+	case "m4v":
+		if raw, err := rawMPEG4(r, size); err != nil || raw {
+			return header{}, err
+		}
+		return readBMFF(r, size, "moov", "video")
+	case "mp4", "mov", "cr3":
 		return readBMFF(r, size, "moov", "video")
 	case "png":
 		return readPNG(r, size)
@@ -312,6 +317,32 @@ func readBMFF(r io.ReaderAt, size int64, need, what string) (header, error) {
 		return unreadable("No image header (%s) found.", need), nil
 	}
 	return header{}, nil
+}
+
+// rawMPEG4 reports whether r is an MPEG-4 video stream without the MP4 file
+// around it, which .m4v is also used for: it starts with a start code
+// (00 00 01 and a type), and one near the start opens the description of the
+// video (type 20 to 2F). The stream says neither its length nor its date, so
+// one that was cut short isn't noticed.
+func rawMPEG4(r io.ReaderAt, size int64) (bool, error) {
+	b, err := readAt(r, 0, int(min(size, 4<<10)))
+	if err != nil {
+		return false, err
+	}
+	code := []byte{0, 0, 1}
+	if !bytes.HasPrefix(b, code) || len(b) >= 8 && firstBoxes[string(b[4:8])] { // or a box of 256 to 511 bytes
+		return false, nil
+	}
+	for {
+		i := bytes.Index(b, code)
+		if i < 0 || i+3 >= len(b) {
+			return false, nil
+		}
+		if b[i+3]&0xF0 == 0x20 {
+			return true, nil
+		}
+		b = b[i+3:]
+	}
 }
 
 // firstBoxes are the boxes an old QuickTime file may start with instead of ftyp.
