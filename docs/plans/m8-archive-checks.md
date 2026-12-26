@@ -93,7 +93,7 @@ These files aren't in the catalog, so the check lists the folders itself (phase 
 - **`.tiff` and `.m4v`** were the first to go: they are indexed, checked and rewritten (or not) like `.tif` and `.mp4`. Files an older version left alone are new to the next ordinary archive scan. Card imports that skipped them stay not safe to format, as recorded; importing the card again brings them in, and that import says whether the card is safe.
 - **Dismissing** covers the folder and the format: more files of that format there aren't pointed out, another format or a subfolder is.
 - **A folder that can't be read** doesn't fail the run. The result has how many there were (`unread_folders`) and the first five (`unread_at`), the page names them, and what an earlier run found in or below them stays, open or dismissed. An empty list then says "so far", without a green check.
-- **`Archive/` missing, unreadable, or empty although files in it are indexed** (an unmounted share looks like that): the run fails and the findings stay as they were.
+- **`Archive/` missing or unreadable, or no photo or video in it although there were some before** (an unmounted share looks like that): the run fails and the findings stay as they were. "Before" is what the catalog lists under `Archive/`, missing files too, as the archive scan runs first at night and marks them all; or a finding of this check, open or dismissed. So a list of the last unsupported files in an archive without any other photo stays when they are deleted, until a photo is added.
 
 ### Damaged pictures: how a photo is judged
 
