@@ -138,6 +138,9 @@ export function damagedCopies(n, missing = 0) {
   return `${plural(n, 'archive file is', 'archive files are')} damaged${missing ? ' or missing' : ''}`;
 }
 
+// goneCopies heads the files of an import that went missing from the archive after it.
+export const goneCopies = (n) => `${plural(n, 'file has', 'files have')} gone missing from the archive since`;
+
 const HOLDERS = {
   promote: 'a promote is moving it',
   operation: 'a staging change is in progress',

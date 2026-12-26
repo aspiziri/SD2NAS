@@ -6,7 +6,7 @@
   import { cardName, formatWhen, formatBytes, formatCount, levelClass, groupKnown, outcomeFiles } from '../lib/format.js';
   import LiveIngest from '../components/LiveIngest.svelte';
   import { navigate } from '../lib/router.svelte.js';
-  import { describeError, plural, missingCopies, damagedCopies } from '../lib/messages.js';
+  import { describeError, plural, missingCopies, damagedCopies, goneCopies } from '../lib/messages.js';
   import { toast } from '../lib/toast.svelte.js';
   import Dialog from '../components/Dialog.svelte';
   import Icon from '../components/Icon.svelte';
@@ -206,7 +206,7 @@
     </div>
   </div>
 
-  {#if groups.length || seenBefore.length || missing.length || damaged.length || failed.length || unsupported.length || clock.length}
+  {#if groups.length || seenBefore.length || missing.length || ingest.gone || damaged.length || failed.length || unsupported.length || clock.length}
     <div class="sec"><h2><Icon name="list" />Details</h2></div>
     <div class="card flush dcard">
       {#if groups.length}
@@ -245,7 +245,7 @@
             <div class="dbody">
               {#if act && importing}{@render waitLine()}{/if}
               {#if act}<div class="ract inbody">{@render reimportMissing()}</div>{/if}
-              <p class="muted small">SD2NAS knows these files, but their copies in the archive are gone, so the card isn't safe to format. Keep it until you've found or restored them; the Archive index page lists the missing files.</p>
+              <p class="muted small">SD2NAS knows these files, but their copies in the archive are gone, so the card isn't safe to format. Keep it until you've found or restored them; the <a href="/archive">Archive index</a> page lists the missing files, and folders that are suddenly empty.</p>
               {#if forget && forget.restore_requested > 0}
                 <p class="small">{plural(forget.restore_requested, 'file', 'files')} will be imported again the next time you insert the card.</p>
               {/if}
@@ -254,6 +254,14 @@
           </details>
           {#if act}<div class="ract inrow" use:reserve>{@render reimportMissing()}</div>{/if}
         </div>
+      {/if}
+      {#if ingest.gone}
+        <details open>
+          <summary>{@render chev()}<span class="t bad">{goneCopies(ingest.gone)}</span></summary>
+          <div class="dbody">
+            <p class="muted small">This card may hold the only {ingest.gone === 1 ? 'copy' : 'copies'} left, so it isn't safe to format. The <a href="/archive">Archive index</a> page lists what is missing: ignore what you deleted on purpose. To bring {ingest.gone === 1 ? 'it' : 'the others'} back, copy {ingest.gone === 1 ? 'it' : 'them'} into the archive and rescan, or import the card again and press Re-import missing {ingest.gone === 1 ? 'file' : 'files'} on that import's page.</p>
+          </div>
+        </details>
       {/if}
       {#if damaged.length}
         <details open>

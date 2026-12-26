@@ -17,6 +17,7 @@ type importView struct {
 	SafeToFormat bool     `json:"safe_to_format"`
 	Damaged      []string `json:"damaged"`
 	Missing      int      `json:"damaged_missing"`
+	Gone         int      `json:"gone"`
 	Level        string   `json:"level"`
 	Message      string   `json:"message"`
 }
@@ -511,4 +512,93 @@ func silentSummary(t *testing.T, f fullServer) checks.Summary {
 	}
 	t.Fatal("no silent damage check")
 	return checks.Summary{}
+}
+
+// A healthy file deleted by hand blocks its card until the owner ignores it.
+func TestDeletedFileBlocksTheCard(t *testing.T) {
+	f := newFullServer(t)
+	in := promotedImport(t, f)
+	_, p, sha := aJPEG(t, f)
+	putArchive(t, f, strings.TrimPrefix(filepath.ToSlash(filepath.Dir(strings.TrimPrefix(p, filepath.Join(f.photos, "Archive")))), "/")+"/notes.txt", "so the folder isn't empty")
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	rescanNow(t, f)
+	const why = "Do not format the card. 1 of its files has gone missing from the archive since. Put it back, or ignore it on the Archive index page if you deleted it on purpose."
+	blocked := func(when string) {
+		t.Helper()
+		if v := importOf(t, f, in.ID); v.SafeToFormat || v.Gone != 1 || v.Level != "warning" || !strings.HasSuffix(v.Message, why) {
+			t.Errorf("%s: %+v; want it blocked by one missing file", when, v)
+		}
+	}
+	setIgnored := func(verb string) {
+		t.Helper()
+		if rec := send(t, f.s, http.MethodPost, "/api/archive/missing/"+verb, `{"sha256":"`+sha+`"}`); rec.Code != http.StatusNoContent {
+			t.Fatalf("%s: %d %s", verb, rec.Code, rec.Body)
+		}
+	}
+	blocked("deleted")
+	setIgnored("ignore")
+	if v := importOf(t, f, in.ID); !v.SafeToFormat || v.Gone != 0 || !strings.Contains(v.Message, "Card safe to format.") {
+		t.Errorf("ignored: %+v; want it safe", v)
+	}
+	setIgnored("unignore")
+	blocked("un-ignored")
+}
+
+// A share that isn't mounted blocks no past import. Importing the card
+// meanwhile doesn't call it safe, and once the owner says that the files are
+// gone, they are missing.
+func TestUnmountedShareAndCards(t *testing.T) {
+	f := newFullServer(t)
+	in := promotedImport(t, f)
+	archive, away := filepath.Join(f.photos, "Archive"), filepath.Join(t.TempDir(), "away")
+	if err := os.Rename(archive, away); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(archive, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rescanNow(t, f)
+	if v := importOf(t, f, in.ID); !v.SafeToFormat || v.Gone != 0 {
+		t.Errorf("past import: %+v; want it left as it was", v)
+	}
+	st := archiveStats(t, f)
+	empty, _ := st["last"].(map[string]any)["empty"].([]any)
+	if len(empty) != 1 || empty[0].(map[string]any)["folder"] != "Archive" || st["missing"] != float64(0) {
+		t.Fatalf("empty %v, missing %v; want Archive and 0", empty, st["missing"])
+	}
+	var again importView
+	decodeInto(t, post(t, f.s, "?wait=1", cardBody(f.card)), &again)
+	if again.SafeToFormat || !strings.Contains(again.Message, "archive cop") || !strings.Contains(again.Message, "missing") {
+		t.Errorf("imported meanwhile: %+v; want it not safe", again)
+	}
+
+	for body, want := range map[string]int{`{"folder":"Archive/2025"}`: http.StatusConflict, `{"folder":""}`: http.StatusConflict,
+		`{`: http.StatusBadRequest, `{"path":"Archive"}`: http.StatusBadRequest} {
+		if rec := send(t, f.s, http.MethodPost, "/api/archive/empty/confirm", body); rec.Code != want {
+			t.Errorf("confirm %s: %d %s; want %d", body, rec.Code, rec.Body, want)
+		}
+	}
+	if rec := send(t, f.s, http.MethodPost, "/api/archive/empty/confirm", `{"folder":"Archive"}`); rec.Code != http.StatusAccepted {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body)
+	}
+	if st := waitIdle(t, f); st["missing"] == float64(0) || st["last"].(map[string]any)["empty"] != nil {
+		t.Errorf("confirmed: missing %v, last %v", st["missing"], st["last"])
+	}
+	if v := importOf(t, f, in.ID); v.SafeToFormat || v.Gone == 0 {
+		t.Errorf("confirmed: %+v; want it blocked", v)
+	}
+
+	// The share comes back after all.
+	if err := os.Remove(archive); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(away, archive); err != nil {
+		t.Fatal(err)
+	}
+	rescanNow(t, f)
+	if v := importOf(t, f, in.ID); !v.SafeToFormat || v.Gone != 0 {
+		t.Errorf("mounted again: %+v; want it safe", v)
+	}
 }
