@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {
   countLabel, countClass, checkState, statusPill, runProblem, phaseSteps, progressPercent, progressLine,
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, copyLines, removals, removalBytes, removalCount,
-  checkSections, orderedChecks, openGroups, handledLine, strayOff, strayFits, strayWhere, mediaNoun, brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, brokenOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
-  mismatchOff, folderWindow, cameraMatches, reviewPhotos, photoKey,
+  checkSections, orderedChecks, openGroups, handledLine, strayOff, strayFits, strayWhere, mediaNoun, brokenLabel, ingestLine, purgeTitle, purgeButton, purgeNotes, purgeToast, purgeLeft, actionToast, nightlyLine, damagedOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
+  mismatchOff, folderWindow, cameraMatches, reviewPhotos, photoKey, SILENT_GROUPS, silentGroups, silentCopies, silentFound, coverageLine, coveragePercent, emptyLine, unreadLine, problemClass,
 } from './checks.js';
 
 const last = { finished_at: '2026-12-08T03:21:00Z', found: 1 };
@@ -127,6 +127,68 @@ test('purge dialog wording', () => {
   assert.equal(gone[0].cls, 'bad');
   assert.match(gone[0].text, /^The copy kept for 2 of these files isn't in the archive any more\. Those are left out/);
   assert.equal(gone[1].cls, 'warn');
+  // The archive's copy is damaged: what is left here may be the last good one.
+  const good = purgeNotes({ purgeable: 2, kept_gone: [], last_good: [{}], missing: 0 });
+  assert.deepEqual(good.map((n) => n.cls), ['bad']);
+  assert.equal(good[0].text, "The archive's copy of one of these files is damaged, so this may be the last healthy one. It is left out of the purge: restore it instead.");
+  assert.match(purgeNotes({ purgeable: 0, kept_gone: [], last_good: [{}, {}], missing: 0 })[0].text, /copy of 2 of these files .* restore them instead\.$/);
+});
+
+test('purge dialog: what is read first, and a kept copy that changed', () => {
+  const n = purgeNotes({ purgeable: 5, kept_gone: [], last_good: [], kept_changed: [], missing: 0, reads: 3, read_bytes: 12_000_000 });
+  assert.deepEqual(n.map((x) => x.cls), ['ok', '']);
+  assert.equal(n[1].text, 'SD2NAS reads the 3 kept copies first (12.0 MB), in the background, and leaves out any file whose kept copy is damaged.');
+  const odd = purgeNotes({ purgeable: 0, kept_gone: [], last_good: [], kept_changed: [{}], missing: 0, reads: 0 });
+  assert.deepEqual(odd, [{ cls: 'warn', text: "The copy kept for one of these files changed since the last scan, or can't be read. It is left out of the purge: rescan the archive, then try again." }]);
+});
+
+test('purge dialog: both copies damaged', () => {
+  const plan = { purgeable: 0, kept_gone: [], last_good: [], both_damaged: [{}], kept_changed: [], missing: 0, reads: 0 };
+  assert.equal(purgeTitle(plan), 'Purge 1 file?');
+  assert.equal(purgeButton(plan), 'Compare and purge');
+  assert.deepEqual(purgeNotes(plan), [{ cls: 'warn', text: "One of these files is damaged, and so is the archive's copy. The purge compares the two and deletes this one only if they're identical. Otherwise it stays, and this page says what you can do." }]);
+  const two = { ...plan, purgeable: 3, both_damaged: [{}, {}] };
+  assert.deepEqual([purgeTitle(two), purgeButton(two)], ['Purge 3 files?', 'Purge 3 files']);
+  assert.deepEqual(purgeNotes(two).map((n) => n.cls), ['warn']); // not "the copy kept is still in the archive"
+  assert.match(purgeNotes(two)[0].text, /^2 of these files are damaged, and so are the archive's copies\./);
+  assert.equal(purgeButton({ ...plan, both_damaged: [], missing: 2 }), 'Take them off the list');
+  assert.equal(purgeButton({ ...plan, both_damaged: [] }), '');
+});
+
+// A purge or Broken files lists damage before Silent damage ever ran.
+test('open findings of a check that never ran', () => {
+  const sum = { id: 'silent_damage', open: 2, possible: 0, dismissed: 0 };
+  assert.equal(countLabel(sum), '2 files');
+  assert.equal(countClass(sum), 'bad');
+  assert.deepEqual(statusPill({ checks: [sum] }, sum), { text: '2 open', cls: 'bad' });
+  const none = { ...sum, open: 0 };
+  assert.equal(countLabel(none), 'Not run yet');
+  assert.equal(countClass(none), 'muted');
+  assert.deepEqual(statusPill({ checks: [none] }, none), { text: 'Not run yet', cls: '' });
+});
+
+test('purge progress and result', () => {
+  const p = { phase: 'purging', phases: ['purging'], done: 3, total: 1200, paused_by: '' };
+  assert.equal(progressLine(p), '3 of 1,200 files');
+  assert.match(progressLine({ ...p, paused_by: 'busy' }), /^Waiting for an import or promote/);
+  const r = (o) => ({ finished_at: '2026-12-26T12:00:00Z', files: 5, done: 5, bytes: 2_000_000, left: [], missing: 0, ...o });
+  assert.deepEqual(purgeToast(r()), { text: 'Purged 5 files, freeing 2.0 MB.', kind: 'ok' });
+  assert.deepEqual(purgeToast(r({ done: 0, bytes: 0, missing: 2 })), { text: 'Took 2 files off the list.', kind: 'ok' });
+  assert.deepEqual(purgeToast(r({ done: 1, stopped: true })), { text: 'Purge stopped. Purged 1 file, freeing 2.0 MB. The rest are still in quarantine.', kind: 'warn' });
+  assert.equal(purgeToast(r({ error: 'x', done: 0 })).text, 'The purge failed: x. Purged 0 files. The rest are still in quarantine.');
+  const left = [{ rel_path: 'Archive/a.JPG', reason: 'One.' }, { rel_path: 'Archive/b.JPG', reason: 'Two.' }, { rel_path: 'Archive/c.JPG', reason: 'One.' }];
+  assert.deepEqual(purgeToast(r({ done: 2, left })), { text: 'Purged 2 files, freeing 2.0 MB. 3 files are still in quarantine: the page says why.', kind: 'warn' });
+
+  const l = purgeLeft(r({ left }), ['Archive/a.JPG', 'Archive/b.JPG', 'Archive/c.JPG', 'Archive/d.JPG']);
+  assert.match(l.title, /^The purge at 2026-12-26 .* left 3 files in quarantine$/);
+  assert.deepEqual(l.reasons, [{ reason: 'One.', files: ['Archive/a.JPG', 'Archive/c.JPG'] }, { reason: 'Two.', files: ['Archive/b.JPG'] }]);
+  // Restored since: nothing left to say.
+  assert.equal(purgeLeft(r({ left }), ['Archive/d.JPG']), null);
+  assert.equal(purgeLeft(r({ stopped: true }), ['Archive/d.JPG']), null); // the owner stopped it
+  assert.match(purgeLeft(r({ stopped: true, error: 'x' }), ['Archive/d.JPG']).title, /^SD2NAS stopped during the last purge\./);
+  assert.match(purgeLeft(r({ error: 'disk full' }), ['Archive/d.JPG']).title, /^The purge failed at .*: disk full$/);
+  assert.equal(purgeLeft(undefined, ['Archive/d.JPG']), null);
+  assert.equal(purgeLeft(r({ error: 'x' }), []), null);
 });
 
 test('action toasts', () => {
@@ -140,8 +202,10 @@ test('action toasts', () => {
 test('footers, badge and paths', () => {
   assert.equal(nightlyLine([{ id: 'duplicates', nightly: true }, { id: 'broken', nightly: false }]), 'Nightly: Exact duplicates.');
   assert.equal(nightlyLine([{ id: 'broken', nightly: false }]), 'No check runs nightly.');
-  assert.equal(brokenOpen({ checks: [{ id: 'broken', open: 3 }] }), 3);
-  assert.equal(brokenOpen(null), 0);
+  // Broken files and silent damage count, without possible findings; no other check does.
+  assert.equal(damagedOpen({ checks: [{ id: 'broken', open: 3 }] }), 3);
+  assert.equal(damagedOpen({ checks: [{ id: 'broken', open: 3, possible: 1 }, { id: 'silent_damage', open: 2, possible: 0 }, { id: 'duplicates', open: 40 }] }), 4);
+  assert.equal(damagedOpen(null), 0);
   assert.equal(badgeText(150), '99+');
   assert.equal(badgeText(12), '12');
   assert.equal(dirOf('Archive/2012/2012-03-03 - Snow/IMG_0931.JPG'), '2012/2012-03-03 - Snow/');
@@ -213,9 +277,9 @@ test('a folder date that cannot exist', () => {
 
 test('checks under their sections, in the order the pages list them', () => {
   // The server's order is the nightly queue's.
-  const sums = ['heic_jpg', 'duplicates', 'broken', 'bad_dates', 'folder_dates', 'stray_photos', 'old_names'].map((id) => ({ id }));
+  const sums = ['heic_jpg', 'duplicates', 'broken', 'bad_dates', 'folder_dates', 'stray_photos', 'old_names', 'silent_damage'].map((id) => ({ id }));
   assert.deepEqual(checkSections(sums).map((s) => [s.title, s.checks.map((c) => c.id)]), [
-    ['Damaged or missed files', ['broken']],
+    ['Damaged or missed files', ['broken', 'silent_damage']],
     ['Dates and folders', ['bad_dates', 'folder_dates', 'stray_photos']],
     ['Duplicates and names', ['heic_jpg', 'duplicates', 'old_names']],
   ]);
@@ -230,6 +294,66 @@ test('handledLine leaves quarantine out of a check that only dismisses', () => {
   assert.equal(handledLine({ id: 'stray_photos', resolved: 0, dismissed: 3 }), '3 dismissed');
   assert.equal(handledLine({ id: 'folder_dates', dismissed: 1, fixed: 2 }), '1 dismissed, 2 fixed');
   assert.equal(handledLine({ id: 'broken', resolved: 0, dismissed: 1200 }), '0 quarantined, 1,200 dismissed');
+});
+
+const silent = (id, group, members, o = {}) => ({ id, group, reason: 'changed', found_at: '2026-12-25T12:00:00Z',
+  members: members.map(([rel_path, state, x]) => ({ rel_path, state, sha256: `s${id}`, kind: 'image', ...x })), ...o });
+
+test('silent damage: sections, copies and the first line', () => {
+  const only = silent(1, 'none', [['Archive/2019/Lake/Capture/DSC04417.ARW', 'damaged'], ['Archive/2019/Best/DSC04417.ARW', 'unchecked']]);
+  const both = silent(2, 'healthy', [['Archive/2020/Garden/IMG_1.JPG', 'damaged'], ['Archive/2020/Best of/a.JPG', 'healthy', { read_at: '2026-12-25T12:00:00Z' }]]);
+  const held = silent(3, 'healthy', [['Archive/2021/x.JPG', 'damaged'], ['Archive/2021/y/x.JPG', 'healthy', { read_at: '2026-12-25T12:00:00Z', quarantined: true }]]);
+  const secs = silentGroups([both, held, only]);
+  assert.deepEqual(secs.map((s) => [s.key, s.findings.map((f) => f.id)]), [['none', [1]], ['healthy', [2, 3]]]);
+  assert.deepEqual(silentGroups([]), []);
+  // A healthy copy in quarantine is said to be there: it can still be purged.
+  assert.equal(silentGroups([both])[0].note, SILENT_GROUPS[1].note);
+  assert.equal(secs[1].note, 'Another copy still matches. For 1 of these it’s in quarantine, where it can be purged. Restore it first.');
+  assert.equal(silentGroups([held])[0].note, 'The copy that still matches is in quarantine, where it can be purged. Restore it first.');
+  assert.equal(silentGroups([silent(4, 'odd', [['Archive/a.JPG', 'damaged']])])[0].key, 'none'); // never dropped
+
+  assert.deepEqual(silentCopies(only).map((c) => [c.label, c.cls, c.dir, c.name]), [['Damaged', 'bad', '2019/Lake/Capture/', ''], ['Not checked', '', '2019/Best/', '']]);
+  assert.deepEqual(silentCopies(both)[1], { rel_path: 'Archive/2020/Best of/a.JPG', dir: '2020/Best of/', name: 'a.JPG', label: 'Healthy', cls: 'ok', read: '2026-12-25', quarantined: false });
+  assert.equal(silentCopies(held)[1].quarantined, true);
+  assert.equal(silentFound(only), 'Damage found 2026-12-25');
+  // A damaged file deleted since stays listed.
+  const gone = silent(5, 'none', [['Archive/a.JPG', 'missing']]);
+  assert.deepEqual([silentCopies(gone)[0].label, silentCopies(gone)[0].cls], ['Missing', 'bad']);
+  assert.match(silentFound(gone), /^Damage found 2026-12-25, and gone from the archive since\./);
+  assert.equal(silentFound({ ...only, reason: 'unreadable' }), 'Damage found 2026-12-25: a disk error, it can’t be read');
+  // The viewer steps through the files in the list's order, one photo each.
+  assert.deepEqual(reviewPhotos('silent_damage', [both, held, only]).map((x) => x.key), [photoKey(only, only.members[0]), photoKey(both, both.members[0]), photoKey(held, held.members[0])]);
+});
+
+test('silent damage: how much of the archive is covered', () => {
+  const sum = (checked, files, o = {}) => ({ id: 'silent_damage', open: 0, dismissed: 0, coverage: { files, checked }, last: { ...last, checked: 3, ...o } });
+  assert.equal(coverageLine(sum(41200, 148210)), '41,200 of 148,210 files checked at least once');
+  assert.equal(coveragePercent(sum(41200, 148210)), 27);
+  assert.equal(coveragePercent(sum(148209, 148210)), 99);
+  assert.equal(coverageLine({ id: 'broken' }), '');
+  assert.equal(coverageLine(sum(0, 0)), '');
+  assert.equal(emptyLine(sum(41200, 148210)), 'The 41,200 files checked so far match. 107,010 haven’t been checked yet.');
+  assert.equal(emptyLine(sum(5, 5)), 'All 5 files have been checked at least once, and match.');
+  assert.match(emptyLine({ id: 'broken', last: { ...last, checked: 9 } }), /^Last run .* checked 9 files\.$/);
+  assert.deepEqual(statusPill({ queued: [] }, sum(1, 2)), { text: '✓ Nothing found so far', cls: 'ok' });
+  assert.deepEqual(statusPill({ queued: [] }, sum(2, 2)), { text: '✓ Nothing found', cls: 'ok' });
+  assert.equal(countLabel(sum(1, 2)), 'Nothing found so far');
+  assert.deepEqual(statusPill({ queued: [] }, { ...sum(1, 2), open: 3 }), { text: '3 open', cls: 'bad' });
+  assert.equal(progressLine({ phase: 'contents', done: 1204, total: 1650, paused_by: '' }), '1,204 of 1,650 files');
+  // A stopped run lost nothing.
+  const stopped = { ...sum(1, 2, { stopped: true, error: 'x' }), open: 1 };
+  assert.match(runProblem(stopped), /What it read is kept, and the next run carries on from there\.$/);
+  assert.equal(problemClass(stopped), '');
+  assert.equal(problemClass({ id: 'broken', last: { ...last, stopped: true } }), 'bad');
+  assert.equal(problemClass(sum(1, 2, { error: 'x' })), 'bad');
+  assert.equal(unreadLine(sum(1, 2)), '');
+  assert.match(unreadLine(sum(1, 2, { unread: 1 })), /^1 file couldn’t be opened in the last run, so it wasn’t checked\./);
+});
+
+test('duplicates: a damaged copy is said to be one, and Keep copies in never picks it', () => {
+  const f = { id: 1, members: [{ rel_path: 'Archive/a/x.jpg', state: 'damaged' }, { rel_path: 'Archive/b/x.jpg', keep: true }] };
+  assert.deepEqual(copyLines(f).map((l) => !!l.damaged), [true, false]);
+  assert.deepEqual(keepIn({ 1: 'Archive/b/x.jpg' }, [f], 'Archive/a'), { 1: 'Archive/b/x.jpg' });
 });
 
 test('stray photos', () => {

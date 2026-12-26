@@ -164,3 +164,25 @@ func (e *env) asset(sha string) catalog.Asset {
 	}
 	return a
 }
+
+// purge purges quarantined files ids and returns the result.
+func (e *env) purge(ids []int64) PurgeResult {
+	e.t.Helper()
+	if err := e.s.Purge(e.t.Context(), ids); err != nil {
+		e.t.Fatal(err)
+	}
+	return e.purgeResult()
+}
+
+// purgeResult waits for the purge and returns its result.
+func (e *env) purgeResult() PurgeResult {
+	e.t.Helper()
+	if err := e.s.Wait(e.t.Context()); err != nil {
+		e.t.Fatal(err)
+	}
+	l, err := e.s.Quarantined(e.t.Context())
+	if err != nil || l.LastPurge == nil {
+		e.t.Fatalf("last purge = %+v, %v", l.LastPurge, err)
+	}
+	return *l.LastPurge
+}

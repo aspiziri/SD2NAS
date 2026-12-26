@@ -107,6 +107,13 @@ func (d *DB) StartCheckRun(ctx context.Context, checkID, trigger string, at time
 	return res.LastInsertId()
 }
 
+// NoteCheckRun stores what unfinished run id is doing in its result, for
+// whoever finds the run after a stop.
+func (d *DB) NoteCheckRun(ctx context.Context, id int64, note string) error {
+	return d.exactlyOne(ctx, fmt.Sprintf("note check run %d", id),
+		"UPDATE check_runs SET result = ? WHERE id = ? AND finished_at IS NULL", note, id)
+}
+
 // FinishCheckRun records the end of run id and keeps the newest runKeep
 // finished runs of its check.
 func (d *DB) FinishCheckRun(ctx context.Context, id int64, at time.Time, result string) error {

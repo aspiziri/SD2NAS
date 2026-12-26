@@ -107,7 +107,9 @@ editable over SMB, and must have `TZ` set (§13).
 **"Safe to format"** is sent when every file on the card is either already
 known (archived, staged or culled), was copied into staging and verified, or is
 a camera sidecar on the ignore list (§7). Failed files, and any file SD2NAS
-neither imports nor ignores, turn it into a warning instead.
+neither imports nor ignores, turn it into a warning instead. So does a damaged
+archive file whose original is on the card, until the archive has a healthy copy
+(M8, silent damage).
 
 **Capacity guards:**
 - Before copying, ingest adds up the size of the new files and refuses to start
@@ -268,7 +270,7 @@ identical first and last 64 KB is a safe match for camera files. A
 path, new hash), it stores the new hash and keeps the old one in `aliases` and
 the old fingerprint in `fingerprints`. The untouched original on the card still
 matches.
-Schema version 3 adds the `missing` ingest outcome (`ingests.missing`), `archive_copies` (other archive paths holding an asset's content), `archive_changes` ("changed since indexed"), `archive_scans` (the indexer's passes and backups), and `assets.checked_at` / `promoted_at`. A change in place moves the old fingerprints (their values are kept), aliases and ingest history to the new hash. Schema version 4 adds `notifications` (the notices queue: unique key, taken_at). Schema version 5 adds `restore_requests` (the owner's "re-import missing files" requests, §10). Schema version 6 (M8) adds the archive checks' `check_config`, `check_runs`, `check_findings`, `asset_meta` (what the checks' header pass read from each content hash) and `quarantine`; version 7 adds the metadata columns to `asset_meta` (capture time, camera, size, Software, duration, dHash).
+Schema version 3 adds the `missing` ingest outcome (`ingests.missing`), `archive_copies` (other archive paths holding an asset's content), `archive_changes` ("changed since indexed"), `archive_scans` (the indexer's passes and backups), and `assets.checked_at` / `promoted_at`. A change in place moves the old fingerprints (their values are kept), aliases and ingest history to the new hash. Schema version 4 adds `notifications` (the notices queue: unique key, taken_at). Schema version 5 adds `restore_requests` (the owner's "re-import missing files" requests, §10). Schema version 6 (M8) adds the archive checks' `check_config`, `check_runs`, `check_findings`, `asset_meta` (what the checks' header pass read from each content hash) and `quarantine`; version 7 adds the metadata columns to `asset_meta` (capture time, camera, size, Software, duration, dHash). Schema version 13 (MYPR-652) adds `archive_damage` (archive files whose contents changed although size and modified time didn't) and `verified_at` (when a file last read as its hash).
 
 **Culled stays remembered:** culling or discarding deletes the file and sets
 `state = culled`, `rel_path = NULL`. The row and fingerprint stay, so it's
@@ -431,7 +433,7 @@ mockup. Everything else is reversible by doing the opposite operation.
   - new file not from SD2NAS (copied in by hand) → index it
   - at that time the catalog backup (§3) runs first, then the night's pass; the pass is skipped if one is already running or paused
 
-  "Changed since indexed" entries are already applied when listed; accepting them clears the list. A running pass can be paused and resumed from the Archive index page. "Re-index everything" re-reads every file without emptying the index; an interrupted one continues at the next pass.
+  "Changed since indexed" entries are already applied when listed; accepting them clears the list. A running pass can be paused and resumed from the Archive index page. "Re-index everything" re-reads every file without emptying the index; an interrupted one continues at the next pass. Contents that changed although size and modified time didn't are recorded as damage (M8, silent damage), not accepted.
 - **Manual "Rescan now"** from the UI.
 
 ---
@@ -492,7 +494,7 @@ POST   /api/checks/{id}/quarantine       {items: [{id, remove[]}]}
 GET    /api/quarantine
 POST   /api/quarantine/restore           {ids[]}
 POST   /api/quarantine/purge/preview     {ids[]}  what a purge would do; changes nothing
-POST   /api/quarantine/purge             {ids[]}
+POST   /api/quarantine/purge             {ids[]}  in the background, reading each kept copy first; DELETE stops it
 
 GET    /api/settings
 PUT    /api/settings
@@ -982,11 +984,12 @@ Implementation plan: `docs/plans/m7-polish.md`.
 
 ### M8: Archive checks
 - [x] Checks framework: queue, Run now, Run nightly (off by default, after the nightly archive pass), pause and stop, a header pass that reads each new file once
-- [x] Quarantine under `Management/SD2NAS/Quarantine/<day>/`, restore and purge, with the folder lock, the size and modified-time re-check and never the last copy
+- [x] Quarantine under `Management/SD2NAS/Quarantine/<day>/`, restore and purge (in the background, reading each kept copy first), with the folder lock, the size and modified-time re-check and never the last copy
 - [x] Exact duplicates and broken files
 - [x] Metadata pass and HEIC/JPG twins (same folder and name, confirmed by thumbnail dHash, HEIC kept)
 - [x] Bad capture dates and folder/date mismatch
 - [x] Stray photos: single files whose date doesn't fit their folder, with the folder they fit (MYPR-652)
+- [x] Silent damage: re-reads a part of the archive on each run, and blocks "safe to format" while a card may hold the last good copy (MYPR-652)
 - [ ] First run against the real archive (the owner's): note how long the first header pass takes for ~150k files
 
-Implementation plan: `docs/plans/m8-archive-checks.md`. The checks live under Archive → Checks (`/archive/checks`), with a summary card on the Archive page; the Archive tab's badge adds open broken files. SD2NAS never edits or renames anything in `Archive/`: quarantining is a rename out of it, and bad dates and folder mismatches only say where to fix them.
+Implementation plan: `docs/plans/m8-archive-checks.md`. The checks live under Archive → Checks (`/archive/checks`), with a summary card on the Archive page; the Archive tab's badge adds open broken files and silent damage. SD2NAS never edits or renames anything in `Archive/`: quarantining is a rename out of it, and bad dates and folder mismatches only say where to fix them.

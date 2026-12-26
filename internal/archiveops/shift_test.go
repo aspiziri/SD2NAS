@@ -100,6 +100,18 @@ func fixture(t *testing.T, name string) []byte {
 var fileMtime = time.Date(2015, 6, 21, 20, 0, 0, 123456789, time.UTC)
 
 // put writes b at rel with fileMtime.
+// purgeOne purges quarantined file id.
+func (e *shiftEnv) purgeOne(id int64) {
+	e.t.Helper()
+	ctx := e.t.Context()
+	if err := errors.Join(e.svc.Purge(ctx, []int64{id}), e.svc.Wait(ctx)); err != nil {
+		e.t.Fatalf("purge: %v", err)
+	}
+	if l, err := e.svc.Quarantined(ctx); err != nil || l.LastPurge == nil || l.LastPurge.Done != 1 {
+		e.t.Fatalf("purge: %+v, %v", l.LastPurge, err)
+	}
+}
+
 func (e *shiftEnv) put(rel string, b []byte) {
 	e.t.Helper()
 	p := e.abs(rel)
@@ -756,9 +768,7 @@ func TestShiftTimesQuarantineBatch(t *testing.T) {
 			mp4 = f.ID
 		}
 	}
-	if res, err := e.svc.Purge(ctx, []int64{mp4}); err != nil || res.Done != 1 {
-		t.Fatalf("purge: %+v, %v", res, err)
-	}
+	e.purgeOne(mp4)
 	rres, err := e.ops.Revert(ctx, cs.ID)
 	if err != nil || rres.Done != 3 || len(rres.Skipped) != 1 || !strings.Contains(rres.Skipped[0].Reason, "isn't in quarantine") &&
 		!strings.Contains(rres.Skipped[0].Reason, "purged") {
@@ -773,6 +783,82 @@ func TestShiftTimesQuarantineBatch(t *testing.T) {
 		}
 	}
 	e.scanClean()
+}
+
+// An original and its edited copy, both damaged: a purge leaves the
+// original, and says what to do with it, which Restore and Revert refuse:
+// copy it over the archive's, or delete it by hand.
+func TestShiftTimesBothCopiesDamaged(t *testing.T) {
+	for _, better := range []bool{true, false} {
+		e := newShiftEnv(t)
+		ctx := t.Context()
+		e.chelan()
+		cs := e.shiftGoPro()
+		if _, err := e.ops.Apply(ctx, cs.ID); err != nil {
+			t.Fatal(err)
+		}
+		q, err := e.svc.Quarantined(ctx)
+		if err != nil || len(q.Batches) != 1 {
+			t.Fatalf("quarantine: %+v, %v", q, err)
+		}
+		var f catalog.QuarantineFile
+		for _, x := range q.Batches[0].Files {
+			if x.RelPath == goproJPG2 {
+				f = x
+			}
+		}
+		// spoil changes one byte and keeps the size and modified time.
+		spoil := func(rel string, at int) []byte {
+			t.Helper()
+			fi, err := os.Stat(e.abs(rel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(e.abs(rel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b[len(b)-at] ^= 0x01
+			if err := errors.Join(os.WriteFile(e.abs(rel), b, 0o644), os.Chtimes(e.abs(rel), fi.ModTime(), fi.ModTime())); err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}
+		orig := spoil(f.QPath, 10)
+		spoil(f.KeptRelPath, 20)
+		purge := func() checks.PurgeResult {
+			t.Helper()
+			if err := errors.Join(e.svc.Purge(ctx, []int64{f.ID}), e.svc.Wait(ctx)); err != nil {
+				t.Fatal(err)
+			}
+			q, err := e.svc.Quarantined(ctx)
+			if err != nil || q.LastPurge == nil {
+				t.Fatalf("last purge: %+v, %v", q.LastPurge, err)
+			}
+			return *q.LastPurge
+		}
+		if res := purge(); res.Done != 0 || len(res.Left) != 1 || !strings.Contains(res.Left[0].Reason, "copy it over the one in the archive") || !e.exists(f.QPath) {
+			t.Fatalf("purge: %+v", res)
+		}
+		if res, err := e.svc.Restore(ctx, []int64{f.ID}); err != nil || res.Done != 0 {
+			t.Fatalf("restore: %+v, %v; if it works now, the reason should name it", res, err)
+		}
+		if better {
+			if err := os.WriteFile(e.abs(f.KeptRelPath), orig, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			e.index()
+		}
+		if err := os.Remove(e.abs(f.QPath)); err != nil {
+			t.Fatal(err)
+		}
+		if res := purge(); res.Missing != 1 || len(res.Left) != 0 {
+			t.Fatalf("purge after deleting it by hand: %+v", res)
+		}
+		if better && sha(t, e.abs(f.KeptRelPath)) != shaOf(orig) {
+			t.Error("the archive doesn't hold the better copy")
+		}
+	}
 }
 
 // The undo script brings the originals back from quarantine without

@@ -682,8 +682,8 @@ func (d *DB) ArchivePathAt(ctx context.Context, rel string) (ArchivePath, error)
 // MoveStepPaths records a step's move on disk: in one transaction, every
 // catalog path at from (a file) or below it (dir: a folder) moves to the same
 // place at to: asset paths (any state), archive copies, "changed since
-// indexed" entries, quarantine records (where a file was and the copy kept)
-// and the stored findings rewrite names, except fixed ones (history) and
+// indexed" entries, damage found, quarantine records (where a file was and
+// the copy kept) and the stored findings rewrite names, except fixed ones (history) and
 // finding except (the one the changeset fixes: it keeps naming what it
 // found). Then step seq of changeset id moves from stepFrom to stepTo.
 // Nothing is recorded if the catalog already lists something at to
@@ -750,6 +750,14 @@ func movePaths(ctx context.Context, tx *sql.Tx, from, to string, dir bool, rewri
 		if _, err := tx.ExecContext(ctx, "UPDATE "+col.table+" SET "+col.col+" = "+set+" WHERE "+where, append(sargs, wargs...)...); err != nil {
 			return fmt.Errorf("move %s.%s: %w", col.table, col.col, err)
 		}
+	}
+	// Damage follows its file. A row at to is stale: the catalog lists nothing there.
+	where, set, wargs, sargs, err := pathMatch("rel_path", from, to, dir)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE OR REPLACE archive_damage SET rel_path = "+set+" WHERE "+where, append(sargs, wargs...)...); err != nil {
+		return fmt.Errorf("move archive_damage: %w", err)
 	}
 	if dir {
 		// The owner's "never rename files here" follows its folder (and the folders below it).

@@ -103,6 +103,7 @@ Labels in `{braces}` are computed. "→" means it navigates.
 | `<details>` "N ignored missing files" | ignored files | Ignored card |
 | Un-ignore / Saving… per ignored file | ignored files | Ignored card rows |
 | Accept new hashes (primary) | changed files | Changed card footer |
+| Silent damage (link) | the last scan found damaged files | note under the header |
 | Dialog "Re-index everything?": Cancel, Re-index everything (primary) | after Re-index… | dialog |
 
 ## Archive checks (`Checks.svelte`, `CheckOptions.svelte`)
@@ -123,13 +124,14 @@ Labels in `{braces}` are computed. "→" means it navigates.
 | Control | Shown when | Where in Tidy |
 |---|---|---|
 | ← Checks (→ /archive/checks) | always | breadcrumb `Archive / Checks` |
-| Purge all… (danger) | not empty | title row |
+| Purge all… (danger) | not empty; disabled while a purge is queued or running, as is every Purge… | title row |
+| Purge: Pause / Resume, Stop (Cancel while queued) | a purge is queued or running | purge card, above the batches |
 | Tile (toggles selection) | per file | batch card body |
 | Restore all | per non-change batch | batch card header |
 | Purge… (danger) | per batch | batch card header |
 | Show all / Show fewer | batch > 12 files | batch card body, under the tiles |
 | Selection bar: Select all, Clear, Restore, Purge… (danger) | files selected | selection bar |
-| Purge dialog: Cancel, Purge N files / Take them off the list (bad) | Purge… | dialog |
+| Purge dialog: Cancel, Purge N files / Compare and purge (only files damaged like their kept copy) / Take them off the list (bad) | Purge… | dialog |
 
 ## Check review, shared (`CheckReview.svelte`)
 | Control | Shown when | Where in Tidy |
@@ -162,6 +164,10 @@ Labels in `{braces}` are computed. "→" means it navigates.
 | DatesList | row tick | always | row |
 | DatesList | Open again | Dismissed tab | row action column |
 | DatesList | Set date… | Open tab, changes on, eligible photo or video | row action column |
+| SilentList | row tick | always | row |
+| SilentList | In quarantine (link) | a copy is in quarantine | row, under the copy's path |
+| SilentList | Open import (link) | came from an import that wasn't forgotten | row action column |
+| DuplicatesList | Damaged: see Silent damage (link) | a copy is known to be damaged | under the copy's path; it can't be picked as Keep |
 | StrayList | folder checkbox (tri-state) | always | folder card header |
 | StrayList | fold button (name, chevron) | always | folder card header |
 | StrayList | Dismiss folder | Open tab | folder card header, right |

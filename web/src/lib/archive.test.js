@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scanPercent, scanLine, progressDetail, scanSummary, sizeChange, lastScanLabel, backupLine, changedHeading } from './archive.js';
+import { scanPercent, scanLine, progressDetail, scanSummary, sizeChange, lastScanLabel, backupLine, changedHeading, damagedLine } from './archive.js';
 import { formatWhen } from './format.js';
 
 const prog = (o) => ({ trigger: 'manual', full: false, phase: 'hashing', listed: 0, to_hash: 0, hashed: 0,
@@ -119,4 +119,11 @@ test('changedHeading agrees with the count', () => {
   assert.equal(changedHeading(1), '1 archive file changed since it was indexed');
   assert.equal(changedHeading(2), '2 archive files changed since they were indexed');
   assert.equal(changedHeading(1234), '1,234 archive files changed since they were indexed');
+});
+
+test('damage a re-index found', () => {
+  assert.equal(scanSummary(result({ full: true, changed: 1, damaged: 2 })), 'Re-index complete: 1 changed and 2 damaged.');
+  assert.equal(damagedLine(result({})), '');
+  assert.equal(damagedLine(null), '');
+  assert.equal(damagedLine(result({ damaged: 1 })), 'The last scan found 1 damaged file: its contents changed, but not its size or modified time. SD2NAS kept the original hash.');
 });

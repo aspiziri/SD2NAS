@@ -24,6 +24,12 @@ type Member struct {
 	Capture string     `json:"capture_time,omitempty"` // YYYY-MM-DDTHH:MM:SS wall clock
 	Note    string     `json:"note,omitempty"`         // e.g. "modified later", "edited in Photoshop"
 	NewName string     `json:"new_name,omitempty"`     // old file names: the name a rename gives it
+
+	// silent damage: how the file last read (StateDamaged …), when, and
+	// whether it sits in quarantine (RelPath is where it was)
+	State       string    `json:"state,omitempty"`
+	ReadAt      time.Time `json:"read_at,omitzero"`
+	Quarantined bool      `json:"quarantined,omitempty"`
 }
 
 // IngestRef is the import a file came from.
@@ -47,8 +53,9 @@ type Finding struct {
 	Bytes    int64    `json:"bytes"`            // what quarantining the suggested files frees
 
 	ExpectedSize int64      `json:"expected_size,omitempty"` // broken: the size the file's layout asks for
-	Ingest       *IngestRef `json:"ingest,omitempty"`        // broken: where it came from
+	Ingest       *IngestRef `json:"ingest,omitempty"`        // broken, silent damage: where it came from
 	CaptureOne   bool       `json:"capture_one,omitempty"`   // a member sits in a Capture One session
+	FoundAt      time.Time  `json:"found_at,omitzero"`       // silent damage: when it was first found
 
 	// folder/date mismatch
 	FolderDate string   `json:"folder_date,omitempty"`
@@ -59,7 +66,7 @@ type Finding struct {
 	Suggest    string   `json:"suggest,omitempty"`
 	Samples    []Member `json:"samples,omitempty"`
 	OffsetDays int      `json:"offset_days,omitempty"` // how many days the folder's date is off From
-	Group      string   `json:"group,omitempty"`       // impossible | year | month | days | utc: how urgent; Summary.Groups counts them
+	Group      string   `json:"group,omitempty"`       // impossible | year | month | days | utc: how urgent (silent damage: none | healthy); Summary.Groups counts them
 	Cameras    []Camera `json:"cameras,omitempty"`     // the folder's dated files by camera: is the name wrong, or one camera's clock?
 
 	// stray photos (with FolderDate, From, OffsetDays; Outside and Total count

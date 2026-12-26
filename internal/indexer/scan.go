@@ -101,7 +101,7 @@ func (s *Service) runPass(ctx context.Context, trigger string, full bool) (ScanR
 	s.mu.Unlock()
 	s.log.Info("archive scan", "trigger", trigger, "full", full, "stopped", r.Stopped, "skipped", r.Skipped,
 		"listed", r.Listed, "unchanged", r.Unchanged, "added", r.Added, "moved", r.Moved, "changed", r.Changed,
-		"reappeared", r.Reappeared, "recovered", r.Recovered, "missing", r.Missing, "copies", r.Copies,
+		"reappeared", r.Reappeared, "recovered", r.Recovered, "missing", r.Missing, "copies", r.Copies, "damaged", r.Damaged,
 		"in_staging", r.InStaging, "busy_folders", r.BusyFolders,
 		"problems", len(r.Errors)+r.ErrorsOmitted)
 	return r, err
@@ -232,6 +232,13 @@ func (sc *scan) run() error {
 	}
 	for _, c := range copies {
 		sc.copies[c.RelPath] = c
+	}
+	damage, err := s.db.ArchiveDamages(sc.ctx)
+	if err != nil {
+		return err
+	}
+	for _, d := range damage {
+		sc.damage[d.RelPath] = d
 	}
 
 	if err := sc.walk(filepath.Join(s.photosRoot, ArchiveDir), ArchiveDir, 0); err != nil {
@@ -380,7 +387,7 @@ func (sc *scan) found(f file) {
 		switch c.AssetState {
 		case catalog.StateArchived:
 			sc.keepCopy[f.rel] = true
-			sc.seenCopies[c.SHA256] = c
+			sc.sawCopy(c)
 			sc.r.Unchanged++
 			return
 		case catalog.StateStaged: // still staged, and already here: Staging shows it as in the archive
@@ -442,16 +449,30 @@ func (sc *scan) handle(f file, changed bool) (err error) {
 	if err != nil || !ok {
 		return err
 	}
+	if c, had := sc.copies[f.rel]; had && f.full && c.Size == f.size && c.Mtime == f.mtime {
+		if done, err := sc.silentDamage(&f, c.SHA256); done || err != nil {
+			return err
+		}
+	}
+	if done, err := sc.damagedMove(f); done || err != nil {
+		return err
+	}
 	return sc.resolve(f)
 }
 
-// handleChanged reads a path the catalog holds with other size or time.
+// handleChanged reads a path the catalog holds with other size or time, or
+// one a re-index reads again.
 func (sc *scan) handleChanged(f file) error {
 	ok, err := sc.read(&f, true)
 	if err != nil || !ok {
 		return err
 	}
 	old := *f.editedFrom
+	if f.size == old.Size && f.mtime == old.Mtime {
+		if done, err := sc.silentDamage(&f, old.SHA256); done || err != nil {
+			return err
+		}
+	}
 	if f.sha == old.SHA256 { // only touched
 		err := sc.s.db.SetArchivePath(sc.dbctx, old.SHA256, f.rel, f.mtime, sc.s.now())
 		if sc.entryChanged(f.rel, err) {
@@ -461,11 +482,139 @@ func (sc *scan) handleChanged(f file) error {
 			return err
 		}
 		sc.r.Unchanged++
-		return nil
+		return sc.verified(f)
 	}
 	delete(sc.seen, old.SHA256)
 	sc.readOther[f.rel] = true
 	return sc.resolve(f)
+}
+
+// silentDamage takes f, read in full at a path the catalog lists with
+// content want and f's size and modified time. Content that differs then
+// isn't an edit: the file was damaged, so the asset keeps its hash and the
+// damage is recorded, whether or not another copy of the content exists
+// (MYPR-652). The file is read a second time first. done is false when f
+// goes on as usual: it matches, or files were renamed among themselves and
+// it holds another one's content (catalog.Renamed).
+func (sc *scan) silentDamage(f *file, want string) (done bool, err error) {
+	s := sc.s
+	if f.sha == want {
+		return false, nil
+	}
+	renamed, err := s.db.Renamed(sc.ctx, f.rel, want, f.sha, f.size, f.mtime, func(rel string) (string, error) { return s.hash(sc.ctx, sc.abs(rel)) })
+	if err != nil || renamed {
+		return false, err
+	}
+	p := sc.abs(f.rel)
+	again, err := s.hash(sc.ctx, p)
+	if err != nil {
+		_, err := sc.readFailed(f, err)
+		return true, err
+	}
+	if after, err := os.Lstat(p); err != nil || !f.matches(after) {
+		sc.r.errorf("%s changed while it was read (still being copied?); the next scan picks it up", f.rel)
+		sc.unresolved(f)
+		return true, nil
+	}
+	if f.sha = again; again == want {
+		return false, nil // the first read was wrong, not the file
+	}
+	now := s.now()
+	d := catalog.ArchiveDamage{RelPath: f.rel, SHA256: want, FoundSHA256: f.sha, Size: f.size, Mtime: f.mtime, FoundAt: now, CheckedAt: now}
+	err = s.db.RecordDamage(sc.dbctx, d, now)
+	if sc.entryChanged(f.rel, err) {
+		sc.unresolved(f)
+		return true, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	s.log.Warn("archive file damaged: its contents changed but not its size or modified time", "path", f.rel, "sha256", want, "found", f.sha)
+	sc.r.Damaged++
+	sc.damage[f.rel] = d
+	if c, ok := sc.copies[f.rel]; ok && f.editedFrom == nil {
+		sc.keepCopy[f.rel] = true
+		if c.AssetState == catalog.StateArchived {
+			sc.sawCopy(c)
+		}
+	} else {
+		sc.seen[want] = true
+	}
+	return true, nil
+}
+
+// damagedMove takes f, a file at a path the catalog doesn't list, when it is
+// a damaged file known at a path that is gone (or its own, back after going
+// missing): the content and its damage move here, so moving a damaged file
+// doesn't turn it into a good new one.
+func (sc *scan) damagedMove(f file) (done bool, err error) {
+	db, now := sc.s.db, sc.s.now()
+	for _, d := range sc.damage {
+		if !f.full || d.FoundSHA256 != f.sha || d.Size != f.size || d.Mtime != f.mtime {
+			continue
+		}
+		if d.RelPath != f.rel {
+			if _, err := os.Lstat(sc.abs(d.RelPath)); !errors.Is(err, fs.ErrNotExist) {
+				continue // still there: this is a copy of it
+			}
+		}
+		found, err := db.AssetsByHash(sc.dbctx, []string{d.SHA256})
+		if err != nil {
+			return true, err
+		}
+		a := found[d.SHA256]
+		_, isCopy := sc.copies[d.RelPath]
+		switch {
+		case a.RelPath == d.RelPath && (a.State == catalog.StateMissing || a.State == catalog.StateArchived && sc.isGone(a.SHA256)):
+			err = db.SetArchivePath(sc.dbctx, a.SHA256, f.rel, f.mtime, now)
+			sc.seen[a.SHA256] = true
+		case isCopy && d.RelPath != f.rel && a.State == catalog.StateArchived:
+			err = db.PutArchiveCopy(sc.dbctx, catalog.ArchiveCopy{RelPath: f.rel, SHA256: d.SHA256, Size: f.size, Mtime: f.mtime, CheckedAt: now})
+			sc.keepCopy[f.rel] = true
+		default:
+			continue
+		}
+		if sc.entryChanged(f.rel, err) {
+			sc.unresolved(&f)
+			return true, nil
+		}
+		if err == nil && d.RelPath != f.rel {
+			err = db.MoveDamage(sc.dbctx, d.RelPath, f.rel)
+		}
+		if err != nil {
+			return true, fmt.Errorf("record %s: %w", f.rel, err)
+		}
+		delete(sc.damage, d.RelPath)
+		d.RelPath = f.rel
+		sc.damage[f.rel] = d
+		sc.r.Moved++
+		return true, nil
+	}
+	return false, nil
+}
+
+// verified records that f, read in full, holds the content the catalog now
+// lists at its path: damage recorded there is over.
+func (sc *scan) verified(f file) error {
+	if sc.damage[f.rel].SHA256 == f.sha {
+		delete(sc.damage, f.rel)
+	}
+	return sc.s.db.MarkVerified(sc.dbctx, f.rel, f.sha, f.size, f.mtime, sc.s.now())
+}
+
+// damagedCopy reports whether copy c is known to be damaged.
+func (sc *scan) damagedCopy(c catalog.ArchiveCopy) bool {
+	d, ok := sc.damage[c.RelPath]
+	return ok && d.SHA256 == c.SHA256 && d.Size == c.Size && d.Mtime == c.Mtime
+}
+
+// sawCopy notes a copy of archived content seen this pass: the asset moves
+// to it if its own file is gone, so a damaged copy never displaces a good one.
+func (sc *scan) sawCopy(c catalog.ArchiveCopy) {
+	if had, ok := sc.seenCopies[c.SHA256]; ok && sc.damagedCopy(c) && !sc.damagedCopy(had) {
+		return
+	}
+	sc.seenCopies[c.SHA256] = c
 }
 
 // entryChanged records a catalog entry that moved on under the pass and
@@ -533,7 +682,7 @@ func (sc *scan) read(f *file, full bool) (ok bool, err error) {
 		sc.unresolved(f)
 		return false, nil
 	}
-	f.size, f.mtime = after.Size(), after.ModTime().UnixNano()
+	f.size, f.mtime, f.full = after.Size(), after.ModTime().UnixNano(), full
 	return true, nil
 }
 
@@ -541,14 +690,20 @@ func (sc *scan) read(f *file, full bool) (ok bool, err error) {
 // of, or "" when it must be read in full. A candidate shares the fingerprint
 // and has the listed size and time (a move keeps them; a change in place hands
 // the old content's fingerprint to the new asset, so a same-size edit would
-// match on size alone), and is missing or archived and gone this pass.
+// match on size alone), and is missing or archived and gone this pass. Content
+// with known damage is read in full: the fingerprint can't tell a damaged
+// file from its healthy copy.
 func (sc *scan) movedContent(f file) (string, error) {
 	cands, err := sc.s.db.AssetsByFingerprint(sc.dbctx, f.fp)
 	if err != nil {
 		return "", err
 	}
+	damaged := map[string]bool{}
+	for _, d := range sc.damage {
+		damaged[d.SHA256] = true
+	}
 	for _, a := range cands {
-		if a.Size != f.size || a.Mtime != f.mtime {
+		if a.Size != f.size || a.Mtime != f.mtime || damaged[a.SHA256] {
 			continue
 		}
 		if a.State == catalog.StateMissing || a.State == catalog.StateArchived && sc.isGone(a.SHA256) {
@@ -632,7 +787,7 @@ func (sc *scan) resolve(f file) error {
 				sc.r.Unchanged++ // a known copy read again (a re-index)
 			}
 			sc.keepCopy[f.rel] = true
-			sc.seenCopies[a.SHA256] = c
+			sc.sawCopy(c)
 		}
 	case a.State == catalog.StateMissing:
 		err = db.SetArchivePath(sc.dbctx, a.SHA256, f.rel, f.mtime, now)
@@ -666,7 +821,31 @@ func (sc *scan) resolve(f file) error {
 		return fmt.Errorf("record %s: %w", f.rel, err)
 	}
 	if f.fp != "" && known {
-		err = db.AddFingerprint(sc.dbctx, f.fp, a.SHA256) // insert-or-ignore: later moves of this file take the shortcut
+		if err := db.AddFingerprint(sc.dbctx, f.fp, a.SHA256); err != nil { // insert-or-ignore: later moves of this file take the shortcut
+			return err
+		}
 	}
-	return err
+	if !f.full {
+		return nil
+	}
+	if d, was := sc.damage[f.rel]; was && d.SHA256 != f.sha {
+		// Other content, recorded above as such. The damage is over when that
+		// accepted it (the old content is an alias now), but not when the
+		// content that was damaged here is simply gone.
+		old, err := db.AssetsByHash(sc.dbctx, []string{d.SHA256})
+		if err != nil {
+			return err
+		}
+		if a, ok := old[d.SHA256]; ok && a.RelPath == f.rel && (a.State == catalog.StateMissing || a.State == catalog.StateArchived) {
+			return nil
+		}
+		delete(sc.damage, f.rel)
+		if err := db.ClearDamage(sc.dbctx, f.rel); err != nil {
+			return err
+		}
+	}
+	if known {
+		return sc.verified(f)
+	}
+	return nil
 }

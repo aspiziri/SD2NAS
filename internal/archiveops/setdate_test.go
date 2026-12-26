@@ -197,9 +197,7 @@ func TestSetDatePartialRevertOpensWhatCameBack(t *testing.T) {
 	if i < 0 {
 		t.Fatalf("%s isn't in quarantine: %+v", purged, q)
 	}
-	if res, err := e.svc.Purge(ctx, []int64{q[i].ID}); err != nil || res.Done != 1 {
-		t.Fatalf("purge: %+v, %v", res, err)
-	}
+	e.purgeOne(q[i].ID)
 	want := func(when string) {
 		t.Helper()
 		if got, _ := e.db.Changeset(ctx, cs.ID); got.State != catalog.ChangeApplied {

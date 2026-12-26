@@ -7,7 +7,8 @@
   import { formatBytes } from '../lib/format.js';
   import { describeError, plural } from '../lib/messages.js';
   import { toast } from '../lib/toast.svelte.js';
-  import { CHECKS, checkTitle, checkSections, checkState, statusPill, runLine, runProblem, phaseSteps, progressPercent, progressLine } from '../lib/checks.js';
+  import { CHECKS, PURGE, checkTitle, checkSections, checkState, statusPill, runLine, runProblem, phaseSteps, progressPercent, progressLine,
+    coverageLine, coveragePercent, unreadLine, problemClass } from '../lib/checks.js';
   import CheckOptions from '../components/CheckOptions.svelte';
   import Icon from '../components/Icon.svelte';
 
@@ -32,6 +33,7 @@
   // The first-run note, once under the title: when a check card would have shown it (not run yet,
   // needs headers, not running now, and no headers check has run).
   const firstRunHint = $derived(firstHeaders && (st?.checks ?? []).some((c) => !c.last && CHECKS[c.id]?.headers && st.running?.check !== c.id));
+  const purging = $derived(checkState(st, PURGE)); // idle, queued, running or paused
   const nightlyAt = $derived(live.indexer.next_scan ? live.indexer.next_scan.slice(11, 16) : '03:00');
 
   async function call(id, path, method = 'POST', body = undefined) {
@@ -85,7 +87,7 @@
     <div class="card-head">
       <div class="t"><b>Quarantine</b>
         <span class="muted">
-          {#if st.quarantine.files}{' '}· {plural(st.quarantine.files, 'file', 'files')} · {formatBytes(st.quarantine.bytes)}, waiting for you to purge{:else}{' '}· empty{/if}
+          {#if st.quarantine.files}{' '}· {plural(st.quarantine.files, 'file', 'files')} · {formatBytes(st.quarantine.bytes)}, {purging === 'idle' ? 'waiting for you to purge' : purging === 'queued' ? 'purge queued' : 'purging'}{:else}{' '}· empty{/if}
         </span>
       </div>
       <div class="acts"><a class="btn sm" href="/archive/checks/quarantine">Open quarantine →</a></div>
@@ -101,6 +103,8 @@
       {@const meta = CHECKS[c.id] ?? {}}
       {@const run = st.running && st.running.check === c.id ? st.running : null}
       {@const problem = runProblem(c)}
+      {@const covered = coverageLine(c)}
+      {@const unread = unreadLine(c)}
       <section class="card flush chk">
         <div class="card-head">
           <div class="t">
@@ -119,7 +123,7 @@
             {:else if state === 'queued'}
               <button class="btn sm" disabled={busy === c.id} onclick={() => cancel(c.id)}>Cancel</button>
             {:else}
-              <button class="btn sm" class:primary={!c.last} disabled={busy === c.id} onclick={() => runNow(c.id)}>Run now</button>
+              <button class="btn sm" class:primary={!c.last && !c.open} disabled={busy === c.id} onclick={() => runNow(c.id)}>Run now</button>
               {#if c.open + c.dismissed > 0 || c.last}
                 <a class="btn sm" class:primary={c.open > 0} href="/archive/checks/{c.id}">{c.open > 0 ? `Review ${c.open.toLocaleString('en-US')} →` : 'Review →'}</a>
               {/if}
@@ -127,7 +131,7 @@
           </div>
         </div>
 
-        {#if run || problem}<div class="card-body">
+        {#if run || problem || covered || unread}<div class="card-body">
         {#if run}
           <div class="run">
             <div class="phases">
@@ -143,7 +147,15 @@
             {#if run.current}<div class="mono muted">{run.current}</div>{/if}
           </div>
         {/if}
-        {#if problem}<div class="note bad">{problem}</div>{/if}
+        {#if covered}
+          <div class="run cover">
+            {#if !run}<div class="bar" aria-hidden="true"><i style:width="{coveragePercent(c)}%"></i></div>{/if}
+            <div class="line" class:muted={!!run}>{covered}</div>
+            {#if !c.nightly}<div class="muted small">Each run checks only part of the archive. Turn on Run nightly to cover all of it.</div>{/if}
+          </div>
+        {/if}
+        {#if problem}<div class="note {problemClass(c)}">{problem}</div>{/if}
+        {#if unread}<div class="note warn">{unread}</div>{/if}
         </div>{/if}
 
         <div class="card-foot chk-foot">
@@ -151,7 +163,7 @@
             <input type="checkbox" role="switch" checked={c.nightly} disabled={busy === c.id} onchange={(e) => setNightly(c, e.currentTarget.checked)} />
             Run nightly
           </label>
-          <span>{state === 'queued' && run === null ? 'Waiting for the check before it.' : runLine(c, nightlyAt)}</span>
+          <span>{state === 'queued' && run === null ? st.running?.check === PURGE ? 'Waiting for the purge to finish.' : 'Waiting for the check before it.' : runLine(c, nightlyAt)}</span>
           <span class="spacer"></span>
           {#if meta.options?.length}
             <details class="set">

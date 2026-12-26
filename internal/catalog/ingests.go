@@ -92,11 +92,16 @@ type Ingest struct {
 	// UnsupportedExts are the distinct extensions of the unsupported files,
 	// lowercase with the dot ("" for a file with no extension), sorted with
 	// "" last. nil when there are none.
-	UnsupportedExts []string  `json:"unsupported_exts,omitempty"`
-	ClockWarnings   int       `json:"clock_warnings"`
-	SafeToFormat    bool      `json:"safe_to_format"`
-	Error           string    `json:"error,omitempty"`
-	ForgottenAt     time.Time `json:"forgotten_at,omitzero"` // "Forget this import" ran then; zero = never
+	UnsupportedExts []string `json:"unsupported_exts,omitempty"`
+	ClockWarnings   int      `json:"clock_warnings"`
+	SafeToFormat    bool     `json:"safe_to_format"`
+	// Damaged are the damaged archive files (rel_paths) whose original is on
+	// this card and that have no healthy copy in the archive: while there are
+	// any, SafeToFormat is false whatever the import recorded. Read only.
+	Damaged        []string  `json:"damaged,omitempty"`
+	DamagedMissing int       `json:"damaged_missing,omitempty"` // of Damaged, those gone from the archive since
+	Error          string    `json:"error,omitempty"`
+	ForgottenAt    time.Time `json:"forgotten_at,omitzero"` // "Forget this import" ran then; zero = never
 }
 
 // IngestFile is what happened to one file on the card.
@@ -275,7 +280,11 @@ func (d *DB) Ingest(ctx context.Context, id int64) (Ingest, error) {
 	if err != nil {
 		return Ingest{}, fmt.Errorf("ingest %d: %w", id, err)
 	}
-	return in, nil
+	one := []Ingest{in}
+	if err := d.addDamaged(ctx, one); err != nil {
+		return Ingest{}, err
+	}
+	return one[0], nil
 }
 
 // Ingests lists ingests newest first. limit <= 0 means 50 and is capped at
@@ -310,6 +319,9 @@ func (d *DB) Ingests(ctx context.Context, limit int, beforeID int64) ([]Ingest, 
 	}
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("list ingests: %w", err)
+	}
+	if err := d.addDamaged(ctx, out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

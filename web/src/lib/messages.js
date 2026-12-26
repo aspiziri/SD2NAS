@@ -131,6 +131,13 @@ export function lostTitles(emptied) {
 export const missingCopies = (n) =>
   n === 1 ? "1 file's archive copy is missing" : `${formatCount(n)} files' archive copies are missing`;
 
+// damagedCopies heads an import's damaged archive files, `missing` of which
+// have gone from the archive since.
+export function damagedCopies(n, missing = 0) {
+  if (missing === n) return `${plural(n, 'damaged archive file is', 'damaged archive files are')} missing`;
+  return `${plural(n, 'archive file is', 'archive files are')} damaged${missing ? ' or missing' : ''}`;
+}
+
 const HOLDERS = {
   promote: 'a promote is moving it',
   operation: 'a staging change is in progress',

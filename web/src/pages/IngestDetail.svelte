@@ -6,7 +6,7 @@
   import { cardName, formatWhen, formatBytes, formatCount, levelClass, groupKnown, outcomeFiles } from '../lib/format.js';
   import LiveIngest from '../components/LiveIngest.svelte';
   import { navigate } from '../lib/router.svelte.js';
-  import { describeError, plural, missingCopies } from '../lib/messages.js';
+  import { describeError, plural, missingCopies, damagedCopies } from '../lib/messages.js';
   import { toast } from '../lib/toast.svelte.js';
   import Dialog from '../components/Dialog.svelte';
   import Icon from '../components/Icon.svelte';
@@ -142,6 +142,7 @@
   const seenBefore = $derived(outcomeFiles(files, 'seen_before'));
   const missing = $derived(outcomeFiles(files, 'missing'));
   const failed = $derived(outcomeFiles(files, 'failed'));
+  const damaged = $derived(ingest?.damaged ?? []); // archive files whose only good copy may be on this card
   const unsupported = $derived(outcomeFiles(files, 'unsupported'));
   const clock = $derived(ingest?.clock_details ?? []);
   const live_ = $derived(ingest && (ingest.status === 'queued' || ingest.status === 'running'));
@@ -156,6 +157,7 @@
 {#snippet pathRow(f)}<span class="mono">{f.card_path}</span>{/snippet}
 {#snippet errorRow(f)}<span class="mono">{f.card_path}</span>: {f.error}{/snippet}
 {#snippet missingRow(f)}<span class="mono">{f.card_path}</span> <span class="arrow">→</span> <span class="mono">{f.rel_path}</span>{/snippet}
+{#snippet damagedRow(rel)}<span class="mono">{rel}</span>{/snippet}
 {#snippet clockRow(w)}<span class="mono">{w.card_path}</span>: {w.detail}{/snippet}
 {#snippet chev()}<span class="chev" aria-hidden="true">›</span>{/snippet}
 {#snippet reimportSeen()}
@@ -204,7 +206,7 @@
     </div>
   </div>
 
-  {#if groups.length || seenBefore.length || missing.length || failed.length || unsupported.length || clock.length}
+  {#if groups.length || seenBefore.length || missing.length || damaged.length || failed.length || unsupported.length || clock.length}
     <div class="sec"><h2><Icon name="list" />Details</h2></div>
     <div class="card flush dcard">
       {#if groups.length}
@@ -252,6 +254,15 @@
           </details>
           {#if act}<div class="ract inrow" use:reserve>{@render reimportMissing()}</div>{/if}
         </div>
+      {/if}
+      {#if damaged.length}
+        <details open>
+          <summary>{@render chev()}<span class="t bad">{damagedCopies(damaged.length, ingest.damaged_missing)}</span></summary>
+          <div class="dbody">
+            <p class="muted small">{damaged.length === 1 ? 'Its' : 'Their'} contents changed since the import, and SD2NAS knows of no healthy copy in the archive, so this card may hold the only good {damaged.length === 1 ? 'one' : 'ones'}. The card isn't safe to format until you restore a healthy copy{#if (ingest.damaged_missing ?? 0) < damaged.length}, or accept the change{/if}.{#if ingest.damaged_missing}{' '}If the card still has a good one, import it again, then re-import the missing files.{/if}{' '}<a href="/archive/checks/silent_damage">Silent damage</a> says how.</p>
+            {@render fileList(damaged, damagedRow)}
+          </div>
+        </details>
       {/if}
       {#if failed.length}
         <details open>

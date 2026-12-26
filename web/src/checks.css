@@ -110,6 +110,7 @@ table.cams .st.ok { color: var(--ok); }
 /* Copies with different names (two in one folder): the file name on its own line under its muted folder. */
 .copies.named { row-gap: 6px; }
 .copy .fn { display: block; color: var(--text); }
+.copy .dmg { display: block; width: max-content; margin-bottom: 4px; font: 12px/1.4 var(--sans); color: var(--bad); }
 .copy .pill { text-align: center; }
 .review .head .headact { display: flex; align-items: center; gap: 8px; flex: none; }
 .review .head .headact select { width: auto; min-width: 0; }
@@ -119,6 +120,17 @@ table.cams .st.ok { color: var(--ok); }
 .bgrid .rthumb { width: 72px; }
 .bgrid .file { display: flex; flex-direction: column; gap: 1px; padding: 8px 0; }
 .bgrid .file .mono { margin-left: 4px; }
+
+/* Silent damage: one row per file, its copies beside it. */
+.sgrid { grid-template-columns: var(--hit) 72px minmax(0, 1fr) minmax(0, 1.2fr) 110px; align-items: start; padding-top: 8px; padding-bottom: 8px; }
+.sgrid .rthumb { width: 72px; margin-top: 2px; }
+.sgrid .lpick { align-self: start; }
+.sgrid .file { display: flex; flex-direction: column; gap: 1px; }
+.states { display: grid; row-gap: 6px; list-style: none; margin: 0; padding: 0; }
+.state { display: grid; grid-template-columns: 84px minmax(0, 1fr); column-gap: 10px; align-items: baseline; }
+.state .pill { justify-self: start; }
+.state .p { overflow-wrap: anywhere; }
+.state .again { display: block; }
 
 /* The Fixed tab: one card, a row per change, Revert at the end. */
 .card-row.fixed { grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; padding: 10px 16px; }
@@ -162,6 +174,10 @@ table.cams .st.ok { color: var(--ok); }
   .review .card-row .end { justify-content: flex-start; justify-self: start; }
   .review .card-row .end .rowact { padding-left: 0; }
   .dupgrid .file, .bgrid .file { padding: 0; }
+  .sgrid { grid-template-columns: var(--hit) 64px minmax(0, 1fr); row-gap: 4px; padding-top: 8px; padding-bottom: 8px; align-items: start; }
+  .sgrid > :nth-child(n+3) { grid-column: 3; }
+  .sgrid .rthumb { width: 64px; margin-top: 0; }
+  .sgrid .states { grid-column: 2 / -1; margin-top: 4px; }
   /* Exact duplicates: the copies take the thumbnail column too, so folder and file names wrap less; the select column stays clear. */
   .dupgrid .copycol { grid-column: 2 / -1; }
   .bgrid .file .mono { display: block; margin-left: 0; }

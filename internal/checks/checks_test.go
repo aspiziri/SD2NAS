@@ -320,9 +320,8 @@ func TestBrokenFilesQuarantineAndPurge(t *testing.T) {
 	if err != nil || plan.Purgeable != 1 || len(plan.KeptGone) != 0 || plan.Bytes != int64(len(pic)-2) {
 		t.Fatalf("plan = %+v, %v", plan, err)
 	}
-	res, err = e.s.Purge(ctx, []int64{files[0].ID})
-	if err != nil || res.Done != 1 || len(res.Left) != 0 {
-		t.Fatalf("purge = %+v, %v", res, err)
+	if res := e.purge([]int64{files[0].ID}); res.Done != 1 || len(res.Left) != 0 {
+		t.Fatalf("purge = %+v", res)
 	}
 	if e.exists(files[0].QPath) || !slices.Equal(e.gone, []string{cut}) {
 		t.Fatalf("the file is still there, or its thumbnails weren't dropped (%v)", e.gone)
@@ -365,9 +364,8 @@ func TestPurgeLeavesOutFilesWhoseKeptCopyIsGone(t *testing.T) {
 	if err != nil || plan.Purgeable != 1 || len(plan.KeptGone) != 1 || plan.KeptGone[0].SHA256 != sha {
 		t.Fatalf("plan = %+v, %v", plan, err)
 	}
-	res, err := e.s.Purge(ctx, ids)
-	if err != nil || res.Done != 1 || len(res.Left) != 1 || res.Left[0].Reason != whyKeptGone {
-		t.Fatalf("purge = %+v, %v", res, err)
+	if res := e.purge(ids); res.Done != 1 || len(res.Left) != 1 || res.Left[0].Reason != whyKeptGone {
+		t.Fatalf("purge = %+v", res)
 	}
 	left, _ := e.db.QuarantineFiles(ctx)
 	if len(left) != 1 || left[0].SHA256 != sha || !e.exists(left[0].QPath) {

@@ -14,13 +14,14 @@
   import {
     CHECKS, checkTitle, checkState, progressPercent, runProblem, groupByFolder, defaultKeep, removals, removalBytes,
     removalCount, actionToast, localDay, leadOf, handledCount, changeToast, bare, setDatePick, setDateNote, changeFindings, revertSteps,
-    openGroups, handledLine, reviewPhotos, photoKey, dirOf,
+    openGroups, handledLine, reviewPhotos, photoKey, dirOf, emptyLine, unreadLine, problemClass,
   } from '../lib/checks.js';
   import SelectionBar from '../components/SelectionBar.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Lightbox from '../components/Lightbox.svelte';
   import DuplicatesList from '../components/review/DuplicatesList.svelte';
   import BrokenList from '../components/review/BrokenList.svelte';
+  import SilentList from '../components/review/SilentList.svelte';
   import PairsList from '../components/review/PairsList.svelte';
   import DatesList from '../components/review/DatesList.svelte';
   import StrayList from '../components/review/StrayList.svelte';
@@ -296,13 +297,13 @@
     </div>
   </div>
   <p class="sub">
-    {#if sum?.last}
+    {#if sum?.last || sum?.open}
       {#if jumps.length}
         {plural(sum.open, ...meta.unit)}:{' '}{#each jumps as x, i (x.key)}{#if i}{' · '}{/if}<a class="jump" href="#grp-{x.key}" onclick={(e) => jump(e, x.key)}>{x.title}&nbsp;{formatCount(x.n)}</a>{/each}
       {:else}
         {meta.summary ? meta.summary(sum, all) : plural(sum.open, ...meta.unit)}
       {/if}
-      · last run {formatWhen(sum.last.finished_at)}
+      · {sum.last ? `last run ${formatWhen(sum.last.finished_at)}` : 'not run yet'}
     {:else}
       This check hasn't run yet.
     {/if}
@@ -331,7 +332,8 @@
   {#if running}
     <div class="note">This check is running{progressPercent(running) !== null ? ` (${progressPercent(running)}%)` : ''}. The list below is from the last run and refreshes when it finishes.</div>
   {/if}
-  {#if problem}<div class="note bad">{problem}</div>{/if}
+  {#if problem}<div class="note {problemClass(sum)}">{problem}</div>{/if}
+  {#if unreadLine(sum)}<div class="note warn">{unreadLine(sum)}</div>{/if}
   {#if error && !gone}<div class="note bad" role="alert">{data ? "Couldn't refresh the list: " : ''}{error}</div>{/if}
 
   <!-- The views of the list (Tidy 2.2): tabs, with the selection prompt and Select all on the
@@ -376,7 +378,7 @@
         {#if sum.dismissed}<button class="btn" onclick={() => (chip = 'dismissed')}>See dismissed →</button>{/if}
       {:else}
         <h2>{meta.empty}</h2>
-        <p class="muted">Last run {formatWhen(sum.last.finished_at)} checked {plural(sum.last.checked, 'file', 'files')}.</p>
+        <p class="muted">{emptyLine(sum)}</p>
       {/if}
     </div>
   {:else if shownChip === 'fixed'}
@@ -409,6 +411,8 @@
         <DuplicatesList {groups} {selected} {keep} ontoggle={toggle} onselect={setSelected} onkeep={setKeep} onkeeps={setKeeps} onview={view} />
       {:else if id === 'broken'}
         <BrokenList findings={shown} {selected} ontoggle={toggle} onview={view} />
+      {:else if id === 'silent_damage'}
+        <SilentList findings={shown} {selected} ontoggle={toggle} onview={view} />
       {:else if id === 'bad_dates'}
         <DatesList {groups} {selected} ontoggle={toggle} onselect={setSelected} ondismiss={shownChip === 'dismissed' ? null : dismissIds}
           onopen={shownChip === 'dismissed' ? openIds : null} onsetdate={setDate ? openSetDate : null} onview={view} bind:folded />

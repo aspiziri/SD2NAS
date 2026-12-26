@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { plural, joinList, describeError, rescanSummary, promoteSummary, promoteToast, promoteStates, missingCopies, waitingText, copyDetail, shiftSummary, monthSummary, lostTitles, toastLife } from './messages.js';
+import { plural, joinList, describeError, rescanSummary, promoteSummary, promoteToast, promoteStates, missingCopies, damagedCopies, waitingText, copyDetail, shiftSummary, monthSummary, lostTitles, toastLife } from './messages.js';
 import { ApiError } from './api.js';
 
 const scan = (o) => ({ adopted_folders: 0, added_files: 0, moved_files: 0, restored_files: 0, culled_files: 0, removed_folders: 0,
@@ -94,6 +94,12 @@ test('promoteToast', () => {
   assert.equal(promoteToast(two, undefined), 'Promoting 2 folders…');
   assert.equal(promoteToast(one, { running: { id: 1 }, queued: [] }), 'Queued: 1 folder waits for the promote ahead of it.');
   assert.equal(promoteToast(two, { running: null, queued: [{ id: 1 }] }), 'Queued: 2 folders wait for the promote ahead of them.');
+});
+
+test('damagedCopies', () => {
+  assert.equal(damagedCopies(1), '1 archive file is damaged');
+  assert.equal(damagedCopies(3, 1), '3 archive files are damaged or missing');
+  assert.equal(damagedCopies(1, 1), '1 damaged archive file is missing');
 });
 
 test('missingCopies', () => {

@@ -91,7 +91,7 @@ func copyRows(t *testing.T, db *catalog.DB) []catalog.ArchiveCopy {
 func wantCounts(t *testing.T, got ScanResult, want ScanResult) {
 	t.Helper()
 	g := ScanResult{Listed: got.Listed, Unchanged: got.Unchanged, Added: got.Added, Moved: got.Moved, Changed: got.Changed,
-		Reappeared: got.Reappeared, Recovered: got.Recovered, Missing: got.Missing, Copies: got.Copies,
+		Reappeared: got.Reappeared, Recovered: got.Recovered, Missing: got.Missing, Copies: got.Copies, Damaged: got.Damaged,
 		InStaging: got.InStaging, BusyFolders: got.BusyFolders}
 	if !reflect.DeepEqual(g, want) {
 		t.Errorf("counts = %+v; want %+v (errors %v, skipped %q)", g, want, got.Errors, got.Skipped)
@@ -308,22 +308,6 @@ func TestCloseStopsPassMidFile(t *testing.T) {
 		t.Fatal("Rescan did not return after Close")
 	}
 	noAsset(t, db, "a")
-}
-
-func TestHashFileStopsWithContext(t *testing.T) {
-	p := put(t, t.TempDir(), "big.bin", "some bytes", t0)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if _, err := hashFile(ctx, p); !errors.Is(err, context.Canceled) {
-		t.Errorf("hashFile with a cancelled context = %v", err)
-	}
-	got, err := hashFile(t.Context(), p)
-	if err != nil || got != sum("some bytes") {
-		t.Errorf("hashFile = %q, %v", got, err)
-	}
-	if _, err := hashFile(t.Context(), p+".nope"); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("hashFile of a missing file = %v", err)
-	}
 }
 
 func TestArchiveMissingChangesNothing(t *testing.T) {

@@ -108,6 +108,7 @@ type file struct {
 	kind        media.Kind
 	sha, fp     string                // known content (a copy whose size and time match, or a move by fingerprint) / after reading
 	editedFrom  *catalog.ArchiveEntry // the archived content this path held (its size or time changed, or a re-index)
+	full        bool                  // sha was read from the whole file, not taken from the catalog
 }
 
 // sizeTime is a file's size and modified time (UnixNano); a move keeps both.
@@ -135,6 +136,7 @@ type scan struct {
 	unread     map[sizeTime]bool               // size and listed time of files left unresolved though still there (held, unreadable, changing)
 	unreadAt   map[string]bool                 // their rel_paths
 	changed    []file
+	damage     map[string]catalog.ArchiveDamage // by rel_path: known silent damage, live or not
 }
 
 // newScan builds the pass state; settings are read once, at the start of a pass.
@@ -151,7 +153,8 @@ func (s *Service) newScan(ctx context.Context, set catalog.Settings, r *ScanResu
 		dbctx:  context.WithoutCancel(ctx),
 		byPath: map[string]catalog.ArchiveEntry{}, bySHA: map[string]catalog.ArchiveEntry{},
 		copies: map[string]catalog.ArchiveCopy{}, keepCopy: map[string]bool{}, seenCopies: map[string]catalog.ArchiveCopy{},
-		seen: map[string]bool{}, readOther: map[string]bool{}, unread: map[sizeTime]bool{}, unreadAt: map[string]bool{}}, nil
+		seen: map[string]bool{}, readOther: map[string]bool{}, unread: map[sizeTime]bool{}, unreadAt: map[string]bool{},
+		damage: map[string]catalog.ArchiveDamage{}}, nil
 }
 
 // held reports whether a promote is writing into directory rel.
