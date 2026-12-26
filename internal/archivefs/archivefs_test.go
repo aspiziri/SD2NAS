@@ -267,7 +267,8 @@ func TestFoldersItMade(t *testing.T) {
 	e.write("Staging/c.JPG")
 	e.must(e.fs.MkdirAll(e.abs("Archive/2019")))
 	e.must(e.fs.MkdirAll(e.abs("Archive/2019/S/Capture")))
-	e.must(e.fs.Rename(e.abs("Staging/c.JPG"), e.abs("Archive/2019/S/c.JPG"))) // Capture stayed empty
+	e.must(os.Remove(e.abs("Archive/2019/S/Capture"))) // the photo meant for it failed
+	e.must(e.fs.Rename(e.abs("Staging/c.JPG"), e.abs("Archive/2019/S/c.JPG")))
 
 	e.must(e.fs.MoveInto(e.abs("Archive/2019/S/c.JPG"), e.abs("Quarantine/c.JPG")), os.Mkdir(e.abs("Archive/2019/share"), 0o755))
 	e.index("Archive/2019/share/d.JPG", catalog.StateArchived)
