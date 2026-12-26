@@ -245,6 +245,7 @@ export function statusPill(st, sum) {
   if (unfinished(sum)) return { text: `${coveragePercent(sum)}% checked`, cls: '' };
   if (sum.open > 0) return { text: `${formatCount(sum.open)} open`, cls: openClass(sum) };
   if (!sum.last) return { text: 'Not run yet', cls: '' };
+  if (sum.last.error && !sum.last.stopped) return { text: 'Last run failed', cls: 'bad' };
   if (skipped(sum)) return { text: `${formatCount(skipped(sum))} skipped`, cls: 'warn' };
   return { text: `✓ ${nothingFound(sum)}`, cls: 'ok' };
 }

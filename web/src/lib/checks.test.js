@@ -743,3 +743,16 @@ test('damaged pictures: skipped photos never look like a clean run', () => {
   assert.equal(statusPill({}, skip(9, 10, 1, { open: 2 })).text, '2 open');
   assert.equal(unreadLine(skip(10, 10, 0)), '');
 });
+
+test('a run that failed never shows a green pill', () => {
+  const failed = { finished_at: '2026-12-26T10:00:00Z', checked: 0, error: 'the cache folder is missing' };
+  for (const id of ['damaged_pictures', 'silent_damage', 'broken', 'duplicates']) {
+    const sum = { id, open: 0, dismissed: 0, last: failed };
+    assert.deepEqual(statusPill({}, sum), { text: 'Last run failed', cls: 'bad' });
+    // What an earlier run found is still worth more.
+    assert.equal(statusPill({}, { ...sum, open: 3 }).text, '3 open');
+    assert.equal(statusPill({}, { ...sum, last: { ...failed, error: '' } }).cls, 'ok');
+  }
+  // After an outage that ended the run.
+  assert.equal(statusPill({}, pictures(0, 14, failed, { coverage: { files: 14, checked: 0, skipped: 10, disk: 10 } })).text, 'Last run failed');
+});
