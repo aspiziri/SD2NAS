@@ -52,7 +52,9 @@ func newFullServer(t *testing.T) fullServer {
 	})
 	discard := slog.New(slog.DiscardHandler)
 	locks := staging.NewLocks()
-	runner := ingest.NewRunner(ingest.Config{Catalog: db, PhotosRoot: photos, FreeSpace: plenty, Log: discard, Locks: locks})
+	var idx *indexer.Service // built below, before any import
+	runner := ingest.NewRunner(ingest.Config{Catalog: db, PhotosRoot: photos, FreeSpace: plenty, Log: discard, Locks: locks,
+		OutOfSight: func(ctx context.Context, a catalog.Asset) (bool, error) { return idx.OutOfSight(ctx, a) }})
 	m := ingest.NewManager(runner, cards)
 	m.Start()
 	t.Cleanup(func() {
@@ -82,7 +84,7 @@ func newFullServer(t *testing.T) fullServer {
 	s.MountThumbs(db, cache, photos)
 	busy := new(atomic.Bool)
 	f := fullServer{s: s, card: card, photos: photos, config: config, db: db, cache: cache, locks: locks, svc: svc, mgr: m, busy: busy}
-	idx, err := indexer.New(indexer.Config{DB: db, PhotosRoot: photos, Locks: locks, Log: discard, Busy: busy.Load})
+	idx, err = indexer.New(indexer.Config{DB: db, PhotosRoot: photos, Locks: locks, Log: discard, Busy: busy.Load})
 	if err != nil {
 		t.Fatal(err)
 	}

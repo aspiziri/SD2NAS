@@ -715,6 +715,7 @@ func TestSessionRenamedByHand(t *testing.T) {
 
 func TestMovedAndChangedIsNewPlusMissing(t *testing.T) {
 	s, db, photos := setup(t)
+	notEmpty(t, photos, "Archive/T/Capture")
 	put(t, photos, "Archive/T/Capture/b.ARW", "bravo", t0)
 	rescan(t, s)
 	remove(t, photos, "Archive/T/Capture/b.ARW")
@@ -801,6 +802,7 @@ func TestChangedToKnownContent(t *testing.T) {
 
 func TestDuplicateRecordedAsCopy(t *testing.T) {
 	s, db, photos := setup(t)
+	notEmpty(t, photos, "Archive/T")
 	put(t, photos, "Archive/T/a.JPG", "dup", t0)
 	put(t, photos, "Archive/T/b.JPG", "dup", t0)
 	r := rescan(t, s)
@@ -1044,6 +1046,7 @@ func TestGoneFileMarkedMissing(t *testing.T) {
 
 func TestMissingReappears(t *testing.T) {
 	s, db, photos := setup(t)
+	notEmpty(t, photos, "Archive/T")
 	put(t, photos, "Archive/T/a.JPG", "alpha", t0)
 	rescan(t, s)
 	remove(t, photos, "Archive/T/a.JPG")
@@ -1074,6 +1077,7 @@ func TestMissingReappears(t *testing.T) {
 
 func TestArchiveVanishesBeforeMissing(t *testing.T) {
 	s, db, photos := setup(t)
+	notEmpty(t, photos, "Archive/T")
 	put(t, photos, "Archive/T/a.JPG", "alpha", t0)
 	put(t, photos, "Archive/T/b.JPG", "bravo", t0)
 	rescan(t, s)
@@ -1132,9 +1136,7 @@ func TestStoppedPassMarksNothingMissing(t *testing.T) {
 
 func TestSkippedRowsNeverMissing(t *testing.T) {
 	s, db, photos := setup(t)
-	if err := os.MkdirAll(filepath.Join(photos, "Archive", "S"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	notEmpty(t, photos, "Archive/S")
 	kept := map[string]string{"Archive/S/Output/x.JPG": "x", "Archive/S/Capture/CaptureOne/y.JPG": "y", "Archive/S/@eaDir/z.JPG": "z"}
 	for rel, c := range kept {
 		archivedRow(t, db, rel, c)
@@ -1387,6 +1389,7 @@ func holdAfterListing(s *Service, locks *fakeLocks, name string) (restore func()
 func TestHeldCopyKeepsRowAndPrimary(t *testing.T) {
 	t.Run("untouched copy, re-index", func(t *testing.T) {
 		s, db, photos := setup(t)
+		notEmpty(t, photos, "Archive/S1")
 		locks := newFakeLocks()
 		s.locks = locks
 		put(t, photos, "Archive/S1/a.JPG", "dup", t0)
@@ -1413,6 +1416,7 @@ func TestHeldCopyKeepsRowAndPrimary(t *testing.T) {
 	})
 	t.Run("touched copy", func(t *testing.T) {
 		s, db, photos := setup(t)
+		notEmpty(t, photos, "Archive/S1")
 		locks := newFakeLocks()
 		s.locks = locks
 		put(t, photos, "Archive/S1/a.JPG", "dup", t0)

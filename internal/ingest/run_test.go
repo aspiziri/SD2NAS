@@ -2,13 +2,17 @@ package ingest
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -259,6 +263,42 @@ func TestRunMissingBlocksSafeToFormat(t *testing.T) {
 		out := e.run(t, card)
 		wantDone(t, out, catalog.Counts{Seen: 1, SeenBefore: 1}, true)
 		wantStaged(t, e)
+	})
+	t.Run("archived, but out of sight", func(t *testing.T) {
+		for _, verify := range []string{"quick", "full"} {
+			e := newEnv(t)
+			if err := e.cat.SetSetting(t.Context(), catalog.KeyVerifyKnown, verify); err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex // files are classified in parallel
+			var asked []string
+			var fail error
+			e.r.cfg.OutOfSight = func(_ context.Context, a catalog.Asset) (bool, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				asked = append(asked, a.RelPath)
+				return a.RelPath == "Archive/Share/1.JPG", fail
+			}
+			for i, rel := range []string{"Archive/Share/1.JPG", "Archive/2.JPG"} {
+				p := writeJPEG(t, e.cards, fmt.Sprintf("DCIM/100MSDCF/DSC0000%d.JPG", i+1), mt.ExifSpec{DateTimeOriginal: fmt.Sprintf("2025:06:01 10:00:0%d", i)})
+				a := catalog.Asset{SHA256: mustHash(t, p), Size: mustSize(t, p), Kind: media.KindImage, State: catalog.StateArchived,
+					RelPath: rel, UpdatedAt: testNow}
+				if err := e.cat.InsertAsset(t.Context(), a, mustFP(t, p)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out := e.run(t, e.cards)
+			wantDone(t, out, catalog.Counts{Seen: 2, InArchive: 1, Missing: 1}, false)
+			wantStaged(t, e) // known, so not copied again
+			if f := e.files(t, out.ID)["DCIM/100MSDCF/DSC00001.JPG"]; f.Outcome != catalog.OutcomeMissing || f.RelPath != "Archive/Share/1.JPG" {
+				t.Errorf("%s: row = %+v; want missing", verify, f)
+			}
+			if len(asked) == 0 {
+				t.Errorf("%s: never asked", verify)
+			}
+			fail = errors.New("no such disk") // when it can't tell, the card isn't safe either
+			wantDone(t, e.run(t, e.cards), catalog.Counts{Seen: 2, Failed: 2}, false)
+		}
 	})
 	t.Run("archived wins", func(t *testing.T) {
 		e := newEnv(t)

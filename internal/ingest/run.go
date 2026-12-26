@@ -32,6 +32,10 @@ type Config struct {
 	FreeSpace  func(path string) (uint64, error) // nil: FreeSpace
 	Log        *slog.Logger                      // nil: slog.Default()
 	Locks      *staging.Locks                    // folder locks shared with staging operations; nil: a private set
+	// OutOfSight reports whether an archived asset can't be found right now
+	// (its share isn't mounted, say): the card's file then counts as missing
+	// from the archive. It's called from several goroutines. nil: never.
+	OutOfSight func(context.Context, catalog.Asset) (bool, error)
 }
 
 // Runner imports cards into Staging.
@@ -346,6 +350,22 @@ func knownOutcome(s catalog.AssetState) (catalog.Outcome, error) {
 	return "", fmt.Errorf("catalog asset has unknown state %q", s)
 }
 
+// inView is a as this import must take it: an archived asset that is out of
+// sight counts as missing, so its card isn't called safe to format.
+func (j *ingestRun) inView(a catalog.Asset) (catalog.Asset, error) {
+	if j.r.cfg.OutOfSight == nil || a.State != catalog.StateArchived {
+		return a, nil
+	}
+	gone, err := j.r.cfg.OutOfSight(j.dbctx, a)
+	if err != nil {
+		return a, fmt.Errorf("look for the archive copy: %w", err)
+	}
+	if gone {
+		a.State = catalog.StateMissing
+	}
+	return a, nil
+}
+
 // classifyRecovered is classifyOne with a panic turned into a failed file:
 // a panic on a classify goroutine can't reach the worker's recover and
 // would end the process (Decision 12).
@@ -370,6 +390,10 @@ func (j *ingestRun) classifyOne(f CardFile) classified {
 	// file's content as far as classifying can tell, so a restore request
 	// for it makes the file new (importOne checks the copy's hash).
 	known := func(a catalog.Asset, mayRestore bool) classified {
+		a, err := j.inView(a)
+		if err != nil {
+			return fail(err)
+		}
 		if mayRestore && a.State == catalog.StateMissing && j.restore[a.SHA256] {
 			c.outcome = catalog.OutcomeNew
 			return c
@@ -400,6 +424,9 @@ func (j *ingestRun) classifyOne(f CardFile) classified {
 	if j.settings.VerifyKnown != catalog.VerifyFull {
 		best, bestRank := matches[0], 0
 		for i, a := range matches {
+			if a, err = j.inView(a); err != nil {
+				return fail(err)
+			}
 			rank, err := stateRank(a.State)
 			if err != nil {
 				return fail(err)
@@ -779,6 +806,10 @@ func (j *ingestRun) dropCopy(f newFile, dst, rel string, a catalog.Asset) fileRe
 }
 
 func (j *ingestRun) knownResult(f newFile, a catalog.Asset) fileResult {
+	a, err := j.inView(a)
+	if err != nil {
+		return fileResult{row: failedRow(f, err)}
+	}
 	row, err := knownRow(f, a)
 	if err != nil {
 		return fileResult{row: failedRow(f, err)}

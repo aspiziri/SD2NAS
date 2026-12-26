@@ -82,6 +82,11 @@ type scan struct {
 	unreadAt   map[string]bool                 // their rel_paths
 	changed    []file
 	damage     map[string]catalog.ArchiveDamage // by rel_path: known silent damage, live or not
+
+	confirmed string              // the empty folder whose files the owner says are gone; "" = none
+	dirs      map[string]dirState // what lookIn found, by folder
+	heldAt    map[string]bool     // rel_paths of rows and copies left alone because their folder is empty
+	heldSHA   map[string]bool     // their content
 }
 
 // newScan builds the pass state; settings are read once, at the start of a pass.
@@ -99,7 +104,8 @@ func (s *Service) newScan(ctx context.Context, set catalog.Settings, r *ScanResu
 		byPath: map[string]catalog.ArchiveEntry{}, bySHA: map[string]catalog.ArchiveEntry{},
 		copies: map[string]catalog.ArchiveCopy{}, keepCopy: map[string]bool{}, seenCopies: map[string]catalog.ArchiveCopy{},
 		seen: map[string]bool{}, readOther: map[string]bool{}, unread: map[sizeTime]bool{}, unreadAt: map[string]bool{},
-		damage: map[string]catalog.ArchiveDamage{}}, nil
+		damage: map[string]catalog.ArchiveDamage{},
+		dirs:   map[string]dirState{}, heldAt: map[string]bool{}, heldSHA: map[string]bool{}}, nil
 }
 
 // held reports whether a promote is writing into directory rel.

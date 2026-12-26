@@ -77,7 +77,8 @@ func (s *Service) runPass(ctx context.Context, trigger string, full bool) (ScanR
 	}
 	s.progress(true, func(p *Progress) { p.Phase, p.Full = PhaseListing, full })
 
-	r := ScanResult{Trigger: trigger, Full: full, StartedAt: started, Errors: []string{}}
+	r := ScanResult{Trigger: trigger, Full: full, StartedAt: started, Errors: []string{},
+		Empty: s.lastEmpty()} // until this pass has looked for itself (check)
 	err = s.scanArchive(ctx, &r, rereadBefore)
 	r.FinishedAt = s.now()
 	if err != nil {
@@ -106,7 +107,7 @@ func (s *Service) runPass(ctx context.Context, trigger string, full bool) (ScanR
 	s.endPass(&last)
 	s.log.Info("archive scan", "trigger", trigger, "full", full, "stopped", r.Stopped, "skipped", r.Skipped,
 		"listed", r.Listed, "unchanged", r.Unchanged, "added", r.Added, "moved", r.Moved, "changed", r.Changed,
-		"reappeared", r.Reappeared, "recovered", r.Recovered, "missing", r.Missing, "copies", r.Copies, "damaged", r.Damaged,
+		"reappeared", r.Reappeared, "recovered", r.Recovered, "missing", r.Missing, "empty_folders", len(r.Empty), "copies", r.Copies, "damaged", r.Damaged,
 		"in_staging", r.InStaging, "busy_folders", r.BusyFolders,
 		"problems", len(r.Errors)+r.ErrorsOmitted)
 	return r, err
@@ -126,6 +127,7 @@ func (s *Service) scanArchive(ctx context.Context, r *ScanResult, rereadBefore t
 		return err
 	}
 	sc.rereadBefore = rereadBefore
+	sc.confirmed = s.takeConfirmed()
 	return sc.run()
 }
 
@@ -292,7 +294,8 @@ func (sc *scan) run() error {
 // row not seen this pass moves to a copy of its content seen this pass, or is
 // marked missing after its path and Archive/ are checked once more. Copy rows
 // the pass did not confirm are then dropped. Rows the listing could not see
-// (skip rules, held or unreadable folders) are left alone.
+// (skip rules, held or unreadable folders) are left alone, and so are those
+// whose folder is suddenly empty (holdBack).
 func (sc *scan) check() error {
 	s, r, db := sc.s, sc.r, sc.s.db
 	var rows []catalog.ArchiveEntry
@@ -304,9 +307,13 @@ func (sc *scan) check() error {
 	slices.SortFunc(rows, func(a, b catalog.ArchiveEntry) int {
 		return cmp.Or(strings.Compare(a.RelPath, b.RelPath), strings.Compare(a.SHA256, b.SHA256))
 	})
+	sc.holdBack(rows)
 	for _, e := range rows {
 		if err := sc.wait(); err != nil {
 			return err
+		}
+		if sc.heldAt[e.RelPath] {
+			continue
 		}
 		if c, ok := sc.seenCopies[e.SHA256]; ok {
 			err := db.SetArchivePath(sc.dbctx, e.SHA256, c.RelPath, c.Mtime, s.now())
@@ -328,6 +335,9 @@ func (sc *scan) check() error {
 		}
 		if sc.unread[sizeTime{e.Size, e.Mtime}] || s.held(e.RelPath) {
 			continue // it may be a file this pass could not read: the next pass looks again
+		}
+		if sc.heldSHA[e.SHA256] {
+			continue // a copy of it is in a folder that is empty right now
 		}
 		if h := s.beforeMissing; h != nil {
 			h(e.RelPath)
@@ -363,7 +373,7 @@ func (sc *scan) check() error {
 
 	// keepCopy holds every copy seen this pass, including those just made primary.
 	for _, rel := range slices.Sorted(maps.Keys(sc.copies)) {
-		if sc.keepCopy[rel] || sc.unreadAt[rel] || !sc.inScope(rel) {
+		if sc.keepCopy[rel] || sc.unreadAt[rel] || sc.heldAt[rel] || !sc.inScope(rel) {
 			continue
 		}
 		if err := db.DeleteArchiveCopy(sc.dbctx, rel); err != nil {

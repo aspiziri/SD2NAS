@@ -182,7 +182,15 @@ func run(log *slog.Logger) error {
 			}
 		}()
 		locks := staging.NewLocks() // shared: imports and staging operations lock the same folders
-		mgr = ingest.NewManager(ingest.NewRunner(ingest.Config{Catalog: db, PhotosRoot: cfg.Photos, Log: log, Locks: locks}), cfg.Cards)
+		// Built below; no import runs before it is.
+		var idxRef atomic.Pointer[indexer.Service]
+		mgr = ingest.NewManager(ingest.NewRunner(ingest.Config{Catalog: db, PhotosRoot: cfg.Photos, Log: log, Locks: locks,
+			OutOfSight: func(ctx context.Context, a catalog.Asset) (bool, error) {
+				if idx := idxRef.Load(); idx != nil {
+					return idx.OutOfSight(ctx, a)
+				}
+				return false, nil
+			}}), cfg.Cards)
 		if err := mgr.Recover(ctx); err != nil {
 			log.Error("startup recovery failed", "err", err)
 			srv.AddProblem("startup recovery: " + err.Error())
@@ -244,6 +252,7 @@ func run(log *slog.Logger) error {
 			log.Error("archive indexer unavailable", "err", idxErr)
 			srv.AddProblem("archive indexer: " + idxErr.Error())
 		} else {
+			idxRef.Store(idx)
 			// MYPR-586: changes to the archive (a folder rename from
 			// Folder/date mismatch), behind the "Let SD2NAS change the
 			// archive" switch. A change takes the same folder locks as a
