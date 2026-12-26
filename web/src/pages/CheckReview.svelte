@@ -14,7 +14,7 @@
   import {
     CHECKS, checkTitle, checkState, progressPercent, runProblem, groupByFolder, defaultKeep, removals, removalBytes,
     removalCount, actionToast, localDay, leadOf, handledCount, changeToast, bare, setDatePick, setDateNote, changeFindings, revertSteps,
-    openGroups, handledLine, reviewPhotos, photoKey, dirOf, emptyLine, emptyTitle, unreadLine, problemClass, runLabel, coverageLine, uncheckedLine,
+    openGroups, handledLine, reviewPhotos, photoKey, dirOf, emptyLine, emptyTitle, noVerdict, unreadLine, problemClass, runLabel, coverageLine, uncheckedLine,
   } from '../lib/checks.js';
   import SelectionBar from '../components/SelectionBar.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -297,7 +297,9 @@
     </div>
   </div>
   <p class="sub">
-    {#if sum?.last || sum?.open}
+    {#if sum && !sum.open && noVerdict(sum)}
+      {noVerdict(sum)} {formatWhen(sum.last.finished_at)}
+    {:else if sum?.last || sum?.open}
       {#if jumps.length}
         {plural(sum.open, ...meta.unit)}:{' '}{#each jumps as x, i (x.key)}{#if i}{' · '}{/if}<a class="jump" href="#grp-{x.key}" onclick={(e) => jump(e, x.key)}>{x.title}&nbsp;{formatCount(x.n)}</a>{/each}
       {:else}
@@ -366,7 +368,7 @@
   {:else if shown.length === 0}
     <div class="waiting">
       {#if running && meta.resumes && !sum?.open}
-        <h2>{emptyTitle(sum)}</h2>
+        <h2>{emptyTitle(sum, true)}</h2>
       {:else if shownChip === 'possible' && sum?.open > 0}
         <h2>Nothing possible</h2>
         <p class="muted">What is open is listed under Open.</p>

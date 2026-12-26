@@ -5,7 +5,7 @@ import {
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, copyLines, removals, removalBytes, removalCount,
   checkSections, orderedChecks, openGroups, handledLine, strayOff, strayFits, strayWhere, mediaNoun, brokenLabel, ingestLine, purgeTitle, purgeButton, purgeNotes, purgeToast, purgeLeft, actionToast, nightlyLine, damagedOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
   mismatchOff, folderWindow, cameraMatches, reviewPhotos, photoKey, SILENT_GROUPS, silentGroups, silentCopies, silentFound, coverageLine, coveragePercent, emptyLine, unreadLine, problemClass,
-  problemPill, runLabel, longRunNote, uncheckedLine, emptyTitle,
+  problemPill, runLabel, longRunNote, uncheckedLine, emptyTitle, noVerdict,
 } from './checks.js';
 
 const last = { finished_at: '2026-12-08T03:21:00Z', found: 1 };
@@ -744,15 +744,40 @@ test('damaged pictures: skipped photos never look like a clean run', () => {
   assert.equal(unreadLine(skip(10, 10, 0)), '');
 });
 
-test('a run that failed never shows a green pill', () => {
+test('a run that failed never says nothing was found', () => {
   const failed = { finished_at: '2026-12-26T10:00:00Z', checked: 0, error: 'the cache folder is missing' };
   for (const id of ['damaged_pictures', 'silent_damage', 'broken', 'duplicates']) {
     const sum = { id, open: 0, dismissed: 0, last: failed };
     assert.deepEqual(statusPill({}, sum), { text: 'Last run failed', cls: 'bad' });
+    assert.deepEqual([countLabel(sum), countClass(sum)], ['Last run failed', 'bad']); // the Archive page's row
     // What an earlier run found is still worth more.
+    assert.match(countLabel({ ...sum, open: 3 }), /^3 /);
     assert.equal(statusPill({}, { ...sum, open: 3 }).text, '3 open');
     assert.equal(statusPill({}, { ...sum, last: { ...failed, error: '' } }).cls, 'ok');
+    assert.equal(emptyTitle(sum), 'The last run failed');
+    assert.equal(emptyLine(sum), 'Only a run that finishes can say whether there is anything to find.');
+    assert.doesNotMatch(emptyTitle(sum, true), /failed/); // running again
   }
   // After an outage that ended the run.
   assert.equal(statusPill({}, pictures(0, 14, failed, { coverage: { files: 14, checked: 0, skipped: 10, disk: 10 } })).text, 'Last run failed');
+});
+
+test('a run stopped before it listed anything never says nothing was found', () => {
+  const last = { finished_at: '2026-12-26T10:00:00Z', checked: 0, stopped: true, error: '' };
+  const lists = Object.keys(CHECKS).filter((id) => !['silent_damage', 'damaged_pictures'].includes(id));
+  assert.ok(lists.length >= 7);
+  for (const id of lists) {
+    const sum = { id, open: 0, dismissed: 0, last };
+    for (const s of [sum, { ...sum, last: { ...last, error: 'SD2NAS stopped before this run finished' } }]) {
+      assert.deepEqual(statusPill({}, s), { text: 'Last run stopped', cls: '' }, id);
+      assert.deepEqual([countLabel(s), countClass(s)], ['Last run stopped', 'muted'], id);
+      assert.equal(noVerdict(s), 'Last run stopped');
+      assert.equal(emptyTitle(s), 'The last run was stopped', id);
+      assert.doesNotMatch(emptyLine(s), /checked 0/, id);
+    }
+    assert.match(countLabel({ ...sum, open: 3 }), /^3 /);
+    assert.equal(noVerdict({ ...sum, last: { ...last, stopped: false } }), '');
+  }
+  // These two list what they find as they go, and count what they read.
+  assert.equal(countLabel({ id: 'silent_damage', open: 0, last, coverage: { files: 9, checked: 4 } }), 'Nothing found so far');
 });

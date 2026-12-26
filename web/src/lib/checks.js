@@ -200,20 +200,30 @@ const partly = (sum) => (sum.coverage?.checked ?? 0) < (sum.coverage?.files ?? 0
 // nothingFound words an empty result.
 const nothingFound = (sum) => (partly(sum) ? 'Nothing found so far' : 'Nothing found');
 
+// failed: the last run ended in an error, so it says nothing about the archive.
+const failed = (sum) => !!sum.last?.error && !sum.last.stopped;
+
+// cutShort: the last run was stopped before it listed anything. (What a
+// partial or resuming check found until then is listed.)
+const cutShort = (sum) => !!sum.last?.stopped && !CHECKS[sum.id]?.partial && !CHECKS[sum.id]?.resumes;
+
+// noVerdict words a last run that can't say nothing was found; '' when it can.
+export const noVerdict = (sum) => (failed(sum) ? 'Last run failed' : cutShort(sum) ? 'Last run stopped' : '');
+
 // countLabel is a summary's count as the Archive card shows it: "312 pairs",
-// "Not run yet", "Nothing found". A purge or another check can list damage
-// before Silent damage ever ran, so what is open comes first.
+// "Not run yet", "Last run failed", "Last run stopped", "Nothing found". A purge or another check
+// can list damage before Silent damage ever ran, so what is open comes first.
 export function countLabel(sum) {
   if (sum.open > 0) return plural(sum.open, ...(CHECKS[sum.id]?.unit ?? ['finding', 'findings']));
-  return sum.last ? nothingFound(sum) : 'Not run yet';
+  return noVerdict(sum) || (sum.last ? nothingFound(sum) : 'Not run yet');
 }
 
 // openClass colours what is open: red for damaged files, amber for the rest
 // and for damage that is only possible.
 const openClass = (sum) => (CHECKS[sum.id]?.bad && sum.open > (sum.possible ?? 0) ? 'bad' : 'warn');
 
-// countClass colours that count; muted when none.
-export const countClass = (sum) => (sum.open === 0 ? 'muted' : openClass(sum));
+// countClass colours that count; muted when none, unless the last run failed.
+export const countClass = (sum) => (sum.open > 0 ? openClass(sum) : failed(sum) ? 'bad' : 'muted');
 
 // photosDone is a resuming check's progress: "11,040 of 131,900 photos".
 const photosDone = (done, total) => `${formatCount(done)} of ${plural(total, 'photo', 'photos')}`;
@@ -245,7 +255,7 @@ export function statusPill(st, sum) {
   if (unfinished(sum)) return { text: `${coveragePercent(sum)}% checked`, cls: '' };
   if (sum.open > 0) return { text: `${formatCount(sum.open)} open`, cls: openClass(sum) };
   if (!sum.last) return { text: 'Not run yet', cls: '' };
-  if (sum.last.error && !sum.last.stopped) return { text: 'Last run failed', cls: 'bad' };
+  if (noVerdict(sum)) return { text: noVerdict(sum), cls: failed(sum) ? 'bad' : '' };
   if (skipped(sum)) return { text: `${formatCount(skipped(sum))} skipped`, cls: 'warn' };
   return { text: `✓ ${nothingFound(sum)}`, cls: 'ok' };
 }
@@ -291,15 +301,19 @@ export function uncheckedLine(sum) {
   return `SD2NAS can’t check ${plural(n, 'photo', 'photos')}: a format it can’t decode, more than 120 megapixels, or a decoder that took too long or stopped. The next run tries the last kind again.`;
 }
 
-// emptyTitle is a check's empty heading, "so far" while photos are left to read.
-export function emptyTitle(sum) {
+// emptyTitle is a check's empty heading, "so far" while photos are left to
+// read. While it runs (running), how the run before ended doesn't matter.
+export function emptyTitle(sum, running = false) {
   const { empty, resumes } = CHECKS[sum.id];
+  if (!running && failed(sum)) return 'The last run failed';
+  if (!running && cutShort(sum)) return 'The last run was stopped';
   return resumes && partly(sum) ? `${empty} so far` : empty;
 }
 
 // emptyLine is what the page says under that heading.
 export function emptyLine(sum) {
   const c = sum.coverage;
+  if (cutShort(sum) || (failed(sum) && !c?.checked)) return 'Only a run that finishes can say whether there is anything to find.';
   if (c && CHECKS[sum.id]?.resumes) {
     const left = c.files - c.checked;
     return `Read ${plural(c.checked - (c.unchecked ?? 0), 'photo', 'photos')} and found no damage.${left > 0 ? ` ${formatCount(left)} ${left === 1 ? 'hasn’t' : 'haven’t'} been checked yet.` : ''}`;
@@ -341,7 +355,7 @@ export function runProblem(sum) {
   const when = formatWhen(l.finished_at);
   const kept = CHECKS[sum.id]?.resumes ? ' What it has checked is kept, and the next run carries on from there.'
     : sum.open + sum.dismissed > 0 ? ' The list is from the run before.' : '';
-  if (l.error && !l.stopped) return `The last run failed at ${when}: ${l.error}${kept && !/[.?!]$/.test(l.error) ? '.' : ''}${kept}`;
+  if (failed(sum)) return `The last run failed at ${when}: ${l.error}${kept && !/[.?!]$/.test(l.error) ? '.' : ''}${kept}`;
   if (l.stopped && CHECKS[sum.id]?.resumes) return ''; // coverageLine says where it stopped
   if (l.stopped && CHECKS[sum.id]?.partial) return `The last run was stopped at ${when}. What it read is kept, and the next run carries on from there.`;
   if (l.stopped) return `The last run was stopped at ${when}.${kept}`;
