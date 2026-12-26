@@ -238,7 +238,10 @@ func (d shiftDeps) inspect(ctx context.Context, req archiveops.PlanRequest) (any
 		if err != nil {
 			return nil, err
 		}
-		if f.Reason == clockWrong {
+		switch {
+		case f.Clock.Again != 0:
+			out.Suggest = f.Clock.Again
+		case f.Reason == clockWrong:
 			out.Suggest = -f.Clock.Seconds
 		}
 	}

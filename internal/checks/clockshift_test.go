@@ -213,9 +213,9 @@ func TestShiftClockMovesAFileOnce(t *testing.T) {
 			for i, n := range numbered("b%d.JPG", 5) {
 				e.photo(n, 20+i, wrong)
 			}
-			e.noGPS("z.JPG", "15:50:00") // new, so never moved
+			e.noGPS("z.JPG", "15:50:00") // new, or edited and renamed: it can't be told
 			f := e.open()
-			if f == nil || f.Reason != clockWrong || f.Clock.Seconds != 72*60 || f.Clock.Off != 5 || f.Clock.Shift != 6 || !f.Clock.After {
+			if f == nil || f.Reason != clockWrong || f.Clock.Seconds != 72*60 || f.Clock.Off != 5 || f.Clock.Shift != 5 || !f.Clock.After {
 				t.Fatalf("with the new photos: %+v", f)
 			}
 			in, _, err := e.plan(f, -72*60)
@@ -226,8 +226,11 @@ func TestShiftClockMovesAFileOnce(t *testing.T) {
 				if filepath.Base(sf.RelPath) == x && sf.Left != leftMoved {
 					t.Errorf("%s: left %q", sf.RelPath, sf.Left)
 				}
+				if filepath.Base(sf.RelPath) == "z.JPG" && sf.Left != leftLost {
+					t.Errorf("%s: left %q", sf.RelPath, sf.Left)
+				}
 			}
-			if _, moved := e.shift(f, -72*60); !slices.Equal(moved, append(numbered("b%d.JPG", 5), "z.JPG")) {
+			if _, moved := e.shift(f, -72*60); !slices.Equal(moved, numbered("b%d.JPG", 5)) {
 				t.Errorf("the second shift moves %v", moved)
 			}
 			if got := e.at(x); got != "14:30" {
@@ -280,7 +283,7 @@ func TestShiftClockAgain(t *testing.T) {
 	e.noGPS("x.JPG", "15:42:00")
 	id, _ := e.shift(e.open(), -72*60)
 	e.revert(id)
-	if h, err := loadShifts(t.Context(), e.db); err != nil || len(h) != 0 {
+	if h, err := loadShifts(t.Context(), e.db); err != nil || len(h.path) != 0 || len(h.shifted) != 0 {
 		t.Errorf("the history after the revert = %v, %v", h, err)
 	}
 	if f := e.open(); f == nil || f.Clock.After || f.Clock.Shift != 5 {
@@ -307,22 +310,33 @@ func TestShiftClockAgain(t *testing.T) {
 }
 
 // Photos taken some minutes after the fix they share are as wrong as the
-// first of them, and go with it.
+// first of them, and go with it. When the clock was only minutes behind,
+// some of them agree with GPS time by themselves: whether those are wrong
+// can't be told, so they stay, and the dialog says so.
 func TestShiftClockSharedFixes(t *testing.T) {
-	for name, by := range map[string]time.Duration{"ahead": 72 * mn, "behind": -72 * mn, "behind by minutes": -10 * mn} {
+	for name, c := range map[string]struct {
+		by    time.Duration
+		moved int
+	}{"ahead": {72 * mn, 20}, "ahead by minutes": {20 * mn, 20}, "behind": {-72 * mn, 20}, "behind by minutes": {-10 * mn, 10}} {
 		t.Run(name, func(t *testing.T) {
 			e := newClockEnv(t)
 			for fix := range 5 {
 				for k := range 4 {
-					e.photo(fmt.Sprintf("f%dk%d.JPG", fix, k), 10*fix, 2*h+by+time.Duration(3*k)*mn)
+					e.photo(fmt.Sprintf("f%dk%d.JPG", fix, k), 10*fix, 2*h+c.by+time.Duration(3*k)*mn)
 				}
 			}
 			f := e.open()
-			if f == nil || f.Clock.Off != 20 || f.Clock.Shift != 20 || f.Clock.Seconds != int64(by/time.Second) {
+			if f == nil || f.Clock.Off != c.moved || f.Clock.Shift != c.moved || f.Clock.Seconds != int64(c.by/time.Second) {
 				t.Fatalf("finding = %+v", f)
 			}
-			if _, moved := e.shift(f, -f.Clock.Seconds); len(moved) != 20 {
-				t.Errorf("moved %v", moved)
+			left := e.lefts(f)
+			for name, why := range left {
+				if why != leftUnsure || !strings.HasSuffix(name, "k2.JPG") && !strings.HasSuffix(name, "k3.JPG") {
+					t.Errorf("%s: left %q", name, why)
+				}
+			}
+			if _, moved := e.shift(f, -f.Clock.Seconds); len(moved) != c.moved || len(left) != 20-c.moved {
+				t.Errorf("moved %v, left %v", moved, left)
 			}
 			if f := e.open(); f != nil {
 				t.Errorf("after the shift: %+v", f.Clock)
@@ -495,21 +509,343 @@ func TestJudgeClockAfterAShift(t *testing.T) {
 }
 
 func TestShiftHistory(t *testing.T) {
-	hist := shiftHistory{
-		"b": {{change: 1, from: "a", clock: true, by: -72 * mn}, {change: 5, from: "a", clock: true, by: -72 * mn}},
-		"a": {{change: 3, from: "b", by: 72 * mn}}, // shifted back: the same bytes as before
-		"c": {{change: 7, from: "b", by: 60 * mn}},
-		"d": {{change: 8, from: "c", set: true}},
+	step := func(id int64, action string, secs int64, from, to, sha, now string) catalog.PastStep {
+		return catalog.PastStep{Changeset: id, Action: action, Op: catalog.OpRewrite, Done: true, From: from, To: to, SHA256: sha, NewSHA256: now,
+			Input: fmt.Sprintf(`{"camera":"Cam","seconds":%d}`, secs)}
 	}
-	for sha, want := range map[string]earlierShift{
-		"zz": {},
-		"a":  {last: 3, clock: 1},
-		"b":  {last: 5, clock: 5, by: -72 * mn},
-		"c":  {last: 7, clock: 5, by: -12 * mn},
-		"d":  {last: 8, clock: 5, by: -12 * mn, set: true},
+	rename := func(id int64, from, to string, dir bool) catalog.PastStep {
+		return catalog.PastStep{Changeset: id, Op: catalog.OpRename, Done: true, From: from, To: to, Dir: dir}
+	}
+	date := step(10, ActionSetDate, 0, "Archive/B/c.jpg", "Archive/B/c.jpg", "c", "d")
+	date.Input = `{"date":"2018-07-21T12:00:00"}`
+	undone := step(12, ActionShiftClock, -60, "Archive/B/u.jpg", "Archive/B/u.jpg", "u", "u2")
+	undone.Done = false
+	late := step(13, ActionShiftTimes, -60, "Archive/New/v.jpg", "Archive/New/v.jpg", "v", "v2")
+	late.Done = false
+	hist, err := newShiftHistory([]catalog.PastStep{
+		step(1, ActionShiftClock, -4320, "Archive/A/x.jpg", "Archive/A/y.jpg", "a", "b"),
+		step(2, ActionShiftClock, -4320, "Archive/A/e.jpg", "Archive/A/e.jpg", "e", "e2"),
+		step(3, ActionShiftTimes, 4320, "Archive/A/y.jpg", "Archive/A/y.jpg", "b", "a"), // shifted back: the same bytes as before
+		step(5, ActionShiftClock, -4320, "Archive/A/y.jpg", "Archive/A/y.jpg", "a", "b"),
+		rename(6, "Archive/A/y.jpg", "Archive/A/c.jpg", false),
+		rename(7, "Archive/A", "Archive/B", true),
+		step(8, ActionShiftTimes, 3600, "Archive/B/c.jpg", "Archive/B/c.jpg", "b", "c"),
+		step(9, ActionShiftClock, -60, "Archive/B/e.jpg", "Archive/B/e.jpg", "edited", "e3"), // its content was edited since 2
+		date, undone, late,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const by = -72 * mn
+	d := earlierShift{last: 10, clock: 5, clockBy: by, by: -12 * mn, set: true}
+	for _, c := range []struct {
+		sha, rel string
+		want     earlierShift
+		ok       bool
+	}{
+		{"zz", "Archive/B/zz.jpg", earlierShift{}, false},
+		{"a", "Archive/B/c.jpg", earlierShift{last: 3, clock: 1, clockBy: by}, true}, // its content goes before its path
+		{"b", "", earlierShift{last: 5, clock: 5, clockBy: by, by: by}, true},
+		{"c", "", earlierShift{last: 8, clock: 5, clockBy: by, by: -12 * mn}, true},
+		{"d", "", d, true},
+		{"zz", "Archive/B/c.jpg", d, true},
+		{"zz", "Archive/A/y.jpg", earlierShift{}, false},
+		{"e", "Archive/B/e.jpg", earlierShift{}, true}, // the original was put back
+		{"e3", "", earlierShift{last: 9, clock: 9, clockBy: -mn, by: by - mn}, true},
+		{"u", "", earlierShift{}, false}, // edited and renamed before, for all that is known
+		{"v", "", earlierShift{}, true},  // the first shift there: it wasn't moved
 	} {
-		if got := hist.of(sha); got != want {
-			t.Errorf("%s: %+v; want %+v", sha, got, want)
+		if got, ok := hist.of(c.sha, c.rel); got != c.want || ok != c.ok {
+			t.Errorf("%s at %q: %+v, %v; want %+v, %v", c.sha, c.rel, got, ok, c.want, c.ok)
 		}
+	}
+	if want := map[clockGroup]bool{{"Archive/B", "Cam"}: true}; !maps.Equal(hist.shifted, want) {
+		t.Errorf("shifted: %v; want %v", hist.shifted, want)
+	}
+}
+
+// lefts is why Shift times on f leaves each file alone, by name.
+func (e *clockEnv) lefts(f *Finding) map[string]string {
+	e.t.Helper()
+	in, _, _ := e.plan(f, -f.Clock.Seconds)
+	out := map[string]string{}
+	for _, sf := range in.Cameras[0].Files {
+		if sf.Left != "" {
+			out[filepath.Base(sf.RelPath)] = sf.Left
+		}
+	}
+	return out
+}
+
+// Copies that were corrected already, and a clock put right while the
+// receiver kept its fix: a photo's own GPS time goes before what the others
+// with the same GPS time say. Each photo is off by the minutes given (raw
+// and jpg, by fix); the shift must move exactly the ones in moved.
+func TestShiftClockOwnGPSTimeFirst(t *testing.T) {
+	type photo struct {
+		name     string
+		fix, off int
+	}
+	some := func(format string, n, off int) (out []photo) {
+		for i := range n {
+			out = append(out, photo{fmt.Sprintf(format, i), i, off})
+		}
+		return out
+	}
+	join := func(pp ...[]photo) []photo { return slices.Concat(pp...) }
+	for name, c := range map[string]struct {
+		photos []photo
+		secs   int64
+		off    int
+		moved  []string
+		left   map[string]string
+	}{
+		"RAW files with corrected JPGs": {join(some("r%d.ARW", 5, -20), some("r%d.JPG", 5, 0)), -20 * 60, 5, nil,
+			map[string]string{"r0.ARW": "RAW files are never rewritten.", "r0.JPG": leftUnsure}},
+		"corrected copies, behind": {join(some("a%d.JPG", 5, -20), some("a%d-edit.JPG", 3, 0)), -20 * 60, 5, numbered("a%d.JPG", 5),
+			map[string]string{"a0-edit.JPG": leftUnsure}},
+		"a clock put right on an old fix": {join(some("a%d.JPG", 5, -20), []photo{{"right.JPG", 4, 0}}), -20 * 60, 5, numbered("a%d.JPG", 5),
+			map[string]string{"right.JPG": leftUnsure}},
+		"a clock put right, then six minutes": {join(some("a%d.JPG", 5, -20), []photo{{"right.JPG", 4, 6}}), -20 * 60, 5, numbered("a%d.JPG", 5),
+			map[string]string{"right.JPG": leftUnsure}},
+		"corrected copies, ahead": {join(some("a%d.JPG", 8, 72), some("a%d-edit.JPG", 3, 0)), 72 * 60, 8, numbered("a%d.JPG", 8),
+			map[string]string{"a0-edit.JPG": leftAgrees}},
+		"corrected copies, and photos on an old fix": {join(some("a%d.JPG", 5, 72), some("a%d-edit.JPG", 1, 0), []photo{{"b.JPG", 0, 80}, {"b-edit.JPG", 0, 8}}),
+			72 * 60, 6, append(numbered("a%d.JPG", 5), "b.JPG"), map[string]string{"a0-edit.JPG": leftAgrees, "b-edit.JPG": leftAgrees}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newClockEnv(t)
+			for _, p := range c.photos {
+				e.photo(p.name, p.fix, 2*h+time.Duration(p.off)*mn)
+			}
+			f := e.open()
+			if f == nil || f.Reason != clockWrong || f.Clock.Seconds != c.secs || f.Clock.Off != c.off || f.Clock.Shift != len(c.moved) {
+				t.Fatalf("finding = %+v", f)
+			}
+			left := e.lefts(f)
+			for name, want := range c.left {
+				if left[name] != want {
+					t.Errorf("%s: left %q; want %q", name, left[name], want)
+				}
+			}
+			if len(c.moved) == 0 {
+				if _, p, err := e.plan(f, -c.secs); err == nil {
+					t.Errorf("shifts %+v", p.Steps)
+				}
+				return
+			}
+			before := e.off()
+			if _, moved := e.shift(f, -c.secs); !slices.Equal(moved, c.moved) {
+				t.Errorf("moved %v; want %v", moved, c.moved)
+			}
+			after := e.off()
+			for _, p := range c.photos {
+				if !slices.Contains(c.moved, p.name) && after[p.name] != before[p.name] {
+					t.Errorf("%s: %d min off, was %d", p.name, after[p.name], before[p.name])
+				}
+			}
+			if f := e.open(); f != nil {
+				t.Errorf("after the shift: %+v", f.Clock)
+			}
+		})
+	}
+}
+
+// edit is what another program does: new content at name, the same header.
+func (e *clockEnv) edit(name string) {
+	e.t.Helper()
+	ctx := e.t.Context()
+	as, err := e.db.AssetsByHash(ctx, []string{e.sha[name]})
+	e.must(err)
+	a := as[e.sha[name]]
+	m, err := e.db.AssetMetaOf(ctx, a.SHA256)
+	e.must(err)
+	b := []byte("edited " + a.SHA256)
+	e.must(os.WriteFile(filepath.Join(e.photos, a.RelPath), b, 0o644))
+	sha := shaOf(b)
+	old, err := e.db.ArchiveEntryAt(ctx, a.RelPath)
+	e.must(err)
+	e.must(e.db.RecordArchiveChange(ctx, old, sha, sha, int64(len(b)), a.Mtime+1, e.now))
+	m.SHA256 = sha
+	e.must(e.db.PutAssetMeta(ctx, m))
+	e.sha[name] = sha
+}
+
+// A file without GPS time that another program edited after a shift isn't
+// shifted again: its path tells, through later renames. When it was renamed
+// by that program as well, nothing tells, and it is left alone.
+func TestShiftClockEditedSince(t *testing.T) {
+	for _, how := range []string{"edited", "edited, then renamed", "renamed, then edited", "edited, folder renamed", "edited and renamed elsewhere"} {
+		t.Run(how, func(t *testing.T) {
+			e := newClockEnv(t)
+			for i, n := range numbered("a%d.JPG", 4) {
+				e.photo(n, i, wrong)
+			}
+			e.noGPS("x.JPG", "15:42:00")
+			e.shift(e.open(), -72*60)
+			x, want := "x.JPG", leftMoved
+			to := func(name string) {
+				e.rename(e.folder+"/"+x, e.folder+"/"+name, false)
+				e.sha[name] = e.sha[x]
+				delete(e.sha, x)
+				x = name
+			}
+			switch how {
+			case "edited":
+				e.edit(x)
+			case "edited, then renamed":
+				e.edit(x)
+				to("y.JPG")
+			case "renamed, then edited":
+				to("y.JPG")
+				e.edit(x)
+			case "edited, folder renamed":
+				e.edit(x)
+				e.rename(e.folder, e.folder+" 2", true)
+				e.folder += " 2"
+			case "edited and renamed elsewhere": // a new file, as far as SD2NAS can see
+				x, want = "z.JPG", leftLost
+				e.noGPS(x, "14:30:00")
+			}
+			for i, n := range numbered("b%d.JPG", 5) {
+				e.photo(n, 20+i, wrong)
+			}
+			f := e.open()
+			if f == nil || f.Clock.Seconds != 72*60 || f.Clock.Off != 5 || f.Clock.Shift != 5 || !f.Clock.After {
+				t.Fatalf("with new photos: %+v", f)
+			}
+			if got := e.lefts(f)[x]; got != want {
+				t.Errorf("%s: left %q; want %q", x, got, want)
+			}
+			if _, moved := e.shift(f, -72*60); !slices.Equal(moved, numbered("b%d.JPG", 5)) || e.at(x) != "14:30" {
+				t.Errorf("the second shift moves %v, %s to %s", moved, x, e.at(x))
+			}
+		})
+	}
+}
+
+// Photos a shift skipped, or that came later, are off by the amount it
+// corrected: that is said, and filled in, however few they are.
+func TestGPSClockPartlyApplied(t *testing.T) {
+	setup := func(t *testing.T, n int, amount time.Duration, zone string) *clockEnv {
+		e := newClockEnv(t)
+		for i, name := range numbered("a%d.JPG", n) {
+			e.sha[name] = e.gpsPhoto(e.folder+"/"+name, canon, i, amount, zone)
+		}
+		return e
+	}
+	late := func(e *clockEnv, amount time.Duration, zone string) {
+		for i, name := range numbered("late%d.JPG", 2) {
+			e.sha[name] = e.gpsPhoto(e.folder+"/"+name, canon, 30+i, amount, zone)
+		}
+	}
+	for name, c := range map[string]struct {
+		ahead  time.Duration
+		zone   string
+		secs   int64 // the first shift
+		reason string
+		clock  ClockOff
+	}{
+		"definite":     {wrong, "+02:00", -72 * 60, clockWrong, ClockOff{Seconds: 72 * 60, Again: -72 * 60}},
+		"another zone": {h, "+02:00", 3600, clockZone, ClockOff{Seconds: -3600, Again: 3600}},
+		"no zone":      {h + 12*mn, "", -12 * 60, clockNoZone, ClockOff{Seconds: 72 * 60, Least: 12 * 60, Again: -12 * 60}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t, 6, c.ahead, c.zone)
+			e.shift(e.open(), c.secs)
+			late(e, c.ahead, c.zone)
+			e.photo("old.JPG", 50, 2*h+20*mn) // an old fix
+			f := e.open()
+			if f == nil || f.Reason != c.reason || f.Clock.Seconds != c.clock.Seconds || f.Clock.Least != c.clock.Least || f.Clock.Again != c.clock.Again ||
+				f.Clock.Off != 2 || f.Clock.Shift != 2 || f.Clock.Rest != 1 {
+				t.Fatalf("finding = %+v, clock %+v", f, f.Clock)
+			}
+			in, _, err := e.plan(f, c.secs)
+			if err != nil || in.Suggest != c.secs {
+				t.Errorf("suggests %d, %v; want %d", in.Suggest, err, c.secs)
+			}
+			if _, moved := e.shift(f, c.secs); !slices.Equal(moved, numbered("late%d.JPG", 2)) {
+				t.Errorf("moved %v", moved)
+			}
+			if f := e.open(); f == nil || f.Reason != clockLoose || f.Clock.Again != 0 || f.Clock.Off != 1 {
+				t.Errorf("the old fix: %+v", f)
+			}
+		})
+	}
+	// Two shifts put the clock right: what both skipped is off by their sum.
+	e := setup(t, 4, wrong, "+02:00")
+	e.shift(e.open(), -60*60)
+	e.shift(e.open(), -12*60)
+	late(e, wrong, "+02:00")
+	if f := e.open(); f == nil || f.Reason != clockWrong || f.Clock.Again != -72*60 || f.Clock.Off != 2 {
+		t.Errorf("after two shifts: %+v", f)
+	}
+	// Reverted, it says nothing.
+	e = setup(t, 6, wrong, "+02:00")
+	id, _ := e.shift(e.open(), -72*60)
+	e.revert(id)
+	if f := e.open(); f == nil || f.Clock.Again != 0 || f.Clock.After {
+		t.Errorf("after the revert: %+v", f)
+	}
+	// Photos that never agreed closely are still only possible.
+	e = newClockEnv(t)
+	for i, off := range []time.Duration{11, 13, 15} {
+		e.photo(fmt.Sprintf("a%d.JPG", i), i, 2*h+off*mn)
+	}
+	e.shift(e.open(), -13*60)
+	e.photo("b.JPG", 30, 2*h+15*mn)
+	if f := e.open(); f == nil || f.Reason != clockLoose || f.Clock.Again != -13*60 || f.Clock.Seconds != 13*60 || f.Clock.Off != 1 {
+		t.Errorf("a loose amount again: %+v", f)
+	}
+	// RAW files too, when there is nothing to shift.
+	e = setup(t, 6, wrong, "+02:00")
+	e.photo("a0.ARW", 0, wrong)
+	e.shift(e.open(), -72*60)
+	if f := e.open(); f == nil || f.Reason != clockWrong || f.Clock.Again != -72*60 || f.Clock.Off != 1 || f.Clock.Shift != 0 {
+		t.Errorf("one RAW file left: %+v", f)
+	}
+}
+
+// Originals with corrected copies that arrive after a shift are listed: they
+// are off by what it corrected.
+func TestGPSClockOriginalsAfterAShift(t *testing.T) {
+	e := newClockEnv(t)
+	for i, n := range numbered("a%d.JPG", 5) {
+		e.photo(n, i, wrong)
+	}
+	e.shift(e.open(), -72*60)
+	for i := range 2 {
+		e.photo(fmt.Sprintf("b%d.JPG", i), 20+i, wrong)
+		e.photo(fmt.Sprintf("b%d-edit.JPG", i), 20+i, 2*h)
+	}
+	f := e.open()
+	if f == nil || f.Reason != clockWrong || f.Clock.Seconds != 72*60 || f.Clock.Off != 2 || f.Clock.Rest != 0 {
+		t.Fatalf("finding = %+v", f)
+	}
+	if _, moved := e.shift(f, -72*60); !slices.Equal(moved, numbered("b%d.JPG", 2)) || len(e.off()) != 0 || e.open() != nil {
+		t.Errorf("moved %v, off %v", moved, e.off())
+	}
+}
+
+// A photo taken as long after its fix as the clock was off is right once it
+// was shifted, and isn't shifted again.
+func TestShiftClockOldFixNotTwice(t *testing.T) {
+	e := newClockEnv(t)
+	for i, n := range numbered("a%d.JPG", 5) {
+		e.photo(n, i, wrong)
+	}
+	e.photo("old.JPG", 0, wrong+72*mn)
+	if _, moved := e.shift(e.open(), -72*60); len(moved) != 6 {
+		t.Fatalf("moved %v", moved)
+	}
+	if f := e.open(); f != nil {
+		t.Fatalf("after the shift: %+v", f.Clock)
+	}
+	for i, n := range numbered("b%d.JPG", 4) {
+		e.photo(n, 20+i, wrong)
+	}
+	f := e.open()
+	if _, moved := e.shift(f, -72*60); !slices.Equal(moved, numbered("b%d.JPG", 4)) {
+		t.Errorf("the second shift moves %v", moved)
 	}
 }

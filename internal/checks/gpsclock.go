@@ -61,7 +61,8 @@ type ClockOff struct {
 	// off: first what another shift can correct. Seen are all photos off by any amount (contentIDs), so that a
 	// dismissal lasts until another one turns up; it isn't sent to the page.
 	After bool     `json:"after,omitempty"`
-	Rest  int      `json:"rest,omitempty"` // after: photos off by another amount
+	Rest  int      `json:"rest,omitempty"`  // after: photos off by another amount
+	Again int64    `json:"again,omitempty"` // after: the shift applied here before that corrects these too (seconds)
 	Seen  []string `json:"seen,omitempty"`
 }
 
@@ -135,11 +136,15 @@ func runGPSClock(r *run) ([]Finding, error) {
 			return d
 		}
 		for _, c := range ff {
-			if c.gps {
-				r.res.Checked++
-				times, dated = append(times, c.t), append(dated, of(c))
+			if !c.gps {
+				continue
+			}
+			r.res.Checked++
+			dated = append(dated, of(c))
+			if t, ok := c.counted(); ok {
+				times = append(times, t)
 				if neverRewritten(c.a, c.m) == "" {
-					movable = append(movable, c.t)
+					movable = append(movable, t)
 				}
 			}
 		}
@@ -148,10 +153,18 @@ func runGPSClock(r *run) ([]Finding, error) {
 		var off ClockOff
 		ok := false
 		if change != 0 { // the RAW files it couldn't move mustn't hide another error behind the first
-			reason, off, ok = judgeClock(movable, true)
+			if reason, off, ok = judgeClock(movable, true); reason != clockWrong {
+				if x, y, found := again(ff, true); found {
+					reason, off, ok = x, y, true
+				}
+			}
 		}
 		if !ok {
-			reason, off, ok = judgeClock(times, change != 0)
+			if reason, off, ok = judgeClock(times, change != 0); change != 0 && reason != clockWrong {
+				if x, y, found := again(ff, false); found {
+					reason, off, ok = x, y, true
+				}
+			}
 		}
 		if !ok {
 			continue
@@ -163,7 +176,7 @@ func runGPSClock(r *run) ([]Finding, error) {
 			if c.off {
 				wrong = append(wrong, of(c))
 			}
-			if c.gps && c.t.reason() != "" {
+			if t, ok := c.counted(); c.off || ok && t.reason() != "" {
 				bad = append(bad, c)
 			}
 			if c.left == "" {
@@ -257,7 +270,7 @@ func (t clockTime) off() time.Duration { return t.wall - t.zone }
 
 // judgeClock says what is wrong with the clock of a camera whose photos
 // read times, if more than half of them are off by the same amount for the
-// same reason. Photos that share a GPS time count once (sameFix): a few
+// same reason. Photos that share a GPS time count once (clockFile.counted): a few
 // taken long after the last fix would otherwise all look off by the same
 // amount. After a shift (after) any photo that is still off is enough, and
 // the amount is the one most of those share.
@@ -325,6 +338,19 @@ func (t clockTime) reason() string {
 	return clockNoZone
 }
 
+// mayBeRight: the clock may have been right when the photo was taken, a
+// while after its fix. later is how long the camera's clock says it was
+// taken after the first photo with that fix, which was off. A clock that was
+// put right in between, or a corrected copy, explains the photo when its fix
+// then is newer than it would be if the clock was still off.
+func (t clockTime) mayBeRight(later time.Duration) bool {
+	age := t.off()
+	if !t.zoned {
+		age = zoneAge(t.wall)
+	}
+	return age >= -media.GPSTolerance && age < later
+}
+
 // left says why a finding of off, for reason, isn't about the photo;
 // "" = the photo is off by that amount.
 func (t clockTime) left(reason string, off ClockOff) string {
@@ -366,6 +392,18 @@ func sameAmount(ds []time.Duration, d time.Duration) []time.Duration {
 // hours: every one in the time zone database, and -12 (at sea).
 var zones = []int{-48, -44, -40, -38, -36, -34, -32, -28, -24, -20, -18, -16, -14, -12, -10, -8, -4, 0, 4, 8, 12, 14, 16, 18, 20, 22, 23, 24, 26,
 	28, 32, 34, 35, 36, 38, 39, 40, 42, 44, 46, 48, 51, 52, 55, 56}
+
+// zoneAge is how long after its fix a photo whose clock was d ahead of UTC
+// was taken, if the clock was right for the nearest zone that allows it.
+func zoneAge(d time.Duration) time.Duration {
+	age := time.Duration(-1 << 63)
+	for _, z := range zones {
+		if a := d - time.Duration(z)*15*time.Minute; a >= -media.GPSTolerance {
+			age = a // the zones are in order
+		}
+	}
+	return age
+}
 
 // zoneMiss is how far d is from the nearest time zone's UTC offset.
 func zoneMiss(d time.Duration) time.Duration {

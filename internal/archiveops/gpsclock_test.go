@@ -319,3 +319,150 @@ func TestShiftClockMixedFolder(t *testing.T) {
 	}
 	t.Log("before, first shift, second shift, second reverted, both reverted" + table.String())
 }
+
+// The Reviewer's cases of MYPR-652 with real files: photos that were right
+// (corrected copies, one taken after the clock was put right) keep their
+// bytes, and a photo without GPS time that another program edited after a
+// shift isn't shifted again.
+func TestShiftClockLeavesRightPhotos(t *testing.T) {
+	const folder = "Archive/2018-07-21 - Coast"
+	setup := func(t *testing.T) (e *shiftEnv, add func(name, clock, gps string), shift func(secs int64, moved ...string), at func(name string) string) {
+		e = newShiftEnv(t)
+		add = func(name, clock, gps string) { // the camera is set to +02:00
+			t.Helper()
+			src, b := filepath.Join(t.TempDir(), "x"+filepath.Ext(name)), fixture(t, "iphone.JPG")
+			if strings.HasSuffix(name, ".ARW") {
+				b = minimalRaw()
+			}
+			if err := os.WriteFile(src, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"-q", "-m", "-overwrite_original", "-gps:all=", "-Make=Apple", "-Model=iPhone 13 Pro", "-UserComment=" + name,
+				"-DateTimeOriginal=2018:07:21 " + clock, "-CreateDate=2018:07:21 " + clock, "-ModifyDate=2018:07:21 " + clock, "-OffsetTimeOriginal=+02:00"}
+			if gps != "" {
+				args = append(args, "-GPSDateStamp=2018:07:21", "-GPSTimeStamp="+gps)
+			}
+			if out, err := exec.Command("exiftool", append(args, src)...).CombinedOutput(); err != nil {
+				t.Fatalf("exiftool: %v: %s", err, out)
+			}
+			b, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.put(folder+"/"+name, b)
+		}
+		at = func(name string) string {
+			t.Helper()
+			out, err := exec.Command("exiftool", "-m", "-T", "-DateTimeOriginal", e.abs(folder+"/"+name)).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return strings.TrimPrefix(strings.TrimSpace(string(out)), "2018:07:21 ")
+		}
+		shift = func(secs int64, moved ...string) {
+			t.Helper()
+			ff := e.clocks(catalog.FindingOpen)
+			if len(ff) != 1 || ff[0].Clock.Seconds != -secs || ff[0].Clock.Shift != len(moved) {
+				t.Fatalf("findings = %+v", ff)
+			}
+			cs, err := e.ops.Preview(t.Context(), checks.ActionShiftClock, ff[0].ID, shiftInput(ff[0].Cameras[0].Camera, secs))
+			if len(moved) == 0 {
+				if err == nil {
+					t.Error("there is something to shift")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res, err := e.ops.Apply(t.Context(), cs.ID); err != nil || res.Done != len(moved) {
+				t.Fatalf("apply: %+v, %v", res, err)
+			}
+			var got []string
+			for _, st := range e.steps(cs.ID) {
+				got = append(got, filepath.Base(st.From))
+			}
+			slices.Sort(got)
+			slices.Sort(moved)
+			if !slices.Equal(got, moved) {
+				t.Errorf("moved %v; want %v", got, moved)
+			}
+			e.scanClean()
+		}
+		return e, add, shift, at
+	}
+	clock := func(min int) string { return fmt.Sprintf("%02d:%02d:00", min/60, min%60) }
+	const noon = 14 * 60 // 12:00 GPS time, in +02:00
+	names := func(format string, n int) (out []string) {
+		for i := range n {
+			out = append(out, fmt.Sprintf(format, i))
+		}
+		return out
+	}
+	for name, c := range map[string]struct {
+		n, off int // photos, and how many minutes ahead
+		ext    string
+		right  []string // by fix, in order: these agree with GPS time
+		first  int      // the fix of right[0]
+		after  int      // findings left
+	}{
+		"RAW files with corrected JPGs":   {5, -20, "ARW", names("p%d.JPG", 5), 0, 1},
+		"corrected copies, behind":        {5, -20, "JPG", names("p%d-edit.JPG", 3), 0, 0},
+		"a clock put right on an old fix": {5, -20, "JPG", []string{"right.JPG"}, 4, 0},
+		"corrected copies, ahead":         {8, 72, "JPG", names("p%d-edit.JPG", 3), 0, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, add, shift, at := setup(t)
+			wrong := names("p%d."+c.ext, c.n)
+			for i, n := range wrong {
+				add(n, clock(noon+i+c.off), fmt.Sprintf("12:%02d:00", i))
+			}
+			keep := map[string]string{}
+			for i, n := range c.right {
+				add(n, clock(noon+c.first+i), fmt.Sprintf("12:%02d:00", c.first+i))
+				keep[n] = sha(t, e.abs(folder+"/"+n))
+			}
+			e.index()
+			if c.ext == "ARW" {
+				shift(int64(-c.off * 60))
+			} else {
+				shift(int64(-c.off*60), wrong...)
+				for i, n := range wrong {
+					if got := at(n); got != clock(noon+i) {
+						t.Errorf("%s is at %s; want %s", n, got, clock(noon+i))
+					}
+				}
+			}
+			for n, was := range keep {
+				if sha(t, e.abs(folder+"/"+n)) != was {
+					t.Errorf("%s was right, and changed: it is at %s", n, at(n))
+				}
+			}
+			if ff := e.clocks(catalog.FindingOpen); len(ff) != c.after {
+				t.Errorf("afterwards: %+v", ff)
+			}
+		})
+	}
+	t.Run("edited after the shift", func(t *testing.T) {
+		e, add, shift, at := setup(t)
+		add("x.JPG", "15:42:00", "")
+		first := names("a%d.JPG", 5)
+		for i, n := range first {
+			add(n, clock(noon+72+i), fmt.Sprintf("12:%02d:00", i))
+		}
+		e.index()
+		shift(-72*60, append(first, "x.JPG")...)
+		if out, err := exec.Command("exiftool", "-q", "-overwrite_original", "-Artist=Somebody", e.abs(folder+"/x.JPG")).CombinedOutput(); err != nil {
+			t.Fatalf("exiftool: %v: %s", err, out)
+		}
+		later := names("b%d.JPG", 5)
+		for i, n := range later {
+			add(n, clock(noon+20+72+i), fmt.Sprintf("12:%02d:00", 20+i))
+		}
+		e.index()
+		shift(-72*60, later...)
+		if got := at("x.JPG"); got != "14:30:00" {
+			t.Errorf("x is at %s; want 14:30:00, where the first shift put it", got)
+		}
+	})
+}

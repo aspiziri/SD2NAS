@@ -223,35 +223,40 @@ func (d *DB) RecordUnrewrite(ctx context.Context, u Unrewritten, rewrite Finding
 	return nil
 }
 
-// AppliedRewrite is a done rewrite step of a change, not undone since: what
-// its action was given (Changeset.Input), and the contents it went from and to.
-type AppliedRewrite struct {
+// PastStep is a step of a change that has run: what its action was given
+// (Changeset.Input), and for a rewrite the contents it went from and to.
+type PastStep struct {
 	Changeset int64
 	Action    string
 	Input     string
+	Op        string
+	Dir       bool
+	From, To  string
 	SHA256    string
 	NewSHA256 string
+	Done      bool // false: it was skipped or undone, so From still had SHA256
 }
 
-// AppliedRewrites returns every done rewrite step, the oldest change first.
-// They are told apart by content, which a rename doesn't change.
-func (d *DB) AppliedRewrites(ctx context.Context) ([]AppliedRewrite, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT c.id, c.action, c.input, s.sha256, s.new_sha256
+// PastSteps returns every rename that is done, and every rewrite that is
+// done, was skipped or was undone, the oldest change first: with them a file
+// can be followed by its content, and by its path where that was edited.
+func (d *DB) PastSteps(ctx context.Context) ([]PastStep, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT c.id, c.action, c.input, s.op, s.dir, s.from_path, s.to_path, s.sha256, s.new_sha256, s.state = 'done'
 		FROM changeset_steps s JOIN changesets c ON c.id = s.changeset_id
-		WHERE s.op = ? AND s.state = 'done' ORDER BY c.id, s.seq`, OpRewrite)
+		WHERE s.state = 'done' OR s.op = ? AND s.state IN ('skipped', 'undone') ORDER BY c.id, s.seq`, OpRewrite)
 	if err != nil {
-		return nil, fmt.Errorf("applied rewrites: %w", err)
+		return nil, fmt.Errorf("past steps: %w", err)
 	}
-	var out []AppliedRewrite
+	var out []PastStep
 	for rows.Next() {
-		var r AppliedRewrite
-		if err := rows.Scan(&r.Changeset, &r.Action, &r.Input, &r.SHA256, &r.NewSHA256); err != nil {
-			return nil, fmt.Errorf("applied rewrites: %w", errors.Join(err, rows.Close()))
+		var p PastStep
+		if err := rows.Scan(&p.Changeset, &p.Action, &p.Input, &p.Op, &p.Dir, &p.From, &p.To, &p.SHA256, &p.NewSHA256, &p.Done); err != nil {
+			return nil, fmt.Errorf("past steps: %w", errors.Join(err, rows.Close()))
 		}
-		out = append(out, r)
+		out = append(out, p)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return nil, fmt.Errorf("applied rewrites: %w", err)
+		return nil, fmt.Errorf("past steps: %w", err)
 	}
 	return out, nil
 }

@@ -138,7 +138,9 @@ func TestJudgeClockCountsAFixOnce(t *testing.T) {
 	judged := func() (string, bool) {
 		var times []clockTime
 		for _, c := range (shiftHistory{}).clockFiles(ff) {
-			times = append(times, c.t)
+			if t, ok := c.counted(); ok {
+				times = append(times, t)
+			}
 		}
 		reason, _, ok := judgeClock(times, false)
 		return reason, ok
