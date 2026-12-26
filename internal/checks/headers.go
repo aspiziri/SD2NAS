@@ -30,7 +30,7 @@ type header struct {
 	Detail   string // a sentence for the owner
 	Expected int64  // truncated: the size the layout asks for; 0 = unknown
 	Ended    bool   // JPEG: the end marker was found (zeros right after it are padding)
-	Failed   bool   // it couldn't be opened or read: an error, which says nothing about its contents
+	Failed   error  // why it couldn't be opened or read, which says nothing about its contents
 }
 
 // errGone: the file wasn't there to read (the indexer's business, not a broken file).
@@ -114,9 +114,9 @@ func unreadable(format string, args ...any) header {
 }
 
 // failed is unreadable for an error, not for what the file holds.
-func failed(format string, args ...any) header {
-	h := unreadable(format, args...)
-	h.Failed = true
+func failed(format string, err error) header {
+	h := unreadable(format, err)
+	h.Failed = err
 	return h
 }
 

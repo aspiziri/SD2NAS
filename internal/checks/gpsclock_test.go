@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -519,7 +521,7 @@ func TestHeadersReadAgainKeepWhatIsKnown(t *testing.T) {
 	if c := coverage(); c != (Coverage{Files: 6}) {
 		t.Fatalf("before the re-read: %+v; want none of the six it can read", c)
 	}
-	known := func(when string) {
+	known := func(when string, damaged int) {
 		t.Helper()
 		for i, sha := range append(slices.Clone(shas), stray) {
 			m, err := e.db.AssetMetaOf(ctx, sha)
@@ -527,10 +529,10 @@ func TestHeadersReadAgainKeepWhatIsKnown(t *testing.T) {
 				t.Errorf("%s: file %d = %+v, %v", when, i, m, err)
 			}
 		}
-		if pp, err := e.db.PictureProblems(ctx); err != nil || len(pp) != 6 { // the damaged file is Silent damage's
+		if pp, err := e.db.PictureProblems(ctx); err != nil || len(pp) != 7-damaged { // the damaged files are Silent damage's
 			t.Errorf("%s: %d picture results, %v", when, len(pp), err)
 		}
-		if dd, err := e.db.ArchiveDamages(ctx); err != nil || len(dd) != 1 {
+		if dd, err := e.db.ArchiveDamages(ctx); err != nil || len(dd) != damaged {
 			t.Errorf("%s: damage %+v, %v", when, dd, err)
 		}
 		if sum := e.run(CheckStrayPhotos); sum.Dismissed != 1 || sum.Open != 0 {
@@ -539,67 +541,201 @@ func TestHeadersReadAgainKeepWhatIsKnown(t *testing.T) {
 	}
 
 	sum := e.run(CheckGPSClock)
-	want := Coverage{Files: 6, Checked: 4}
+	// The one that lost its date is damaged, which is recorded right away: it
+	// isn't waited for.
+	want := Coverage{Files: 5, Checked: 4}
 	if canOpen {
 		want.Checked = 5
 	}
 	if sum.Open != 1 || *sum.Coverage != want {
 		t.Errorf("after the re-read: %+v, coverage %+v; want %+v", sum, sum.Coverage, want)
 	}
-	known("after the re-read")
+	known("after the re-read", 2)
 
-	// The files come back: the next run reads them, and only them.
+	// The one that couldn't be opened is read by the next run, and only that.
 	if err := os.Chmod(p1, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	e.damage(name(2), whole)
 	sum = e.run(CheckGPSClock)
-	if *sum.Coverage != (Coverage{Files: 6, Checked: 6}) || sum.Last.Read != 6-want.Checked {
+	if *sum.Coverage != (Coverage{Files: 5, Checked: 5}) || sum.Last.Read != 5-want.Checked {
 		t.Errorf("the next run: read %d, coverage %+v", sum.Last.Read, sum.Coverage)
 	}
-	known("the next run")
+	known("the next run", 2)
+	// Silent damage sees that the other has its bytes back, and it is read too.
+	if got := e.silent(1); len(got) != 1 || got[name(0)].ID == 0 {
+		t.Errorf("silent damage = %+v", got)
+	}
+	sum = e.run(CheckGPSClock)
+	if *sum.Coverage != (Coverage{Files: 6, Checked: 6}) || sum.Last.Read != 1 {
+		t.Errorf("with its bytes back: read %d, coverage %+v", sum.Last.Read, sum.Coverage)
+	}
+	known("with its bytes back", 1)
 }
 
-// A header that went bad on the disk before Silent damage noticed doesn't
-// make a file broken that was read whole before: Broken files would offer
-// it for quarantine, still after the right bytes are back.
-func TestHeadersReadAgainKeepAWholeFile(t *testing.T) {
+// older gives e's archived files the rows of the reader before this one.
+func (e *env) older(shas ...string) {
+	e.t.Helper()
+	for _, sha := range shas {
+		m, err := e.db.AssetMetaOf(e.t.Context(), sha)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		m.Reader = headerReader - 1
+		if err := e.db.PutAssetMeta(e.t.Context(), m); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+}
+
+// A file that was read whole before and now reads as broken went bad on the
+// disk: the run reads it in full and says so under Silent damage at once.
+// Broken files doesn't list it, since it would offer it for quarantine, and
+// the GPS check doesn't wait for it.
+func TestHeadersReadAgainFindDamage(t *testing.T) {
 	e := newEnv(t)
-	ctx := t.Context()
 	const rel = "Archive/T/1.JPG"
 	whole := exifPhoto(t, 1, "2019:08:10 13:12:00", "+02:00")
 	sha := e.archive(rel, whole, 0)
+	good := e.archive("Archive/T/0.JPG", exifPhoto(t, 0, "2019:08:10 13:11:00", "+02:00"), 0)
 	e.run(CheckBroken)
-	m, err := e.db.AssetMetaOf(ctx, sha)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.Reader = 3
-	if err := e.db.PutAssetMeta(ctx, m); err != nil {
-		t.Fatal(err)
-	}
+	e.older(sha, good)
 	e.damage(rel, make([]byte, len(whole)))
-	if h, err := readHeader(filepath.Join(e.photos, rel)); err != nil || h.Problem == "" || h.Failed {
-		t.Fatalf("the damaged header reads as %+v, %v", h, err)
+	sum := e.run(CheckGPSClock)
+	if sum.Last.Error != "" || sum.Open != 0 || *sum.Coverage != (Coverage{Files: 1, Checked: 1}) {
+		t.Errorf("GPS clock: %+v, coverage %+v", sum, sum.Coverage)
 	}
-	if sum := e.run(CheckBroken); sum.Open != 0 {
-		t.Errorf("a file that was whole is listed: %+v", sum)
+	if ff := e.findings(CheckSilentDamage, catalog.FindingOpen); len(ff) != 1 || ff[0].Members[0].RelPath != rel {
+		t.Errorf("silent damage right after it: %+v", ff)
 	}
-	if m, err := e.db.AssetMetaOf(ctx, sha); err != nil || m.Problem != "" || m.Reader != 3 || !hasCapture(m) {
+	reads := 0
+	inner := e.s.hash
+	e.s.hash = func(ctx context.Context, p string) (string, error) { reads++; return inner(ctx, p) }
+	if sum := e.run(CheckBroken); sum.Open != 0 || sum.Last.Read != 0 || reads != 0 {
+		t.Errorf("broken files: %+v, %+v, %d read in full", sum, sum.Last, reads)
+	}
+	if m, err := e.db.AssetMetaOf(t.Context(), sha); err != nil || m.Problem != "" || m.Reader != headerReader-1 || !hasCapture(m) {
 		t.Errorf("its row = %+v, %v", m, err)
 	}
 	e.damage(rel, whole)
+	if got := e.silent(1); len(got) != 0 {
+		t.Errorf("with the right bytes back: %+v", got)
+	}
 	if sum := e.run(CheckBroken); sum.Open != 0 || sum.Last.Read != 1 {
 		t.Errorf("with the right bytes back: %+v, %+v", sum, sum.Last)
 	}
-	if m, err := e.db.AssetMetaOf(ctx, sha); err != nil || m.Reader != headerReader || m.GPSTime.IsZero() {
+	if m, err := e.db.AssetMetaOf(t.Context(), sha); err != nil || m.Reader != headerReader || m.GPSTime.IsZero() {
 		t.Errorf("read again: %+v, %v", m, err)
 	}
-	// One that is really broken is still listed.
-	e.archive("Archive/T/2.JPG", []byte("not a JPEG at all"), 0)
-	if sum := e.run(CheckBroken); sum.Open != 1 {
-		t.Errorf("a broken file isn't listed: %+v", sum)
+}
+
+// A file that reads as broken but still holds its content really is broken,
+// whatever an older reader said: Broken files lists it, and nothing is
+// wrong with the disk.
+func TestHeadersReadAgainListAMalformedFile(t *testing.T) {
+	e := newEnv(t)
+	const rel = "Archive/T/1.JPG"
+	sha := e.archive(rel, []byte("not a JPEG at all"), 0)
+	if err := e.db.PutAssetMeta(t.Context(), catalog.AssetMeta{SHA256: sha, Reader: headerReader - 1, ReadAt: e.now}); err != nil {
+		t.Fatal(err)
 	}
+	sum := e.run(CheckBroken)
+	if ff := e.findings(CheckBroken, catalog.FindingOpen); len(ff) != 1 || ff[0].Members[0].RelPath != rel || sum.Last.Read != 1 {
+		t.Errorf("broken files = %+v", ff)
+	}
+	if dd, err := e.db.ArchiveDamages(t.Context()); err != nil || len(dd) != 0 {
+		t.Errorf("damage = %+v, %v", dd, err)
+	}
+	if sum = e.run(CheckBroken); sum.Open != 1 || sum.Last.Read != 0 {
+		t.Errorf("the next run: %+v", sum)
+	}
+}
+
+// A file the disk can't deliver any more is damaged too. A disk that fails
+// for every file is probably gone: that isn't read in full each time, and
+// isn't recorded for file after file. An error that isn't the disk's, or a
+// file an import holds, is for the next run.
+func TestHeadersReadAgainDiskErrors(t *testing.T) {
+	setup := func(t *testing.T, n int) (*env, []string) {
+		e := newEnv(t)
+		var shas []string
+		for i := range n {
+			shas = append(shas, e.archive(fmt.Sprintf("Archive/T/%02d.JPG", i), exifPhoto(t, i, "2019:08:10 13:12:00", "+02:00"), 0))
+		}
+		e.run(CheckBroken)
+		e.older(shas...)
+		return e, shas
+	}
+	fail := func(e *env, name string, err error, full bool) *int { // name "" = every file
+		read, reads := e.s.header, 0
+		e.s.header = func(p string) (header, error) {
+			if name == "" || filepath.Base(p) == name {
+				return failed("It can't be read: %v", err), nil
+			}
+			return read(p)
+		}
+		inner := e.s.hash
+		e.s.hash = func(ctx context.Context, p string) (string, error) {
+			reads++
+			if full && (name == "" || filepath.Base(p) == name) {
+				return "", err
+			}
+			return inner(ctx, p)
+		}
+		return &reads
+	}
+	state := func(t *testing.T, e *env, damaged, left int) {
+		t.Helper()
+		if ff := e.findings(CheckSilentDamage, catalog.FindingOpen); len(ff) != damaged {
+			t.Errorf("silent damage lists %d; want %d", len(ff), damaged)
+		}
+		if ff := e.findings(CheckBroken, catalog.FindingOpen); len(ff) != 0 {
+			t.Errorf("broken files = %+v", ff)
+		}
+		if todo, err := e.db.MetaToRead(t.Context(), headerReader); err != nil || len(todo) != left {
+			t.Errorf("the next run reads %d, %v; want %d", len(todo), err, left)
+		}
+	}
+	t.Run("one file", func(t *testing.T) {
+		e, _ := setup(t, 3)
+		fail(e, "01.JPG", syscall.EIO, true)
+		e.run(CheckBroken)
+		state(t, e, 1, 0)
+	})
+	t.Run("only once", func(t *testing.T) { // in full it reads fine
+		e, _ := setup(t, 3)
+		fail(e, "01.JPG", syscall.EIO, false)
+		e.run(CheckBroken)
+		state(t, e, 0, 1)
+	})
+	t.Run("the whole disk", func(t *testing.T) {
+		e, _ := setup(t, maxFailed+4)
+		reads := fail(e, "", syscall.EIO, true)
+		e.run(CheckBroken)
+		if *reads != 2*maxFailed { // each twice, as Silent damage does it
+			t.Errorf("read in full %d times", *reads)
+		}
+		state(t, e, maxFailed, 4)
+	})
+	t.Run("not the disk", func(t *testing.T) {
+		e, _ := setup(t, 3)
+		reads := fail(e, "", syscall.EMFILE, true)
+		e.run(CheckBroken)
+		if *reads != 0 {
+			t.Errorf("read in full %d times", *reads)
+		}
+		state(t, e, 0, 3)
+	})
+	t.Run("held", func(t *testing.T) {
+		e, _ := setup(t, 1)
+		reads := fail(e, "", syscall.EIO, true)
+		e.held.Store("Archive/T")
+		e.run(CheckBroken)
+		if *reads != 0 {
+			t.Errorf("read in full %d times", *reads)
+		}
+		state(t, e, 0, 1)
+	})
 }
 
 // A run stopped during the re-read keeps what it read, and says it isn't through.

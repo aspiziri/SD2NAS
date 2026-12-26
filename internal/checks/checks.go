@@ -214,6 +214,7 @@ type Service struct {
 	decoder PictureDecoder
 	removed func([]string)
 	hash    func(context.Context, string) (string, error) // media.HashFileContext; a seam for tests
+	header  func(string) (header, error)                  // readHeader; likewise
 	now     func() time.Time
 	log     *slog.Logger
 	rules   media.Rules
@@ -252,7 +253,7 @@ func New(cfg Config) (*Service, error) {
 		return nil, errors.New("checks: no photos root")
 	}
 	s := &Service{db: cfg.DB, photos: cfg.PhotosRoot, lock: cfg.Lock, held: cfg.Held, busy: cfg.Busy, thumbs: cfg.Thumbs, decoder: cfg.Decoder,
-		removed: cfg.Removed, hash: media.HashFileContext, now: cfg.Now, log: cfg.Log, rules: media.DefaultRules(),
+		removed: cfg.Removed, hash: media.HashFileContext, header: readHeader, now: cfg.Now, log: cfg.Log, rules: media.DefaultRules(),
 		wake: make(chan struct{}, 1), idleEvery: 2 * time.Second, listEvery: listEvery}
 	if s.now == nil {
 		s.now = time.Now
@@ -799,6 +800,8 @@ type run struct {
 	opts  map[string]any
 	res   *RunResult
 	metas map[string]catalog.AssetMeta // after the header pass
+	// diskErrs is how many files in a row the header pass got a disk error for.
+	diskErrs int
 	// paused is called while the run waits for the owner, an import or a promote.
 	paused func() error
 }
