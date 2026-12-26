@@ -20,7 +20,7 @@ const (
 	Gone   State = iota // it doesn't exist
 	Bare                // nothing in it, or only folders with nothing in them
 	InUse               // something in it
-	Unread              // it can't be read
+	Unread              // it can't be read, nor can it be told from what is in it
 )
 
 // Look says what is in folders of Archive/ (slash paths from the photos
@@ -32,10 +32,9 @@ type Look struct {
 	Read func(dir string) ([]fs.DirEntry, error)
 	// Known reports a folder that counts as in use whatever is in it. nil: none.
 	Known func(dir string) bool
-	// Unread hears of each folder that can't be read. nil: nobody.
-	Unread func(dir string, err error)
 
-	found map[string]State
+	found  map[string]State
+	unread map[string]error // why a folder is Unread: its own error or a subfolder's
 }
 
 // Settles reports whether entry e by itself means that its folder is in use.
@@ -46,7 +45,7 @@ func (l *Look) In(dir string) State {
 	st, ok := l.found[dir]
 	if !ok {
 		if l.found == nil {
-			l.found = map[string]State{}
+			l.found, l.unread = map[string]State{}, map[string]error{}
 		}
 		st = l.read(dir)
 		l.found[dir] = st
@@ -59,13 +58,11 @@ func (l *Look) read(dir string) State {
 		return InUse
 	}
 	entries, err := l.Read(dir)
-	if gone(err) {
+	if IsGone(err) {
 		return Gone
 	}
 	if err != nil {
-		if l.Unread != nil {
-			l.Unread(dir, err)
-		}
+		l.unread[dir] = err
 		return Unread
 	}
 	for _, e := range entries {
@@ -73,28 +70,36 @@ func (l *Look) read(dir string) State {
 			return InUse
 		}
 	}
+	// One subfolder that can't be read doesn't matter when another is in use,
+	// whichever comes first.
+	st := Bare
 	for _, e := range entries {
 		if !e.IsDir() || builtin.File(e.Name()) {
 			continue
 		}
-		if st := l.In(dir + "/" + e.Name()); st == InUse || st == Unread {
-			return st
+		switch sub := dir + "/" + e.Name(); l.In(sub) {
+		case InUse:
+			return InUse
+		case Unread:
+			if st != Unread {
+				st, l.unread[dir] = Unread, l.unread[sub]
+			}
 		}
 	}
-	return Bare
+	return st
 }
 
 // EmptyAt returns the empty folder that the place of file rel is in, the
 // topmost one when its parents hold nothing else either; "" when rel's
-// nearest folder still on disk holds something. ok is false when it can't
+// nearest folder still on disk holds something. The error says why it can't
 // tell.
-func (l *Look) EmptyAt(rel string) (folder string, ok bool) {
+func (l *Look) EmptyAt(rel string) (folder string, err error) {
 	for dir := path.Dir(rel); dir != "." && dir != "/"; dir = path.Dir(dir) {
 		switch l.In(dir) {
 		case Unread:
-			return "", false
+			return "", l.unread[dir]
 		case InUse:
-			return folder, true
+			return folder, nil
 		case Bare:
 			folder = dir
 		}
@@ -102,5 +107,5 @@ func (l *Look) EmptyAt(rel string) (folder string, ok bool) {
 			break
 		}
 	}
-	return folder, true
+	return folder, nil
 }

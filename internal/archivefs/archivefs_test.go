@@ -2,6 +2,7 @@ package archivefs
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,6 +163,69 @@ func TestCanWriteUnreadable(t *testing.T) {
 	err := e.fs.CanWrite(e.abs("Archive/2019/b.JPG"))
 	if !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("CanWrite = %v, want the permission error", err)
+	}
+}
+
+// A folder that can't be read, first or last in the listing, doesn't matter
+// when another one holds something; alone it leaves the question open.
+func TestLookPastAnUnreadableFolder(t *testing.T) {
+	bad := &fs.PathError{Op: "open", Path: "lost+found", Err: fs.ErrPermission}
+	list := func(names ...string) (out []fs.DirEntry) {
+		dir := t.TempDir()
+		for _, n := range names {
+			if err := os.Mkdir(filepath.Join(dir, n), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(filepath.Join(dir, n))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, fs.FileInfoToDirEntry(info))
+		}
+		return out
+	}
+	file := func() []fs.DirEntry {
+		p := filepath.Join(t.TempDir(), "a.JPG")
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []fs.DirEntry{fs.FileInfoToDirEntry(info)}
+	}()
+	for _, tc := range []struct {
+		name  string
+		order []string
+		want  error
+	}{
+		{"first", []string{"lost+found", "empty", "2020"}, nil},
+		{"last", []string{"2020", "empty", "lost+found"}, nil},
+		{"in the middle", []string{"empty", "lost+found", "2020"}, nil},
+		{"first, the rest empty", []string{"lost+found", "empty"}, bad},
+		{"last, the rest empty", []string{"empty", "lost+found"}, bad},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			look := Look{Read: func(dir string) ([]fs.DirEntry, error) {
+				switch dir {
+				case "Archive":
+					return list(tc.order...), nil
+				case "Archive/lost+found":
+					return nil, bad
+				case "Archive/2020":
+					return file, nil
+				case "Archive/empty":
+					return nil, nil
+				}
+				return nil, fs.ErrNotExist
+			}}
+			for range 2 { // the second answer comes from memory
+				if folder, err := look.EmptyAt("Archive/2021/c.JPG"); folder != "" || err != tc.want {
+					t.Fatalf("EmptyAt = %q, %v; want no empty folder and %v", folder, err, tc.want)
+				}
+			}
+		})
 	}
 }
 

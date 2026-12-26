@@ -106,7 +106,7 @@ func (s *Service) newScan(ctx context.Context, set catalog.Settings, r *ScanResu
 		copies: map[string]catalog.ArchiveCopy{}, keepCopy: map[string]bool{}, seenCopies: map[string]catalog.ArchiveCopy{},
 		seen: map[string]bool{}, readOther: map[string]bool{}, unread: map[sizeTime]bool{}, unreadAt: map[string]bool{},
 		damage: map[string]catalog.ArchiveDamage{},
-		look:   s.look(r), heldAt: map[string]bool{}, heldSHA: map[string]bool{}}, nil
+		look:   s.look(), heldAt: map[string]bool{}, heldSHA: map[string]bool{}}, nil
 }
 
 // held reports whether a promote is writing into directory rel.

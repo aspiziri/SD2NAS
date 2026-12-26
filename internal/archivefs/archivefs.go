@@ -151,11 +151,10 @@ func (f *FS) check(dst, except string) error {
 	if !ok {
 		return nil
 	}
-	var unread error
-	look := Look{Read: f.list, Known: f.isKnown, Unread: func(_ string, err error) { unread = err }}
-	folder, ok := look.EmptyAt(rel)
-	if !ok {
-		return fmt.Errorf("look at the archive before writing there: %w", unread)
+	look := Look{Read: f.list, Known: f.isKnown}
+	folder, err := look.EmptyAt(rel)
+	if err != nil {
+		return fmt.Errorf("look at the archive before writing there: %w", err)
 	}
 	e := EmptyError{Folder: folder}
 	if folder == "" {
@@ -227,5 +226,6 @@ func (f *FS) isKnown(dir string) bool {
 	return err == nil && os.SameFile(info, k.info)
 }
 
-// gone reports whether err means that a folder doesn't exist.
-func gone(err error) bool { return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) }
+// IsGone reports whether err means that a file or folder doesn't exist, not
+// that it couldn't be looked at.
+func IsGone(err error) bool { return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) }

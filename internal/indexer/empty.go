@@ -76,13 +76,12 @@ func (s *Service) lastEmpty() []EmptyFolder {
 	return s.status.Last.Empty
 }
 
-// look is a fresh look at the archive's folders for a pass with result r.
-func (s *Service) look(r *ScanResult) archivefs.Look {
+// look is a fresh look at the archive's folders.
+func (s *Service) look() archivefs.Look {
 	return archivefs.Look{
 		Read: func(dir string) ([]fs.DirEntry, error) {
 			return s.readDir(filepath.Join(s.photosRoot, filepath.FromSlash(dir)))
 		},
-		Unread: func(dir string, err error) { r.errorf("%s: %v", dir, err) },
 	}
 }
 
@@ -92,14 +91,18 @@ func (s *Service) look(r *ScanResult) archivefs.Look {
 // can't be read are left alone too. It looks at the disk as it is now, not at
 // the pass's listing: a share can go in the middle of that.
 func (sc *scan) holdBack(rows []catalog.ArchiveEntry) {
-	count := map[string]int{}
+	count, unread := map[string]int{}, map[string]bool{}
 	hold := func(rel, sha string) {
 		if sc.s.held(rel) {
 			return // a promote writes there; check leaves it alone too
 		}
-		dir, ok := sc.look.EmptyAt(rel)
-		if ok && (dir == "" || dir == sc.confirmed) {
+		dir, err := sc.look.EmptyAt(rel)
+		if err == nil && (dir == "" || dir == sc.confirmed) {
 			return
+		}
+		if err != nil && !unread[err.Error()] {
+			unread[err.Error()] = true
+			sc.r.errorf("can't tell whether files are gone or their share isn't mounted, so they are left as they are: %v", err)
 		}
 		if dir != "" {
 			count[dir]++

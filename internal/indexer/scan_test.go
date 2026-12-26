@@ -3,11 +3,13 @@ package indexer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1223,6 +1225,52 @@ func TestUnreadableFolderNotMissing(t *testing.T) {
 	}
 	wantAsset(t, db, "alpha", catalog.StateArchived, "Archive/A/a.JPG")
 	wantAsset(t, db, "charlie", catalog.StateMissing, "Archive/B/c.JPG")
+}
+
+// A folder nobody may open doesn't keep the files of another, deleted folder
+// from being marked missing, wherever it comes in the listing. With nothing
+// else in the archive it does: the share may not be mounted.
+func TestUnreadableFolderAndADeletedOne(t *testing.T) {
+	for _, bad := range []string{"#private", "zz private"} {
+		for _, other := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, another folder %v", bad, other), func(t *testing.T) {
+				s, db, photos := setup(t)
+				put(t, photos, "Archive/2019/a.JPG", "alpha", t0)
+				put(t, photos, "Archive/"+bad+"/p.JPG", "private", t0)
+				want := ScanResult{}
+				if other {
+					put(t, photos, "Archive/2020/b.JPG", "bravo", t0)
+					want = ScanResult{Listed: 1, Unchanged: 1, Missing: 1}
+				}
+				rescan(t, s)
+				if err := os.RemoveAll(filepath.Join(photos, "Archive", "2019")); err != nil {
+					t.Fatal(err)
+				}
+				realReadDir := s.readDir
+				s.readDir = func(p string) ([]os.DirEntry, error) {
+					if filepath.Base(p) == bad {
+						return nil, &fs.PathError{Op: "open", Path: p, Err: fs.ErrPermission}
+					}
+					return realReadDir(p)
+				}
+				r := rescan(t, s)
+				wantCounts(t, r, want)
+				wantEmpty(t, r, nil)
+				wantAsset(t, db, "private", catalog.StateArchived, "Archive/"+bad+"/p.JPG")
+				if other {
+					wantAsset(t, db, "alpha", catalog.StateMissing, "Archive/2019/a.JPG")
+					if len(r.Errors) != 1 {
+						t.Errorf("errors = %q; want only the folder", r.Errors)
+					}
+					return
+				}
+				wantAsset(t, db, "alpha", catalog.StateArchived, "Archive/2019/a.JPG")
+				if len(r.Errors) != 2 || !strings.Contains(r.Errors[1], "left as they are") {
+					t.Errorf("errors = %q; want the folder, and what was left alone", r.Errors)
+				}
+			})
+		}
+	}
 }
 
 func TestPromoteHeldFolderSkipped(t *testing.T) {
