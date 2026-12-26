@@ -109,7 +109,7 @@ func describeDone(in catalog.Ingest) (level, body string) {
 	}
 	body += "."
 	if !in.SafeToFormat {
-		return LevelWarning, body + " Do not format the card."
+		return LevelWarning, body + " Do not format the card." + damagedCopies(in.Damaged)
 	}
 	body += " Card safe to format."
 	if in.ClockWarnings > 0 {
@@ -125,6 +125,20 @@ func missingCopies(n int) string {
 		return "1 file's archive copy is missing"
 	}
 	return fmt.Sprintf("%d files' archive copies are missing", n)
+}
+
+// damagedCopies names the archive files that are damaged while this card may
+// hold their only good copy, and what lifts the block.
+func damagedCopies(rels []string) string {
+	const fix = " Restore a healthy copy, or accept the change: see Silent damage under Archive, Checks."
+	switch n := len(rels) - 1; {
+	case n < 0:
+		return ""
+	case n == 0:
+		return " " + rels[0] + " is damaged, and this card may hold the only good copy." + fix
+	default:
+		return fmt.Sprintf(" %s and %d more archive %s are damaged, and this card may hold the only good copies.", rels[0], n, plural(n, "file", "files")) + fix
+	}
 }
 
 // maxExts is how many unsupported extensions the message names.
