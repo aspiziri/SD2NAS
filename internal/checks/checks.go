@@ -41,6 +41,7 @@ const (
 	PhaseIndex    = "index"    // reading the catalog
 	PhaseHeaders  = "headers"  // the header pass: new content only
 	PhasePictures = "pictures" // comparing thumbnails (HEIC/JPG)
+	PhaseFolders  = "folders"  // listing the archive's folders (unsupported formats)
 	PhaseContents = "contents" // reading whole files (silent damage)
 	PhaseDecoding = "decoding" // reading pictures all the way through (damaged pictures)
 	PhaseChecking = "checking" // applying the rule
@@ -104,6 +105,7 @@ type check struct {
 	headers  bool // needs the header pass
 	pics     bool // compares pictures (shows the pictures phase)
 	contents bool // reads a part of the archive in full on each run (shows the contents phase)
+	lists    bool // lists the archive's folders itself (shows the folders phase)
 	decodes  bool // reads pictures all the way through (shows the decoding phase)
 	grouped  bool // its findings carry a Group; Summary.Groups counts the open ones
 	options  []option
@@ -135,9 +137,14 @@ type RunResult struct {
 	Read       int       `json:"read"`             // files whose headers this run read
 	Found      int       `json:"found"`            // findings (open, possible or dismissed)
 	Unread     int       `json:"unread,omitempty"` // silent damage: files SD2NAS wasn't able to open or read, for a reason other than the disk
-	Error      string    `json:"error,omitempty"`  // the run failed; the findings are the previous run's
-	Stopped    bool      `json:"stopped,omitempty"`
-	TimeUp     bool      `json:"time_up,omitempty"` // damaged pictures: the run reached its time limit; the next one goes on
+	// unsupported formats: folders that couldn't be listed (all of them) and
+	// the first few of their paths; what was found in them before is kept.
+	UnreadFolders int      `json:"unread_folders,omitempty"`
+	UnreadAt      []string `json:"unread_at,omitempty"`
+
+	Error   string `json:"error,omitempty"` // the run failed; the findings are the previous run's
+	Stopped bool   `json:"stopped,omitempty"`
+	TimeUp  bool   `json:"time_up,omitempty"` // damaged pictures: the run reached its time limit; the next one goes on
 }
 
 // Summary is one check as the checks list shows it.
@@ -214,6 +221,7 @@ type Service struct {
 	decoder PictureDecoder
 	removed func([]string)
 	hash    func(context.Context, string) (string, error) // media.HashFileContext; a seam for tests
+	readDir func(string) ([]os.DirEntry, error)           // os.ReadDir; likewise
 	now     func() time.Time
 	log     *slog.Logger
 	rules   media.Rules
@@ -252,7 +260,7 @@ func New(cfg Config) (*Service, error) {
 		return nil, errors.New("checks: no photos root")
 	}
 	s := &Service{db: cfg.DB, photos: cfg.PhotosRoot, lock: cfg.Lock, held: cfg.Held, busy: cfg.Busy, thumbs: cfg.Thumbs, decoder: cfg.Decoder,
-		removed: cfg.Removed, hash: media.HashFileContext, now: cfg.Now, log: cfg.Log, rules: media.DefaultRules(),
+		removed: cfg.Removed, hash: media.HashFileContext, readDir: os.ReadDir, now: cfg.Now, log: cfg.Log, rules: media.DefaultRules(),
 		wake: make(chan struct{}, 1), idleEvery: 2 * time.Second, listEvery: listEvery}
 	if s.now == nil {
 		s.now = time.Now
@@ -290,6 +298,9 @@ func New(cfg Config) (*Service, error) {
 	if err := s.recoverPending(ctx); err != nil {
 		return nil, err
 	}
+	if err := s.dropSupported(ctx); err != nil {
+		return nil, err
+	}
 	if err := s.refresh(ctx); err != nil {
 		return nil, err
 	}
@@ -300,7 +311,7 @@ func New(cfg Config) (*Service, error) {
 // allChecks is every check in the order the nightly queue runs them: the
 // ones that read whole files last, so they hold up no other.
 func allChecks() []*check {
-	return []*check{heicJPGCheck(), duplicatesCheck(), brokenCheck(), badDatesCheck(), folderDatesCheck(), strayPhotosCheck(), oldNamesCheck(), silentDamageCheck(),
+	return []*check{heicJPGCheck(), duplicatesCheck(), brokenCheck(), badDatesCheck(), folderDatesCheck(), strayPhotosCheck(), oldNamesCheck(), unsupportedCheck(), silentDamageCheck(),
 		damagedPicturesCheck()}
 }
 
@@ -438,6 +449,7 @@ func (s *Service) statusLocked() Status {
 		st.Checks[i].Groups = maps.Clone(st.Checks[i].Groups)
 		if st.Checks[i].Last != nil {
 			l := *st.Checks[i].Last
+			l.UnreadAt = slices.Clone(l.UnreadAt)
 			st.Checks[i].Last = &l
 		}
 	}
@@ -698,6 +710,9 @@ func (s *Service) work() {
 		}
 		if c.pics {
 			phases = append(phases, PhasePictures)
+		}
+		if c.lists {
+			phases = append(phases, PhaseFolders)
 		}
 		if c.contents {
 			phases = append(phases, PhaseContents)

@@ -244,6 +244,18 @@ func (d *DB) ReplaceFindings(ctx context.Context, checkID string, found []Findin
 	})
 }
 
+// DropFindings deletes check checkID's findings ids, whatever their state.
+func (d *DB) DropFindings(ctx context.Context, checkID string, ids []int64) error {
+	return d.tx(ctx, func(tx *sql.Tx) error {
+		for _, id := range ids {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM check_findings WHERE check_id = ? AND id = ?", checkID, id); err != nil {
+				return fmt.Errorf("drop finding %d of %s: %w", id, checkID, err)
+			}
+		}
+		return nil
+	})
+}
+
 const findingCols = "id, check_id, key, state, possible, folder, data, found_at, updated_at"
 
 func scanFinding(s scanner) (Finding, error) {
