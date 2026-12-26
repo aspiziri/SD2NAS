@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -369,6 +370,14 @@ func TestShiftVerifyComparesPictures(t *testing.T) {
 	d.thumbs = nil
 	if v, _ := d.verify(ctx, req); !strings.Contains(v.Why, "can't render thumbnails") {
 		t.Errorf("without a renderer: %+v", v)
+	}
+	// So is one whose GPS time moved with the rest.
+	gps := req
+	gps.Before, gps.After = maps.Clone(req.Before), maps.Clone(req.After)
+	gps.Before["XMP-exif:GPSDateTime"], gps.After["XMP-exif:GPSDateTime"] = "2010:01:21 18:05:33Z", "2010:01:21 19:05:33Z"
+	d.thumbs = &fakeThumbs{dir: t.TempDir(), pics: map[string][]byte{oldSHA: same, newSHA: same}}
+	if v, _ := d.verify(ctx, gps); !strings.Contains(v.Why, "GPS time must stay") {
+		t.Errorf("GPS time moved: %+v", v)
 	}
 	// A copy whose capture time didn't move by the shift is refused.
 	cs.Input = string(shiftIn("GoPro HERO3+ Black Edition", 2*secs, "", ""))

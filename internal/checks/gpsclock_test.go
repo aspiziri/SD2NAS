@@ -350,7 +350,7 @@ func TestHeadersReadAgainKeepWhatIsKnown(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		m.Reader, m.GPSTime, m.TZOffset = headerReader-1, time.Time{}, ""
+		m.Reader, m.GPSTime, m.TZOffset = 3, time.Time{}, "" // 3: the last one that didn't read GPS time
 		if err := e.db.PutAssetMeta(ctx, m); err != nil {
 			t.Fatal(err)
 		}
