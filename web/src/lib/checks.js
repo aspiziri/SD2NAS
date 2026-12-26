@@ -59,7 +59,7 @@ export const CHECKS = {
     groups: SILENT_GROUPS,
     bad: true,
     partial: true,
-    lead: 'The contents of these files changed, but their size and modified time didn’t, so it’s unlikely anyone edited them. SD2NAS changes nothing here: replace the damaged file yourself with a healthy copy or a backup, then rescan the archive and run this check again. Until then, a card that holds the original isn’t safe to format. Dismiss only hides a file here; it doesn’t make the card safe. If you did change a file on purpose, update its modified time, then rescan the archive: SD2NAS accepts the new contents.',
+    lead: 'The contents of these files changed, but their size and modified time didn’t, so it’s unlikely anyone edited them. SD2NAS changes nothing here: replace the damaged file yourself with a healthy copy or a backup, then rescan the archive and run this check again. Until then, a card that holds the original isn’t safe to format, even if you delete the damaged file. Dismiss only hides a file here; it doesn’t make the card safe. If you did change a file on purpose, update its modified time, then rescan the archive: SD2NAS accepts the new contents.',
     leadClass: 'warn',
     aside: 'Thumbnails are here to tell files apart. They may have been made before the damage, so a good thumbnail doesn’t mean a good file.',
     options: [{ key: 'cycle_days', type: 'int', min: 7, max: 365, label: 'Read the whole archive once every', suffix: 'runs',
@@ -264,6 +264,7 @@ export const PHASE_LABELS = {
   pictures: 'Comparing pictures',
   contents: 'Reading files',
   checking: 'Checking',
+  purging: 'Purging',
 };
 
 // phaseSteps is the running check's phase row: [{ label, state: done|current|todo }].
@@ -283,7 +284,7 @@ export function progressLine(p) {
   if (!p) return '';
   if (p.paused_by === 'user') return 'Paused. Press Resume to carry on.';
   if (p.paused_by === 'busy') return 'Waiting for an import or promote to finish. It carries on by itself.';
-  if ((p.phase === 'headers' || p.phase === 'contents') && p.total) return `${formatCount(p.done)} of ${plural(p.total, 'file', 'files')}`;
+  if ((p.phase === 'headers' || p.phase === 'contents' || p.phase === 'purging') && p.total) return `${formatCount(p.done)} of ${plural(p.total, 'file', 'files')}`;
   if (p.phase === 'pictures' && p.total) return `${formatCount(p.done)} of ${plural(p.total, 'pair', 'pairs')} compared`;
   if (p.total) return `${formatCount(p.done)} of ${formatCount(p.total)}`;
   return PHASE_LABELS[p.phase] ? `${PHASE_LABELS[p.phase]}…` : 'Starting…';
@@ -440,7 +441,7 @@ export function silentGroups(findings) {
   }).filter((x) => x.findings.length);
 }
 
-const COPY_STATES = { damaged: ['Damaged', 'bad'], healthy: ['Healthy', 'ok'] };
+const COPY_STATES = { damaged: ['Damaged', 'bad'], missing: ['Missing', 'bad'], healthy: ['Healthy', 'ok'] };
 
 // silentCopies is a damaged file's paths, itself first: { rel_path, dir, name
 // (when it isn't the file's own), label, cls, read (the day it was read
@@ -458,6 +459,7 @@ export function silentCopies(f) {
 // silentFound is a damaged file's first line: "Damage found 2026-12-25".
 export function silentFound(f) {
   const when = `Damage found ${formatWhen(f.found_at).slice(0, 10)}`;
+  if (f.members[0]?.state === 'missing') return `${when}, and gone from the archive since. Put a healthy copy back, or import its card again.`;
   return f.reason === 'unreadable' ? `${when}: a disk error, it can’t be read` : when;
 }
 
@@ -486,14 +488,57 @@ export function purgeNotes(plan) {
       text: `The archive's copy of ${good === 1 ? 'one of these files' : `${formatCount(good)} of these files`} is damaged, so ${good === 1 ? 'this may be the last healthy one. It is' : 'these may be the last healthy ones. Those are'} left out of the purge: restore ${good === 1 ? 'it' : 'them'} instead.`,
     });
   }
-  if (!plan.kept_gone.length && !good && plan.purgeable) {
+  const odd = plan.kept_changed?.length ?? 0;
+  if (odd) {
+    notes.push({
+      cls: 'warn',
+      text: `The copy kept for ${odd === 1 ? 'one of these files' : `${formatCount(odd)} of these files`} changed since the last scan, or can't be read. ${odd === 1 ? 'It is' : 'Those are'} left out of the purge: rescan the archive, then try again.`,
+    });
+  }
+  if (!plan.kept_gone.length && !good && !odd && plan.purgeable) {
     notes.push({ cls: 'ok', text: '✓ The copy kept in place of each of these is still in the archive.' });
+  }
+  if (plan.reads) {
+    notes.push({
+      cls: '',
+      text: `SD2NAS reads ${plan.reads === 1 ? 'that copy' : `the ${plural(plan.reads, 'kept copy', 'kept copies')}`} first (${formatBytes(plan.read_bytes)}), in the background, and leaves out any file whose kept copy is damaged.`,
+    });
   }
   if (plan.missing) notes.push({ cls: 'warn', text: `${plural(plan.missing, 'file is', 'files are')} already gone from the quarantine folder; ${plan.missing === 1 ? 'it is' : 'they are'} only taken off the list.` });
   return notes;
 }
 
-// actionToast sums up a quarantine, restore or purge result: { text, kind }.
+// PURGE is what a purge goes by in the checks Status (running.check, queued).
+export const PURGE = 'purge';
+
+// purgeToast sums up a finished purge (QuarantineList.last_purge): { text, kind }.
+export function purgeToast(p) {
+  const done = `Purged ${plural(p.done, 'file', 'files')}${p.done ? `, freeing ${formatBytes(p.bytes)}` : ''}.`;
+  if (p.stopped) return { text: `Purge stopped. ${done} The rest are still in quarantine.`, kind: 'warn' };
+  if (p.error) return { text: `The purge failed: ${p.error}. ${done} The rest are still in quarantine.`, kind: 'bad' };
+  if (p.left.length) return { text: `${done} ${plural(p.left.length, 'file is', 'files are')} still in quarantine: the page says why.`, kind: p.done ? 'warn' : 'bad' };
+  if (!p.done && p.missing) return { text: `Took ${plural(p.missing, 'file', 'files')} off the list.`, kind: 'ok' };
+  return { text: done, kind: 'ok' };
+}
+
+// purgeLeft is what the page keeps showing of the last purge while files are
+// in quarantine (theirs are rels): { title, reasons: [{ reason, files }] }, or
+// null when it left nothing to deal with.
+export function purgeLeft(p, rels) {
+  if (!p || !rels.length) return null;
+  const when = formatWhen(p.finished_at);
+  if (p.error) {
+    return { title: p.stopped ? "SD2NAS stopped during the last purge. The files it hadn't got to are still in quarantine." : `The purge failed at ${when}: ${p.error}`, reasons: [] };
+  }
+  const here = new Set(rels);
+  const by = new Map();
+  for (const l of p.left) if (here.has(l.rel_path)) by.set(l.reason, [...(by.get(l.reason) ?? []), l.rel_path]);
+  if (!by.size) return null;
+  const n = [...by.values()].reduce((k, fs) => k + fs.length, 0);
+  return { title: `The purge at ${when} left ${plural(n, 'file', 'files')} in quarantine`, reasons: [...by].map(([reason, files]) => ({ reason, files })) };
+}
+
+// actionToast sums up a quarantine or restore result: { text, kind }.
 export function actionToast(verb, res, noun = ['file', 'files']) {
   const done = plural(res.done, noun[0], noun[1]);
   if (!res.left.length) return { text: `${verb} ${done}.`, kind: 'ok' };

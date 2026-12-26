@@ -6,7 +6,7 @@
   import { cardName, formatWhen, formatBytes, formatCount, levelClass, groupKnown, outcomeFiles } from '../lib/format.js';
   import LiveIngest from '../components/LiveIngest.svelte';
   import { navigate } from '../lib/router.svelte.js';
-  import { describeError, plural, missingCopies } from '../lib/messages.js';
+  import { describeError, plural, missingCopies, damagedCopies } from '../lib/messages.js';
   import { toast } from '../lib/toast.svelte.js';
   import Dialog from '../components/Dialog.svelte';
   import Icon from '../components/Icon.svelte';
@@ -257,9 +257,9 @@
       {/if}
       {#if damaged.length}
         <details open>
-          <summary>{@render chev()}<span class="t bad">{plural(damaged.length, 'archive file is', 'archive files are')} damaged</span></summary>
+          <summary>{@render chev()}<span class="t bad">{damagedCopies(damaged.length, ingest.damaged_missing)}</span></summary>
           <div class="dbody">
-            <p class="muted small">{damaged.length === 1 ? 'Its' : 'Their'} contents changed since the import, and SD2NAS knows of no healthy copy in the archive, so this card may hold the only good {damaged.length === 1 ? 'one' : 'ones'}. The card isn't safe to format until you restore a healthy copy, or accept the change. <a href="/archive/checks/silent_damage">Silent damage</a> says how.</p>
+            <p class="muted small">{damaged.length === 1 ? 'Its' : 'Their'} contents changed since the import, and SD2NAS knows of no healthy copy in the archive, so this card may hold the only good {damaged.length === 1 ? 'one' : 'ones'}. The card isn't safe to format until you restore a healthy copy{#if (ingest.damaged_missing ?? 0) < damaged.length}, or accept the change{/if}.{#if ingest.damaged_missing}{' '}If the card still has a good one, import it again, then re-import the missing files.{/if}{' '}<a href="/archive/checks/silent_damage">Silent damage</a> says how.</p>
             {@render fileList(damaged, damagedRow)}
           </div>
         </details>

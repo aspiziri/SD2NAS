@@ -7,7 +7,7 @@
   import { formatBytes } from '../lib/format.js';
   import { describeError, plural } from '../lib/messages.js';
   import { toast } from '../lib/toast.svelte.js';
-  import { CHECKS, checkTitle, checkSections, checkState, statusPill, runLine, runProblem, phaseSteps, progressPercent, progressLine,
+  import { CHECKS, PURGE, checkTitle, checkSections, checkState, statusPill, runLine, runProblem, phaseSteps, progressPercent, progressLine,
     coverageLine, coveragePercent, unreadLine, problemClass } from '../lib/checks.js';
   import CheckOptions from '../components/CheckOptions.svelte';
   import Icon from '../components/Icon.svelte';
@@ -33,6 +33,7 @@
   // The first-run note, once under the title: when a check card would have shown it (not run yet,
   // needs headers, not running now, and no headers check has run).
   const firstRunHint = $derived(firstHeaders && (st?.checks ?? []).some((c) => !c.last && CHECKS[c.id]?.headers && st.running?.check !== c.id));
+  const purging = $derived(checkState(st, PURGE)); // idle, queued, running or paused
   const nightlyAt = $derived(live.indexer.next_scan ? live.indexer.next_scan.slice(11, 16) : '03:00');
 
   async function call(id, path, method = 'POST', body = undefined) {
@@ -86,7 +87,7 @@
     <div class="card-head">
       <div class="t"><b>Quarantine</b>
         <span class="muted">
-          {#if st.quarantine.files}{' '}· {plural(st.quarantine.files, 'file', 'files')} · {formatBytes(st.quarantine.bytes)}, waiting for you to purge{:else}{' '}· empty{/if}
+          {#if st.quarantine.files}{' '}· {plural(st.quarantine.files, 'file', 'files')} · {formatBytes(st.quarantine.bytes)}, {purging === 'idle' ? 'waiting for you to purge' : purging === 'queued' ? 'purge queued' : 'purging'}{:else}{' '}· empty{/if}
         </span>
       </div>
       <div class="acts"><a class="btn sm" href="/archive/checks/quarantine">Open quarantine →</a></div>
@@ -162,7 +163,7 @@
             <input type="checkbox" role="switch" checked={c.nightly} disabled={busy === c.id} onchange={(e) => setNightly(c, e.currentTarget.checked)} />
             Run nightly
           </label>
-          <span>{state === 'queued' && run === null ? 'Waiting for the check before it.' : runLine(c, nightlyAt)}</span>
+          <span>{state === 'queued' && run === null ? st.running?.check === PURGE ? 'Waiting for the purge to finish.' : 'Waiting for the check before it.' : runLine(c, nightlyAt)}</span>
           <span class="spacer"></span>
           {#if meta.options?.length}
             <details class="set">

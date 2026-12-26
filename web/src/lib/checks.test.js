@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   countLabel, countClass, checkState, statusPill, runProblem, phaseSteps, progressPercent, progressLine,
   groupByFolder, folderPairLabel, sessionOf, defaultKeep, keepIn, keptFolder, copyLines, removals, removalBytes, removalCount,
-  checkSections, orderedChecks, openGroups, handledLine, strayOff, strayFits, strayWhere, mediaNoun, brokenLabel, ingestLine, purgeTitle, purgeNotes, actionToast, nightlyLine, damagedOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
+  checkSections, orderedChecks, openGroups, handledLine, strayOff, strayFits, strayWhere, mediaNoun, brokenLabel, ingestLine, purgeTitle, purgeNotes, purgeToast, purgeLeft, actionToast, nightlyLine, damagedOpen, badgeText, dirOf, leaf, localDay, CHECKS, stem, swapped, dims, extOf, dateReason, captureLabel, mismatchLine, groupCounts, mismatchGroups, FOLDER_GROUPS,
   mismatchOff, folderWindow, cameraMatches, reviewPhotos, photoKey, SILENT_GROUPS, silentGroups, silentCopies, silentFound, coverageLine, coveragePercent, emptyLine, unreadLine, problemClass,
 } from './checks.js';
 
@@ -134,6 +134,38 @@ test('purge dialog wording', () => {
   assert.match(purgeNotes({ purgeable: 0, kept_gone: [], last_good: [{}, {}], missing: 0 })[0].text, /copy of 2 of these files .* restore them instead\.$/);
 });
 
+test('purge dialog: what is read first, and a kept copy that changed', () => {
+  const n = purgeNotes({ purgeable: 5, kept_gone: [], last_good: [], kept_changed: [], missing: 0, reads: 3, read_bytes: 12_000_000 });
+  assert.deepEqual(n.map((x) => x.cls), ['ok', '']);
+  assert.equal(n[1].text, 'SD2NAS reads the 3 kept copies first (12.0 MB), in the background, and leaves out any file whose kept copy is damaged.');
+  const odd = purgeNotes({ purgeable: 0, kept_gone: [], last_good: [], kept_changed: [{}], missing: 0, reads: 0 });
+  assert.deepEqual(odd, [{ cls: 'warn', text: "The copy kept for one of these files changed since the last scan, or can't be read. It is left out of the purge: rescan the archive, then try again." }]);
+});
+
+test('purge progress and result', () => {
+  const p = { phase: 'purging', phases: ['purging'], done: 3, total: 1200, paused_by: '' };
+  assert.equal(progressLine(p), '3 of 1,200 files');
+  assert.match(progressLine({ ...p, paused_by: 'busy' }), /^Waiting for an import or promote/);
+  const r = (o) => ({ finished_at: '2026-12-26T12:00:00Z', files: 5, done: 5, bytes: 2_000_000, left: [], missing: 0, ...o });
+  assert.deepEqual(purgeToast(r()), { text: 'Purged 5 files, freeing 2.0 MB.', kind: 'ok' });
+  assert.deepEqual(purgeToast(r({ done: 0, bytes: 0, missing: 2 })), { text: 'Took 2 files off the list.', kind: 'ok' });
+  assert.deepEqual(purgeToast(r({ done: 1, stopped: true })), { text: 'Purge stopped. Purged 1 file, freeing 2.0 MB. The rest are still in quarantine.', kind: 'warn' });
+  assert.equal(purgeToast(r({ error: 'x', done: 0 })).text, 'The purge failed: x. Purged 0 files. The rest are still in quarantine.');
+  const left = [{ rel_path: 'Archive/a.JPG', reason: 'One.' }, { rel_path: 'Archive/b.JPG', reason: 'Two.' }, { rel_path: 'Archive/c.JPG', reason: 'One.' }];
+  assert.deepEqual(purgeToast(r({ done: 2, left })), { text: 'Purged 2 files, freeing 2.0 MB. 3 files are still in quarantine: the page says why.', kind: 'warn' });
+
+  const l = purgeLeft(r({ left }), ['Archive/a.JPG', 'Archive/b.JPG', 'Archive/c.JPG', 'Archive/d.JPG']);
+  assert.match(l.title, /^The purge at 2026-12-26 .* left 3 files in quarantine$/);
+  assert.deepEqual(l.reasons, [{ reason: 'One.', files: ['Archive/a.JPG', 'Archive/c.JPG'] }, { reason: 'Two.', files: ['Archive/b.JPG'] }]);
+  // Restored since: nothing left to say.
+  assert.equal(purgeLeft(r({ left }), ['Archive/d.JPG']), null);
+  assert.equal(purgeLeft(r({ stopped: true }), ['Archive/d.JPG']), null); // the owner stopped it
+  assert.match(purgeLeft(r({ stopped: true, error: 'x' }), ['Archive/d.JPG']).title, /^SD2NAS stopped during the last purge\./);
+  assert.match(purgeLeft(r({ error: 'disk full' }), ['Archive/d.JPG']).title, /^The purge failed at .*: disk full$/);
+  assert.equal(purgeLeft(undefined, ['Archive/d.JPG']), null);
+  assert.equal(purgeLeft(r({ error: 'x' }), []), null);
+});
+
 test('action toasts', () => {
   assert.deepEqual(actionToast('Quarantined', { done: 3, left: [] }), { text: 'Quarantined 3 files.', kind: 'ok' });
   const t = actionToast('Quarantined', { done: 295, left: [{ reason: 'It changed.' }, { reason: 'It changed.' }, { reason: 'It changed.' }] }, ['JPG', 'JPGs']);
@@ -259,6 +291,10 @@ test('silent damage: sections, copies and the first line', () => {
   assert.deepEqual(silentCopies(both)[1], { rel_path: 'Archive/2020/Best of/a.JPG', dir: '2020/Best of/', name: 'a.JPG', label: 'Healthy', cls: 'ok', read: '2026-12-25', quarantined: false });
   assert.equal(silentCopies(held)[1].quarantined, true);
   assert.equal(silentFound(only), 'Damage found 2026-12-25');
+  // A damaged file deleted since stays listed.
+  const gone = silent(5, 'none', [['Archive/a.JPG', 'missing']]);
+  assert.deepEqual([silentCopies(gone)[0].label, silentCopies(gone)[0].cls], ['Missing', 'bad']);
+  assert.match(silentFound(gone), /^Damage found 2026-12-25, and gone from the archive since\./);
   assert.equal(silentFound({ ...only, reason: 'unreadable' }), 'Damage found 2026-12-25: a disk error, it can’t be read');
   // The viewer steps through the files in the list's order, one photo each.
   assert.deepEqual(reviewPhotos('silent_damage', [both, held, only]).map((x) => x.key), [photoKey(only, only.members[0]), photoKey(both, both.members[0]), photoKey(held, held.members[0])]);
