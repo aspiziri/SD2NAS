@@ -245,7 +245,7 @@
             <div class="dbody">
               {#if act && importing}{@render waitLine()}{/if}
               {#if act}<div class="ract inbody">{@render reimportMissing()}</div>{/if}
-              <p class="muted small">SD2NAS knows these files but didn't find them in the archive, so the card isn't safe to format. They may have been moved, or their share isn't mounted. Run a scan on the <a href="/archive">Archive index</a> page, then import the card again. The scan lists the ones it can't find as missing, and then you can re-import those from here.</p>
+              <p class="muted small">SD2NAS knows these files but didn't find them in the archive, so the card isn't safe to format. They may have been moved, or their share isn't mounted. Run a scan on the <a href="/archive">Archive index</a> page, then import the card again. The scan lists the ones it can't find as missing, or asks about a folder that is suddenly empty. Files listed as missing can be re-imported from here.</p>
               {#if forget && forget.restore_requested > 0}
                 <p class="small">{plural(forget.restore_requested, 'file', 'files')} will be imported again the next time you insert the card.</p>
               {/if}
