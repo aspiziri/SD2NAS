@@ -35,6 +35,7 @@ func TestFolderOf(t *testing.T) {
 		{"Archive/2007-09-31 - Random Party/a.jpg", "Archive/2007-09-31 - Random Party", "2007-09-31", 31, true},
 		{"Archive/Scans/a.jpg", "", "", 0, false},
 		{"Archive/2019-13-01 - x/a.jpg", "", "", 0, false},
+		{"Archive/2021-22 - Season/2021-11-03 - Game/a.jpg", "Archive/2021-22 - Season/2021-11-03 - Game", "2021-11-03", 3, true},
 		{"Archive/a.jpg", "", "", 0, false},
 	} {
 		df, ok := folderOf(c.rel)
@@ -48,8 +49,11 @@ func TestFolderOf(t *testing.T) {
 			t.Errorf("anyFolderOf(%q) = %+v, %v", rel, df, ok)
 		}
 	}
-	if df, ok := anyFolderOf("Archive/2019-00-15 - x/a.jpg"); ok {
-		t.Errorf("month 00 = %+v", df)
+	for _, rel := range []string{"Archive/2019-00-15 - x/a.jpg", // month 00
+		"Archive/2019-20 - Season/a.jpg", "Archive/2012-13 - Hockey/a.jpg", "Archive/2015-18 - College/a.jpg"} { // ranges of years
+		if df, ok := anyFolderOf(rel); ok {
+			t.Errorf("anyFolderOf(%q) = %+v; want no date", rel, df)
+		}
 	}
 	df, _ := folderOf("Archive/2007-09-31 - Random Party/a.jpg")
 	if from, to := df.covers(31); from != "2007-09-30" || to != "2007-11-01" {
@@ -282,6 +286,9 @@ func TestFolderDatesImpossible(t *testing.T) {
 	e.putDated("Archive/2020-12-00/a.jpg", "", "2020-12-05 12:00:00")
 	e.putDated("Archive/2019-00 - Unknown/a.jpg", "", "2019-03-05 12:00:00")
 	e.putDated("Archive/2019-00-15 - Unknown/a.jpg", "", "2019-03-05 12:00:00")
+	e.putDated("Archive/2019-20 - Season/a.jpg", "", "2019-11-05 12:00:00")
+	e.putDated("Archive/2012-13 - Hockey/a.jpg", "", "2012-11-05 12:00:00")
+	e.putDated("Archive/2015-18 - College/a.jpg", "", "2015-11-05 12:00:00")
 	sum := e.run(CheckFolderDates)
 	got := map[string]Finding{}
 	for _, f := range e.findings(CheckFolderDates, catalog.FindingOpen) {

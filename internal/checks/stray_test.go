@@ -77,6 +77,7 @@ func TestStrayPhotosNotListed(t *testing.T) {
 	// No date to compare: the folder's, or the file's.
 	e.putDated("Archive/Scans/x.jpg", "", "1999-01-01 12:00:00")
 	e.archive(lake19+"/undated.png", png("IEND"), 0)
+	e.putDated("Archive/2021-22 - Season/team.jpg", "", "2015-11-01 12:00:00") // a range of years
 	// Bad capture dates lists these.
 	e.putDated(lake19+"/reset.jpg", "", "2000-01-01 00:03:00")
 	e.putDated(lake19+"/future.jpg", "", "2032-01-01 12:00:00")
@@ -97,6 +98,25 @@ func TestStrayPhotosNotListed(t *testing.T) {
 	}
 	if got := e.strays(); len(got) != 2 || got["trip.jpg"].ID == 0 || got["late.jpg"].ID == 0 {
 		t.Errorf("with a 10-day window: %+v", got)
+	}
+}
+
+// A dated folder inside a season's (2021-22) is checked like any other, by
+// both folder checks.
+func TestSeasonFolders(t *testing.T) {
+	e := newEnv(t)
+	const season = "Archive/2021-22 - Season"
+	e.putDated(season+"/2021-11-03 - Game/ok.jpg", "", "2021-11-03 12:00:00")
+	e.putDated(season+"/2021-11-03 - Game/stray.jpg", "", "2020-02-02 12:00:00")
+	for i := range 5 {
+		e.putDated(fmt.Sprintf(season+"/2021-01-09 - Final/%d.jpg", i), "", "2022-01-09 12:00:00")
+	}
+	if got := e.strays(); len(got) != 1 || got["stray.jpg"].Folder != season+"/2021-11-03 - Game" {
+		t.Errorf("strays = %+v", got)
+	}
+	e.run(CheckFolderDates)
+	if ff := e.findings(CheckFolderDates, catalog.FindingOpen); len(ff) != 1 || ff[0].Folder != season+"/2021-01-09 - Final" || ff[0].Suggest != "2022-01-09 - Final" {
+		t.Errorf("mismatches = %+v", ff)
 	}
 }
 

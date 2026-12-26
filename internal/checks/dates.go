@@ -99,7 +99,8 @@ func folderOf(rel string) (datedFolder, bool) {
 }
 
 // anyFolderOf is folderOf, a folder whose date is impossible included.
-// Month 00 (2019-00, 2019-00-15) counts as no date.
+// Month 00 (2019-00, 2019-00-15) counts as no date, and a range of years
+// (2019-20 - Season) as a name without one: a dated folder inside it counts.
 func anyFolderOf(rel string) (datedFolder, bool) {
 	parts := strings.Split(rel, "/")
 	for i := 1; i < len(parts)-1; i++ {
@@ -114,6 +115,9 @@ func anyFolderOf(rel string) (datedFolder, bool) {
 		if m[3] != "" {
 			d, _ = strconv.Atoi(m[3])
 			prefix += "-" + m[3]
+		}
+		if m[3] == "" && mo > 12 && mo > y%100 {
+			continue // 2019-20: a season, not month 20
 		}
 		if mo < 1 {
 			return datedFolder{}, false
