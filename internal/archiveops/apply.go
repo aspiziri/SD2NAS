@@ -468,6 +468,9 @@ func (e *Engine) Revert(ctx context.Context, id int64) (Result, error) {
 	case catalog.ChangeReverted:
 		return Result{}, Refuse("This change was reverted already.")
 	default:
+		if e.isStuck(id) {
+			return Result{}, Refuse("%s", Interrupted(id))
+		}
 		return Result{}, Refuse("This change isn't applied, so there is nothing to revert.")
 	}
 	release, err := e.begin(cs)
@@ -482,13 +485,23 @@ func (e *Engine) Revert(ctx context.Context, id int64) (Result, error) {
 	e.log.Info("archive change: reverting", "changeset", id, "action", cs.Action, "title", cs.Title, "steps", len(cs.Steps))
 	res := Result{Skipped: []Skip{}}
 	if err := e.revertSteps(ctx, cs, &res); err != nil {
-		return res, e.failed(ctx, id, err)
+		return res, e.revertFailed(ctx, id, err)
 	}
 	out, err := e.finishRevert(ctx, id, res)
 	if err != nil {
-		return out, e.failed(ctx, id, err)
+		return out, e.revertFailed(ctx, id, err)
 	}
 	return out, nil
+}
+
+// revertFailed is failed for a revert. When that couldn't settle it, the
+// owner is told what will (the log has err).
+func (e *Engine) revertFailed(ctx context.Context, id int64, err error) error {
+	err = e.failed(ctx, id, err)
+	if e.isStuck(id) {
+		return Refuse("%s", Interrupted(id))
+	}
+	return err
 }
 
 // revertSteps undoes cs's done steps, newest first. A group's done steps
@@ -684,6 +697,9 @@ func (e *Engine) revertStep(ctx context.Context, id, fixes int64, st catalog.Cha
 	}
 	if err := e.move(st.To, st.From, st.Dir); err != nil {
 		e.log.Warn("archive change: a step was not moved back", "changeset", id, "from", st.To, "to", st.From, "err", err)
+		if errors.Is(err, archivefs.ErrBothNames) {
+			return err // left undoing: settled from what is on disk
+		}
 		return keep(catalog.StepUndoing, moveReason(st.From, err))
 	}
 	if e.stop(pointMoved, st) {

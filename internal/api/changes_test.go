@@ -243,8 +243,14 @@ func TestHealthzListsStuckChangesLive(t *testing.T) {
 		t.Fatalf("apply: %d %s; want the failure", rec.Code, rec.Body)
 	}
 	code, body := health()
-	if code != http.StatusServiceUnavailable || !strings.Contains(body, fmt.Sprintf("change %d was interrupted", cs.ID)) {
+	whatToDo := " was interrupted. Check that the archive's share is mounted, then restart SD2NAS to finish it. If this message stays, see the log."
+	if code != http.StatusServiceUnavailable || !strings.Contains(body, fmt.Sprintf("archive changes: change %d%s", cs.ID, whatToDo)) {
 		t.Errorf("after the change got stuck: %d %s", code, body)
+	}
+	// The Revert dialog says the same (it shows the answer's error).
+	if rec := send(t, s, http.MethodPost, fmt.Sprintf("/api/changes/%d/revert", cs.ID), ""); rec.Code != http.StatusConflict ||
+		!strings.Contains(rec.Body.String(), fmt.Sprintf(`"Change %d%s"`, cs.ID, whatToDo)) {
+		t.Errorf("revert: %d %s; want what to do", rec.Code, rec.Body)
 	}
 	// MYPR-588: every apply request and every answer that isn't a success
 	// is in the log, a refusal included.

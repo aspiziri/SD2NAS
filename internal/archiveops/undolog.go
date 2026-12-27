@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aspiziri/SD2NAS/internal/archivefs"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 )
 
@@ -31,6 +32,11 @@ func (e *Engine) writeLog(cs catalog.Changeset, revert bool) (string, error) {
 	stem := fmt.Sprintf("%s-%d", at.Local().Format("2006-01-02"), cs.ID)
 	if revert {
 		stem += "-revert"
+	}
+	// The photos share may have dropped since: no log in its mount point.
+	var empty *archivefs.EmptyError
+	if err := e.fs.CanWrite(e.abs(archivefs.Dir + "/x")); errors.As(err, &empty) && empty.Gone {
+		return "", err
 	}
 	dir := e.abs(catalog.ChangesRoot)
 	if err := e.fs.MkdirAll(dir); err != nil {

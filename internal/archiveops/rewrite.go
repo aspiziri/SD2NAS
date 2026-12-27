@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aspiziri/SD2NAS/internal/archivefs"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 )
 
@@ -697,6 +698,9 @@ func (e *Engine) revertRewrite(ctx context.Context, id, fixes int64, st catalog.
 	}
 	if err := e.moveInto(st.To, back); err != nil {
 		e.log.Warn("archive change: an edited file was not moved to quarantine", "changeset", id, "from", st.To, "err", err)
+		if errors.Is(err, archivefs.ErrBothNames) {
+			return err // left undoing: settled from what is on disk
+		}
 		return keep(catalog.StepUndoing, moveReason(back, err))
 	}
 	if e.stop(pointAside, st) {
@@ -855,7 +859,14 @@ func (e *Engine) settleRewriteRevert(ctx context.Context, cs catalog.Changeset, 
 	}
 	b, from, to, q := e.abs(st.BackQPath), e.abs(st.From), e.abs(st.To), e.abs(st.QPath)
 	bi, berr := os.Lstat(b)
-	if errors.Is(berr, fs.ErrNotExist) { // nothing moved yet
+	if errors.Is(berr, fs.ErrNotExist) {
+		// Nothing moved yet, if the disk is there to tell: the edited file is
+		// in its place, or (someone removed it) its original is in quarantine.
+		_, terr := os.Lstat(to)
+		_, qerr := os.Lstat(q)
+		if terr != nil && qerr != nil {
+			return fmt.Errorf("neither the edited file nor its original can be seen; is the share mounted? (%v, %v)", terr, qerr)
+		}
 		return e.db.SetStepState(ctx, cs.ID, st.Seq, catalog.StepUndoing, catalog.StepDone, "")
 	}
 	if berr != nil {

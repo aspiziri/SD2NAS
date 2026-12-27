@@ -189,7 +189,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	h.Problems = append(h.Problems, s.problems...)
 	if s.ops != nil { // read live: a change can get stuck at any time, not only at startup
 		for _, id := range s.ops.Stuck() {
-			h.Problems = append(h.Problems, fmt.Sprintf("archive changes: change %d was interrupted and can't be finished or undone by itself; see the log", id))
+			h.Problems = append(h.Problems, "archive changes: "+archiveops.Interrupted(id))
 		}
 	}
 	if h.TZ == "" {

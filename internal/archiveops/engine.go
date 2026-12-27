@@ -309,12 +309,20 @@ func New(cfg Config, actions ...Action) (*Engine, error) {
 }
 
 // Stuck lists the changesets an interruption left with a step that is in
-// neither place on disk, or that the catalog couldn't record: they stay
-// applying or reverting, as they are, until sorted out by hand (see the log).
+// neither place on disk (a share dropped, say), or that the catalog couldn't
+// record: they stay applying or reverting, as they are, until a start that
+// can settle them.
 func (e *Engine) Stuck() []int64 {
 	e.stuckMu.Lock()
 	defer e.stuckMu.Unlock()
 	return slices.Clone(e.stuck)
+}
+
+func (e *Engine) isStuck(id int64) bool { return slices.Contains(e.Stuck(), id) }
+
+// Interrupted tells the owner that changeset id is one of Stuck, and what to do.
+func Interrupted(id int64) string {
+	return fmt.Sprintf("change %d was interrupted. Check that the archive's share is mounted, then restart SD2NAS to finish it. If this message stays, see the log.", id)
 }
 
 func (e *Engine) markStuck(id int64) {

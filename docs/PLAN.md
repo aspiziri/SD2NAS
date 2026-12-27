@@ -898,7 +898,10 @@ empty archive and a folder that doesn't exist yet may be written to. A folder
 in the archive that can't be opened (`lost+found`) doesn't matter as long as
 another one next to it holds something; when nothing else settles it, nothing
 is marked missing, and nothing is written unless the index has no files in
-`Archive/` (a new archive on a disk of its own). A folder that is gone altogether, or
+`Archive/` (a new archive on a disk of its own). A share that drops in the
+middle of a move leaves the file in one of its two places. A revert that this
+interrupts stays unfinished, and the banner and the Revert dialog say to mount
+the share and restart SD2NAS, which finishes it. A folder that is gone altogether, or
 that still holds something, says nothing about a share: its files are marked
 missing as before. Culled content
 found in the archive becomes archived. Staged content found in the archive
