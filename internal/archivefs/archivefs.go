@@ -14,6 +14,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,6 +28,10 @@ import (
 type FS struct {
 	db   *catalog.DB
 	root string
+
+	// AtMove, when set (tests), runs at each stage of a file's move: "before"
+	// it, once it "landed" at dst (and may still be at src), and "after" it.
+	AtMove func(stage, src, dst string)
 
 	mu    sync.Mutex
 	known map[string]knownDir // by path
@@ -93,7 +98,11 @@ func (f *FS) mkdir(dir string) error {
 	if err := os.MkdirAll(dir, 0o777); err != nil {
 		return err
 	}
-	f.know(made...)
+	for _, d := range made {
+		if info, err := os.Stat(d); err == nil { // else the write says so itself
+			f.know(d, info)
+		}
+	}
 	return nil
 }
 
@@ -107,24 +116,79 @@ func (f *FS) Rename(src, dst string) error {
 
 // Move renames file src to dst, never over anything (moveNoReplace). What the
 // index lists at dst itself is no reason to refuse: that is a file put back.
-func (f *FS) Move(src, dst string) error {
-	if err := f.check(dst, dst); err != nil {
-		return err
-	}
-	f.know(filepath.Dir(src))
-	return moveNoReplace(src, dst)
-}
+func (f *FS) Move(src, dst string) error { return f.move(src, dst, false) }
 
 // MoveInto is Move, making dst's folder first.
-func (f *FS) MoveInto(src, dst string) error {
+func (f *FS) MoveInto(src, dst string) error { return f.move(src, dst, true) }
+
+// move is Move and MoveInto. A share can drop at any moment: a file that
+// landed in the bare mount point is taken out again, and src's folder is only
+// known (knownDir) once the move succeeded, as the folder it was before.
+func (f *FS) move(src, dst string, mkdir bool) error {
+	dropped := f.dropped(dst)
 	if err := f.check(dst, dst); err != nil {
 		return err
 	}
-	f.know(filepath.Dir(src))
-	if err := f.mkdir(filepath.Dir(dst)); err != nil {
+	if mkdir {
+		if _, err := os.Lstat(src); err != nil {
+			return err // no folder for a file that isn't there: the whole share may be gone
+		}
+		if err := f.mkdir(filepath.Dir(dst)); err != nil {
+			return err
+		}
+	}
+	dir := filepath.Dir(src)
+	info, serr := os.Stat(dir)
+	f.at("before", src, dst)
+	if err := moveNoReplace(src, dst, func() error {
+		f.at("landed", src, dst)
+		if dropped() {
+			return errDropped
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
-	return moveNoReplace(src, dst)
+	f.at("after", src, dst)
+	if serr == nil {
+		f.know(dir, info)
+	}
+	return nil
+}
+
+// errDropped: the folder a file was moved into isn't the one that was checked.
+var errDropped = errors.New("the archive's share dropped during the move")
+
+// dropped returns a func that says, once a file is at dst, whether its share
+// dropped since: the nearest folder of dst that exists now has become another
+// one, with nothing in it but what leads to dst. (Another identity alone
+// isn't enough: some network filesystems don't keep one.)
+func (f *FS) dropped(dst string) func() bool {
+	if _, ok := f.below(dst); ok {
+		for d, next := filepath.Dir(dst), dst; d != f.root; d, next = filepath.Dir(d), d {
+			was, err := os.Stat(d)
+			if err != nil {
+				continue
+			}
+			return func() bool {
+				now, err := os.Stat(d)
+				if err != nil || os.SameFile(was, now) {
+					return err != nil
+				}
+				entries, err := os.ReadDir(d)
+				return err != nil || !slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+					return e.Name() != filepath.Base(next) && (e.IsDir() || Settles(e))
+				})
+			}
+		}
+	}
+	return func() bool { return false }
+}
+
+func (f *FS) at(stage, src, dst string) {
+	if f.AtMove != nil {
+		f.AtMove(stage, src, dst)
+	}
 }
 
 // MoveDir renames folder src to dst, never over anything (renameDirNoReplace).
@@ -201,20 +265,16 @@ func (f *FS) list(dir string) (out []fs.DirEntry, err error) {
 	}
 }
 
-// know remembers folders dirs that are in Archive/ (knownDir).
-func (f *FS) know(dirs ...string) {
+// know remembers folder dir, found to be info, if it is in Archive/ (knownDir).
+func (f *FS) know(dir string, info fs.FileInfo) {
+	rel, ok := f.below(dir)
+	if !ok && rel != Dir {
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	maps.DeleteFunc(f.known, func(_ string, k knownDir) bool { return time.Since(k.at) > knownFor })
-	for _, dir := range dirs {
-		rel, ok := f.below(dir)
-		if !ok && rel != Dir {
-			continue
-		}
-		if info, err := os.Stat(dir); err == nil { // else the write says so itself
-			f.known[rel] = knownDir{info: info, at: time.Now()}
-		}
-	}
+	f.known[rel] = knownDir{info: info, at: time.Now()}
 }
 
 // isKnown reports whether folder dir is still the very one f knows.
