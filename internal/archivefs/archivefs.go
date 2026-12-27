@@ -69,8 +69,9 @@ func (e *EmptyError) Error() string {
 }
 
 // CanWrite says why no file may be written at dst (an EmptyError, or that it
-// can't tell); nil when it may. It looks at the disk as it is now. A new,
-// empty archive may be written to, and so may a folder that doesn't exist yet.
+// can't tell); nil when it may. It looks at the disk as it is now. A new
+// archive, with nothing indexed, may be written to whatever is in it, and so
+// may a folder that doesn't exist yet.
 func (f *FS) CanWrite(dst string) error { return f.check(dst, "") }
 
 // MkdirAll makes folder dir and its parents, for a file to be written there.
@@ -152,23 +153,25 @@ func (f *FS) check(dst, except string) error {
 		return nil
 	}
 	look := Look{Read: f.list, Known: f.isKnown}
-	folder, err := look.EmptyAt(rel)
-	if err != nil {
-		return fmt.Errorf("look at the archive before writing there: %w", err)
+	if except != "" {
+		except, _ = f.below(except)
 	}
+	folder, lookErr := look.EmptyAt(rel)
 	e := EmptyError{Folder: folder}
-	if folder == "" {
+	if lookErr != nil {
+		e.Folder = Dir
+	} else if folder == "" {
 		if look.In(Dir) != Gone {
 			return nil
 		}
 		e.Folder, e.Gone = Dir, true
 	}
-	if except != "" {
-		except, _ = f.below(except)
-	}
 	n, err := f.db.ArchivedUnder(context.Background(), e.Folder, except)
 	if err != nil || n == 0 {
 		return err
+	}
+	if lookErr != nil {
+		return fmt.Errorf("look at the archive before writing there: %w", lookErr)
 	}
 	e.Files = n
 	return &e

@@ -151,7 +151,8 @@ func TestCanWriteCountsWhatShouldBeThere(t *testing.T) {
 	}
 }
 
-// When it can't be told what is in a folder, nothing is written there.
+// When it can't be told what is in a folder, nothing is written there,
+// unless nothing is indexed: a new archive on a disk of its own.
 func TestCanWriteUnreadable(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads every folder")
@@ -160,7 +161,15 @@ func TestCanWriteUnreadable(t *testing.T) {
 	e.write("Archive/2019/a.JPG")
 	e.must(os.Chmod(e.abs("Archive/2019"), 0o300))
 	t.Cleanup(func() { e.must(os.Chmod(e.abs("Archive/2019"), 0o755)) })
-	err := e.fs.CanWrite(e.abs("Archive/2019/b.JPG"))
+	if err := e.fs.CanWrite(e.abs("Archive/2020/b.JPG")); err != nil {
+		t.Fatalf("a new archive: %v", err)
+	}
+	e.index("Archive/2019/a.JPG", catalog.StateMissing)
+	if err := e.fs.CanWrite(e.abs("Archive/2020/b.JPG")); err != nil {
+		t.Fatalf("only a file settled as missing is indexed: %v", err)
+	}
+	e.index("Archive/2018/c.JPG", catalog.StateArchived)
+	err := e.fs.CanWrite(e.abs("Archive/2020/b.JPG"))
 	if !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("CanWrite = %v, want the permission error", err)
 	}

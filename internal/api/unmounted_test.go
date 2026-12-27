@@ -216,6 +216,21 @@ func TestArchiveWithAnUnreadableFolder(t *testing.T) {
 	}
 }
 
+// The Reviewer's case: a new archive on a disk of its own, with nothing in it
+// but a lost+found that SD2NAS can't open.
+func TestPromoteIntoANewArchiveWithAnUnreadableFolder(t *testing.T) {
+	f := newFullServer(t)
+	locked(t, f, "Archive/lost+found")
+	rescanNow(t, f)
+	first := promotedImport(t, f)
+	if q := waitPromoted(t, f); q.Last.State != staging.PromoteDone {
+		t.Fatalf("promote = %+v", q.Last)
+	}
+	if in := importOf(t, f, first.ID); !in.SafeToFormat {
+		t.Errorf("the card isn't safe to format: %s", in.Message)
+	}
+}
+
 // The Reviewer's case: the archive's folder can't be opened for a while. The
 // import says that it couldn't check, not that the photo is missing, and the
 // next one is right.

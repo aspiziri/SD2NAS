@@ -897,7 +897,8 @@ mounted?"). What was to be written stays in Staging or in quarantine. A new,
 empty archive and a folder that doesn't exist yet may be written to. A folder
 in the archive that can't be opened (`lost+found`) doesn't matter as long as
 another one next to it holds something; when nothing else settles it, nothing
-is written or marked missing. A folder that is gone altogether, or
+is marked missing, and nothing is written unless the index has no files in
+`Archive/` (a new archive on a disk of its own). A folder that is gone altogether, or
 that still holds something, says nothing about a share: its files are marked
 missing as before. Culled content
 found in the archive becomes archived. Staged content found in the archive
