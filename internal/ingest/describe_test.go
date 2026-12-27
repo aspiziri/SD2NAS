@@ -60,10 +60,10 @@ func TestDescribe(t *testing.T) {
 		}, LevelWarning, p + "0 new, 0 already known, 2 files not imported (.crm). Do not format the card."},
 		{"missing", func(in *catalog.Ingest) {
 			in.Status, in.Counts = catalog.StatusDone, counts{Seen: 42, InArchive: 40, Missing: 2}
-		}, LevelWarning, p + "0 new, 40 already known, 2 files' archive copies are missing. Do not format the card."},
+		}, LevelWarning, p + "0 new, 40 already known, 2 files' archive copies are missing. Do not format the card. The missing copies may have been moved: run an archive scan, then import the card again."},
 		{"one missing", func(in *catalog.Ingest) {
 			in.Status, in.Counts = catalog.StatusDone, counts{Seen: 2, New: 1, Missing: 1}
-		}, LevelWarning, p + "1 new, 0 already known, 1 file's archive copy is missing. Do not format the card."},
+		}, LevelWarning, p + "1 new, 0 already known, 1 file's archive copy is missing. Do not format the card. The missing copy may have been moved: run an archive scan, then import the card again."},
 		{"one damaged", func(in *catalog.Ingest) {
 			in.Status, in.Counts, in.Damaged = catalog.StatusDone, counts{Seen: 2, InArchive: 2}, []string{"Archive/2019/a.JPG"}
 		}, LevelWarning, p + "0 new, 2 already known. Do not format the card. Archive/2019/a.JPG is damaged, and this card may hold the only good copy." +
@@ -82,7 +82,7 @@ func TestDescribe(t *testing.T) {
 			" Restore a healthy copy, or accept the change: see Silent damage under Archive, Checks."},
 		{"failed then missing then unsupported", func(in *catalog.Ingest) {
 			in.Status, in.Counts, in.UnsupportedExts = catalog.StatusDone, counts{Seen: 4, New: 1, InArchive: 1, Failed: 1, Missing: 2, Unsupported: 1}, []string{".mkv"}
-		}, LevelWarning, p + "1 new, 1 already known, 1 failed, 2 files' archive copies are missing, 1 file not imported (.mkv). Do not format the card."},
+		}, LevelWarning, p + "1 new, 1 already known, 1 failed, 2 files' archive copies are missing, 1 file not imported (.mkv). Do not format the card. The missing copies may have been moved: run an archive scan, then import the card again."},
 		{"refused", func(in *catalog.Ingest) {
 			in.Status = catalog.StatusRefused
 			in.Error = "staging would drop below the 50.0 GB free-space reserve (2 new files need 0.1 GB, 40.0 GB free)"

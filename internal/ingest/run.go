@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aspiziri/SD2NAS/internal/archivefs"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 	"github.com/aspiziri/SD2NAS/internal/media"
 	"github.com/aspiziri/SD2NAS/internal/staging"
@@ -43,6 +45,7 @@ type Runner struct {
 	fingerprint func(path string) (string, error)                                         // media.QuickFingerprint
 	hashFile    func(path string) (string, error)                                         // media.HashFile
 	copyFile    func(ctx context.Context, src, dst string, _ func(int64)) (string, error) // media.CopyHashedProgress
+	lstat       func(path string) (fs.FileInfo, error)                                    // os.Lstat, for files in the archive
 	rules       media.Rules                                                               // media.DefaultRules()
 }
 
@@ -53,7 +56,7 @@ func NewRunner(cfg Config) *Runner {
 		locks = staging.NewLocks()
 	}
 	return &Runner{cfg: cfg, locks: locks, fingerprint: media.QuickFingerprint, hashFile: media.HashFile, copyFile: media.CopyHashedProgress,
-		rules: media.DefaultRules()}
+		lstat: os.Lstat, rules: media.DefaultRules()}
 }
 
 func (r *Runner) now() time.Time {
@@ -346,6 +349,58 @@ func knownOutcome(s catalog.AssetState) (catalog.Outcome, error) {
 	return "", fmt.Errorf("catalog asset has unknown state %q", s)
 }
 
+// inView is a as this import must take it: an archived asset with no file on
+// disk, neither its own nor a copy, counts as missing, so its card isn't
+// called safe to format. The catalog only knows what the last archive scan
+// saw: the file may be deleted or moved since, or its share not mounted.
+//
+// When a disk error keeps it from looking and no copy is found elsewhere,
+// that is the error: the file is neither known to be there nor missing.
+func (j *ingestRun) inView(a catalog.Asset) (catalog.Asset, error) {
+	if a.State != catalog.StateArchived {
+		return a, nil
+	}
+	there, diskErr := j.onDisk(a.RelPath, a.Size)
+	if there {
+		return a, nil
+	}
+	copies, err := j.cat().ArchiveCopiesOf(j.dbctx, a.SHA256)
+	if err != nil {
+		return a, fmt.Errorf("look for the archive copy: %w", err)
+	}
+	for _, c := range copies {
+		there, err := j.onDisk(c.RelPath, a.Size)
+		if there {
+			return a, nil
+		}
+		if diskErr == nil {
+			diskErr = err
+		}
+	}
+	if diskErr != nil {
+		return a, diskErr
+	}
+	a.State = catalog.StateMissing
+	return a, nil
+}
+
+// onDisk reports whether rel is a file of size bytes right now. The error,
+// worded for the owner, is that the disk didn't let it look.
+func (j *ingestRun) onDisk(rel string, size int64) (bool, error) {
+	fi, err := j.r.lstat(filepath.Join(j.r.cfg.PhotosRoot, filepath.FromSlash(rel)))
+	if archivefs.IsGone(err) {
+		return false, nil
+	}
+	if err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err // without the path inside the container
+		}
+		return false, fmt.Errorf("SD2NAS knows this file but couldn't check that it is still in the archive, because of a disk error at %s: %w. Import the card again once the disk can be read", rel, err)
+	}
+	return fi.Mode().IsRegular() && fi.Size() == size, nil
+}
+
 // classifyRecovered is classifyOne with a panic turned into a failed file:
 // a panic on a classify goroutine can't reach the worker's recover and
 // would end the process (Decision 12).
@@ -370,6 +425,10 @@ func (j *ingestRun) classifyOne(f CardFile) classified {
 	// file's content as far as classifying can tell, so a restore request
 	// for it makes the file new (importOne checks the copy's hash).
 	known := func(a catalog.Asset, mayRestore bool) classified {
+		a, err := j.inView(a)
+		if err != nil {
+			return fail(err)
+		}
 		if mayRestore && a.State == catalog.StateMissing && j.restore[a.SHA256] {
 			c.outcome = catalog.OutcomeNew
 			return c
@@ -400,6 +459,9 @@ func (j *ingestRun) classifyOne(f CardFile) classified {
 	if j.settings.VerifyKnown != catalog.VerifyFull {
 		best, bestRank := matches[0], 0
 		for i, a := range matches {
+			if a, err = j.inView(a); err != nil {
+				return fail(err)
+			}
 			rank, err := stateRank(a.State)
 			if err != nil {
 				return fail(err)
@@ -779,6 +841,10 @@ func (j *ingestRun) dropCopy(f newFile, dst, rel string, a catalog.Asset) fileRe
 }
 
 func (j *ingestRun) knownResult(f newFile, a catalog.Asset) fileResult {
+	a, err := j.inView(a)
+	if err != nil {
+		return fileResult{row: failedRow(f, err)}
+	}
 	row, err := knownRow(f, a)
 	if err != nil {
 		return fileResult{row: failedRow(f, err)}

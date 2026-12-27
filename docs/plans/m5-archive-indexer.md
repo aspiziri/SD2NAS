@@ -227,7 +227,8 @@
 10. **Missing files and their return.** An archived row becomes `missing` when all of these hold:
     - a complete pass didn't see it, and no copy of it was seen;
     - `os.Lstat` reports its file as not existing, or the path was read this pass with other content;
-    - `Archive/` still exists.
+    - `Archive/` still exists;
+    - its folder isn't suddenly empty (added by MYPR-652): the nearest folder above it that is still on disk holds something. Otherwise the row, and any duplicate paths of archived content there, are left alone until the owner confirms (`ConfirmEmpty`), since an unmounted share looks the same. A duplicate path of a *staged* file still goes, or Staging would keep offering to cull that file as one that is in the archive.
 
     `rel_path` is kept, so the page can show where it was. The asset stays known: a card with that file gets the new `missing` outcome, which blocks "safe to format" (§16). When the content shows up again, at the same path or elsewhere, it becomes `archived` there ("reappeared"). The staging rescan already restages `missing` content found in `Staging/`. Re-importing a missing file from the card is not offered in M5 (follow-up in Task 15).
 11. **Ingest outcome `missing`** instead of counting those files as `seen_before`: the import detail can then list them (with where they used to be), and the history keeps why the card wasn't safe.

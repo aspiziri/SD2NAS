@@ -308,9 +308,85 @@ func TestDamageBlocksSafeToFormat(t *testing.T) {
 				if gone := len(liveAt(t, d)) == 0 && tc.blocked != nil; (got.DamagedMissing == 1) != gone {
 					t.Errorf("%s: %d of the damaged files missing; want missing %v", from, got.DamagedMissing, gone)
 				}
+				if got.Gone != 0 {
+					t.Errorf("%s: %d files gone; want a damaged one counted once", from, got.Gone)
+				}
 				if !reflect.DeepEqual(got.Damaged, tc.blocked) || got.SafeToFormat != (tc.blocked == nil) {
 					t.Errorf("%s: damaged %v, safe %v; want %v", from, got.Damaged, got.SafeToFormat, tc.blocked)
 				}
+			}
+		})
+	}
+}
+
+// The card holding a file that went missing from the archive after its import
+// isn't safe to format until the file is back, or the owner ignores it.
+func TestGoneFileBlocksSafeToFormat(t *testing.T) {
+	later := t0.Add(time.Hour)
+	for _, tc := range []struct {
+		name    string
+		outcome Outcome
+		do      func(ctx context.Context, d *DB, sha string) error
+		gone    int
+	}{
+		{"still there", OutcomeNew, func(context.Context, *DB, string) error { return nil }, 0},
+		{"gone", OutcomeNew, func(ctx context.Context, d *DB, sha string) error { return d.MarkMissing(ctx, sha, later) }, 1},
+		{"gone, known when it was imported", OutcomeInArchive, func(ctx context.Context, d *DB, sha string) error { return d.MarkMissing(ctx, sha, later) }, 1},
+		{"it was missing at the import", OutcomeMissing, func(ctx context.Context, d *DB, sha string) error { return d.MarkMissing(ctx, sha, later) }, 0},
+		{"gone and ignored", OutcomeNew, func(ctx context.Context, d *DB, sha string) error {
+			return errors.Join(d.MarkMissing(ctx, sha, later), d.IgnoreMissing(ctx, sha))
+		}, 0},
+		{"the ignore undone", OutcomeNew, func(ctx context.Context, d *DB, sha string) error {
+			return errors.Join(d.MarkMissing(ctx, sha, later), d.IgnoreMissing(ctx, sha), d.UnignoreMissing(ctx, sha))
+		}, 1},
+		{"back in the archive", OutcomeNew, func(ctx context.Context, d *DB, sha string) error {
+			return errors.Join(d.MarkMissing(ctx, sha, later), d.SetArchivePath(ctx, sha, "Archive/c.jpg", 5000, later))
+		}, 0},
+		{"back in Staging", OutcomeNew, func(ctx context.Context, d *DB, sha string) error {
+			return errors.Join(d.MarkMissing(ctx, sha, later), d.RestageAsset(ctx, sha, "Staging/2025/c.jpg", 5000, later))
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := openTest(t)
+			ctx := t.Context()
+			var ids []int64
+			for range 2 { // the second card holds something else
+				in, err := d.CreateIngest(ctx, "/cards/A", "A", "", t0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, in.ID)
+			}
+			sha, other := archivedAt(t, d, 5, "Archive/a.jpg", 0), archivedAt(t, d, 6, "Archive/other.jpg", 0)
+			// Twice on the card: still one file.
+			if err := errors.Join(d.AddIngestFiles(ctx, ids[0], []IngestFile{{CardPath: "1.JPG", Size: 5, SHA256: sha, Outcome: tc.outcome},
+				{CardPath: "2.JPG", Size: 5, SHA256: sha, Outcome: tc.outcome}}),
+				d.AddIngestFiles(ctx, ids[1], []IngestFile{{CardPath: "1.JPG", Size: 5, SHA256: other, Outcome: OutcomeNew}})); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range ids {
+				if err := d.FinishIngest(ctx, Ingest{ID: id, Status: StatusDone, FinishedAt: t0, SafeToFormat: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tc.do(ctx, d, sha); err != nil {
+				t.Fatal(err)
+			}
+			one, err := d.Ingest(ctx, ids[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			all, err := d.Ingests(ctx, 0, 0) // newest first
+			if err != nil || len(all) != 2 {
+				t.Fatalf("ingests: %+v, %v", all, err)
+			}
+			for from, got := range map[string]Ingest{"Ingest": one, "Ingests": all[1]} {
+				if got.Gone != tc.gone || got.SafeToFormat != (tc.gone == 0) || got.Damaged != nil {
+					t.Errorf("%s: gone %d, safe %v, damaged %v; want %d", from, got.Gone, got.SafeToFormat, got.Damaged, tc.gone)
+				}
+			}
+			if all[0].Gone != 0 || !all[0].SafeToFormat {
+				t.Errorf("the other card: %+v; want it safe", all[0])
 			}
 		})
 	}

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scanPercent, scanLine, progressDetail, scanSummary, sizeChange, lastScanLabel, backupLine, changedHeading, damagedLine } from './archive.js';
+import { scanPercent, scanLine, progressDetail, scanSummary, sizeChange, lastScanLabel, backupLine, changedHeading, damagedLine, emptyLine, emptyHeading } from './archive.js';
 import { formatWhen } from './format.js';
 
 const prog = (o) => ({ trigger: 'manual', full: false, phase: 'hashing', listed: 0, to_hash: 0, hashed: 0,
@@ -77,6 +77,15 @@ test('scanSummary lists the parts in order', () => {
   assert.equal(scanSummary(result({ copies: 1, missing: 2, recovered: 4, reappeared: 5, changed: 6, moved: 7, added: 1234 })),
     'Rescan complete: 1,234 new, 7 moved, 6 changed, 5 back, 4 recovered, 2 missing and 1 duplicate.');
   assert.equal(scanSummary(result({ copies: 2 })), 'Rescan complete: 2 duplicates.');
+});
+
+test('scanSummary says which empty folders were left alone', () => {
+  const a = { folder: 'Archive/2019', files: 1412 };
+  assert.equal(scanSummary(result({ empty: [a] })), 'Rescan complete: no changes. Archive/2019 is empty, so the 1,412 files indexed there were left alone.');
+  assert.equal(emptyLine([{ folder: 'Archive', files: 1 }]), 'Archive is empty, so the 1 file indexed there was left alone.');
+  assert.equal(emptyLine([a, { folder: 'Archive/2020', files: 2 }]), '2 folders are empty, so the 1,414 files indexed there were left alone.');
+  assert.equal(emptyHeading(1), '1 folder that held photos is empty');
+  assert.equal(emptyHeading(2), '2 folders that held photos are empty');
 });
 
 test('scanSummary for a full pass, a skip and a stop', () => {

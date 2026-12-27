@@ -1,4 +1,4 @@
-package archiveops
+package archivefs
 
 import (
 	"errors"
@@ -23,7 +23,7 @@ func TestMoveNoReplace(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(dst, "already here")
-	if err := MoveNoReplace(src, dst); err != ErrTaken {
+	if err := moveNoReplace(src, dst, func() error { return nil }); err != ErrTaken {
 		t.Fatalf("onto an existing file: %v, want ErrTaken", err)
 	}
 	if b, _ := os.ReadFile(dst); string(b) != "already here" {
@@ -35,7 +35,7 @@ func TestMoveNoReplace(t *testing.T) {
 	if err := os.Remove(dst); err != nil {
 		t.Fatal(err)
 	}
-	if err := MoveNoReplace(src, dst); err != nil {
+	if err := moveNoReplace(src, dst, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	fi, err := os.Lstat(dst)
@@ -45,7 +45,7 @@ func TestMoveNoReplace(t *testing.T) {
 	if _, err := os.Lstat(src); !os.IsNotExist(err) {
 		t.Fatalf("the source is still there: %v", err)
 	}
-	if err := MoveNoReplace(src, dst); !os.IsNotExist(err) {
+	if err := moveNoReplace(src, dst, func() error { return nil }); !os.IsNotExist(err) {
 		t.Fatalf("a missing source: %v", err)
 	}
 }

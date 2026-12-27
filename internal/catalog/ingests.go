@@ -98,10 +98,14 @@ type Ingest struct {
 	// Damaged are the damaged archive files (rel_paths) whose original is on
 	// this card and that have no healthy copy in the archive: while there are
 	// any, SafeToFormat is false whatever the import recorded. Read only.
-	Damaged        []string  `json:"damaged,omitempty"`
-	DamagedMissing int       `json:"damaged_missing,omitempty"` // of Damaged, those gone from the archive since
-	Error          string    `json:"error,omitempty"`
-	ForgottenAt    time.Time `json:"forgotten_at,omitzero"` // "Forget this import" ran then; zero = never
+	Damaged        []string `json:"damaged,omitempty"`
+	DamagedMissing int      `json:"damaged_missing,omitempty"` // of Damaged, those gone from the archive since
+	// Gone counts this card's files that went missing from the archive after
+	// the import, those in Damaged left out: while there are any,
+	// SafeToFormat is false too. Read only.
+	Gone        int       `json:"gone,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	ForgottenAt time.Time `json:"forgotten_at,omitzero"` // "Forget this import" ran then; zero = never
 }
 
 // IngestFile is what happened to one file on the card.
@@ -281,7 +285,7 @@ func (d *DB) Ingest(ctx context.Context, id int64) (Ingest, error) {
 		return Ingest{}, fmt.Errorf("ingest %d: %w", id, err)
 	}
 	one := []Ingest{in}
-	if err := d.addDamaged(ctx, one); err != nil {
+	if err := d.addBlocks(ctx, one); err != nil {
 		return Ingest{}, err
 	}
 	return one[0], nil
@@ -320,7 +324,7 @@ func (d *DB) Ingests(ctx context.Context, limit int, beforeID int64) ([]Ingest, 
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("list ingests: %w", err)
 	}
-	if err := d.addDamaged(ctx, out); err != nil {
+	if err := d.addBlocks(ctx, out); err != nil {
 		return nil, err
 	}
 	return out, nil

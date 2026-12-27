@@ -9,6 +9,9 @@ import (
 // SetCrash makes e stop (as a stop of SD2NAS would) where stop says so.
 func SetCrash(e *Engine, stop func(point string, step catalog.ChangeStep) bool) { e.crash = stop }
 
+// SetAtMove makes e run f at each stage of a file's move (archivefs.FS.AtMove).
+func SetAtMove(e *Engine, f func(stage, src, dst string)) { e.fs.AtMove = f }
+
 // ErrCrashed is what an apply or revert stopped by SetCrash returns.
 var ErrCrashed = errCrashed
 

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aspiziri/SD2NAS/internal/catalog"
+	"github.com/aspiziri/SD2NAS/internal/media"
 )
 
 // waitIdle polls Promotes until nothing runs or waits, and returns the
@@ -981,5 +982,132 @@ func TestExistingCase(t *testing.T) {
 	empty := newOpsEnv(t) // no Archive/ yet
 	if got, err := empty.svc.existingCase("A/b"); err != nil || got != "A/b" {
 		t.Errorf("no archive: %q, %v", got, err)
+	}
+}
+
+// archived writes content at rel and records it as an archived asset.
+func (e *opsEnv) archived(t *testing.T, rel, content string) string {
+	t.Helper()
+	e.write(t, rel, content)
+	sha := shaOf(content)
+	if err := e.db.InsertAsset(t.Context(), catalog.Asset{SHA256: sha, Size: int64(len(content)), Kind: media.KindImage,
+		State: catalog.StateArchived, RelPath: rel, UpdatedAt: opsNow}, ""); err != nil {
+		t.Fatal(err)
+	}
+	return sha
+}
+
+// unmount leaves folder rel empty, as the mount point of a share that isn't
+// mounted; mount puts its files back.
+func (e *opsEnv) unmount(t *testing.T, rel string) (mount func()) {
+	t.Helper()
+	dir, away := filepath.Join(e.photos, filepath.FromSlash(rel)), filepath.Join(t.TempDir(), "away")
+	if err := errors.Join(os.Rename(dir, away), os.Mkdir(dir, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := errors.Join(os.Remove(dir), os.Rename(away, dir)); err != nil { // Remove: nothing may be in it
+			t.Fatal(err)
+		}
+	}
+}
+
+// A share that isn't mounted looks like an empty folder. What is promoted
+// into it would be hidden once the share is back, so it stays in Staging.
+func TestPromoteIntoUnmountedShare(t *testing.T) {
+	const name = "2025-05-30 - Trip"
+	for _, tc := range []struct {
+		name, share, pattern string
+		xdev                 bool
+	}{
+		{"Archive itself", "Archive", "", false},
+		{"Archive itself, Staging on another disk", "Archive", "", true},
+		{"a share inside Archive", "Archive/2025", "{year}/{name}", false},
+		{"the target folder itself", "Archive/" + name, "", false},
+		{"the target folder itself, Staging on another disk", "Archive/" + name, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newOpsEnv(t)
+			if tc.xdev {
+				e.svc.rename = func(o, n string) error { return xdev(o, n) }
+			}
+			e.archived(t, "Archive/2025/old/a.JPG", "old a")
+			e.archived(t, "Archive/"+name+"/b.JPG", "old b")
+			f := e.folder(t, name, "2025-05-30")
+			sha := e.stage(t, f, "Capture/new.ARW", "new raw", opsNow)
+			before := e.files(t)
+			mount := e.unmount(t, tc.share)
+
+			if _, err := e.svc.Promote(t.Context(), []int64{f.ID}, tc.pattern); err != nil {
+				t.Fatal(err)
+			}
+			fo := waitIdle(t, e.svc).Folders[0]
+			if fo.State != PromoteFailed || !strings.Contains(fo.Error, tc.share) || !strings.Contains(fo.Error, "Is its share mounted?") {
+				t.Fatalf("folder = %+v, want it refused because of %s", fo, tc.share)
+			}
+			if a := e.asset(t, sha); a.State != catalog.StateStaged {
+				t.Errorf("the photo is %s at %s, want it staged", a.State, a.RelPath)
+			}
+			e.hasRow(t, f.ID)
+			e.lockFree(t, f.ID)
+			mount()
+			if got := e.files(t); !slices.Equal(got, before) {
+				t.Fatalf("files = %v, want %v", got, before)
+			}
+
+			// Mounted again, the same promote goes through.
+			if _, err := e.svc.Promote(t.Context(), []int64{f.ID}, tc.pattern); err != nil {
+				t.Fatal(err)
+			}
+			if j := waitIdle(t, e.svc); j.State != PromoteDone {
+				t.Fatalf("once mounted: %+v", j)
+			}
+		})
+	}
+}
+
+// What must keep working: a new archive's first promote, a new folder, and
+// a folder whose old files the owner deleted along with it.
+func TestPromoteIntoNewFolders(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, e *opsEnv)
+	}{
+		{"no Archive yet", func(*testing.T, *opsEnv) {}},
+		{"an empty Archive", func(t *testing.T, e *opsEnv) {
+			if err := os.Mkdir(filepath.Join(e.photos, "Archive"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a new folder and a new year", func(t *testing.T, e *opsEnv) { e.archived(t, "Archive/2024/a.JPG", "old") }},
+		{"a folder deleted since the last scan", func(t *testing.T, e *opsEnv) {
+			e.archived(t, "Archive/2024/a.JPG", "old")
+			e.archived(t, "Archive/2025/2025-05-30 - Trip/b.JPG", "deleted")
+			if err := os.RemoveAll(filepath.Join(e.photos, "Archive/2025")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		for _, other := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{true: ", Staging on another disk"}[other], func(t *testing.T) {
+				e := newOpsEnv(t)
+				if other {
+					e.svc.rename = func(o, n string) error { return xdev(o, n) }
+				}
+				tc.prepare(t, e)
+				f := e.folder(t, "2025-05-30 - Trip", "2025-05-30")
+				sha := e.stage(t, f, "Capture/new.ARW", "new raw", opsNow)
+				s2 := e.stage(t, f, "c.JPG", "new jpg", opsNow)
+				if _, err := e.svc.Promote(t.Context(), []int64{f.ID}, "{year}/{name}"); err != nil {
+					t.Fatal(err)
+				}
+				if j := waitIdle(t, e.svc); j.State != PromoteDone {
+					t.Fatalf("job = %+v", j)
+				}
+				e.archivedAt(t, sha, "Archive/2025/2025-05-30 - Trip/Capture/new.ARW")
+				e.archivedAt(t, s2, "Archive/2025/2025-05-30 - Trip/c.JPG")
+			})
+		}
 	}
 }

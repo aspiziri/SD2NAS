@@ -242,6 +242,40 @@ func TestCheckMissing(t *testing.T) {
 		"The archive scan marked 1 file missing from Archive/. See the Archive index page.")
 }
 
+// Folders a pass found empty are noticed once, however many passes see them.
+func TestCheckEmptyFolders(t *testing.T) {
+	ctx := context.Background()
+	db := newDB(t)
+	c := newClock(t, "2026-11-23 03:00")
+	var st indexer.Status
+	s := newService(t, Config{DB: db, Archive: func() indexer.Status { return st }, Now: c.now})
+	first, second := c.now().Add(-5*time.Minute), c.now().Add(-4*time.Minute)
+	a := indexer.EmptyFolder{Folder: "Archive/2019", Files: 412, Since: first}
+	st.Last = &indexer.ScanResult{FinishedAt: first, Empty: []indexer.EmptyFolder{a}}
+	s.check(ctx)
+	st.Last = &indexer.ScanResult{FinishedAt: second, Empty: []indexer.EmptyFolder{a,
+		{Folder: "Archive/2020", Files: 1, Since: second}, {Folder: "Archive/2021", Files: 2, Since: second}}}
+	s.check(ctx)
+	s.check(ctx)
+	newService(t, Config{DB: db, Archive: func() indexer.Status { return st }, Now: c.now}).check(ctx) // nor after a restart
+
+	ns := pending(t, db)
+	if len(ns) != 2 {
+		t.Fatalf("pending = %+v, want two", ns)
+	}
+	wantNotice(t, ns[0], "empty:"+first.UTC().Format(time.RFC3339Nano), catalog.NoticeAlert,
+		"Archive/2019 is empty, but SD2NAS indexed 412 files there. Is its share mounted? Nothing was changed. See the Archive index page.")
+	wantNotice(t, ns[1], "empty:"+second.UTC().Format(time.RFC3339Nano), catalog.NoticeAlert,
+		"Archive/2020 and 1 more archive folder are empty, but SD2NAS indexed 3 files there. Are their shares mounted? Nothing was changed. See the Archive index page.")
+
+	c.set(t, "2026-11-25 03:00") // too old by now
+	db2 := newDB(t)
+	newService(t, Config{DB: db2, Archive: func() indexer.Status { return st }, Now: c.now}).check(ctx)
+	if ns := pending(t, db2); len(ns) != 0 {
+		t.Errorf("two days later: %+v; want none", ns)
+	}
+}
+
 func TestCheckStagingDaily(t *testing.T) {
 	ctx := context.Background()
 	db := newDB(t)

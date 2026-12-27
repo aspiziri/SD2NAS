@@ -374,13 +374,12 @@ func (d *DB) MoveDamage(ctx context.Context, from, to string) error {
 	return nil
 }
 
-// addDamaged sets Damaged on each finished import of ins holding the
-// original of a damaged archive file with no healthy copy in the archive,
-// and takes its SafeToFormat back: the card may be the last good copy. A
-// damaged file that went missing since counts too (DamagedMissing). It is
-// worked out when an import is read, so it also covers imports from before
-// the damage, and goes once the content is restored or the change accepted.
-func (d *DB) addDamaged(ctx context.Context, ins []Ingest) error {
+// addBlocks takes SafeToFormat back from each finished import of ins whose
+// card may hold the last good copy of a file: its archive file is damaged
+// (addDamaged) or went missing (addGone) since. It is worked out when an
+// import is read, so it covers every past import, and goes once the content
+// is back.
+func (d *DB) addBlocks(ctx context.Context, ins []Ingest) error {
 	at := map[int64]int{}
 	var ids []any
 	for i, in := range ins {
@@ -392,6 +391,48 @@ func (d *DB) addDamaged(ctx context.Context, ins []Ingest) error {
 	if len(ids) == 0 {
 		return nil
 	}
+	if err := d.addDamaged(ctx, ins, at, ids); err != nil {
+		return err
+	}
+	return d.addGone(ctx, ins, at, ids)
+}
+
+// addGone sets Gone on the imports with ids (ins[at[id]]) that hold a file
+// missing from the archive now, though it wasn't when they ran: the ones
+// that were are in Counts.Missing. A file the owner ignored was deleted on
+// purpose and isn't missing, nor is one in a folder that is only empty right
+// now (the indexer leaves those archived). A damaged file is in Damaged.
+func (d *DB) addGone(ctx context.Context, ins []Ingest, at map[int64]int, ids []any) error {
+	rows, err := d.db.QueryContext(ctx, `SELECT f.ingest_id, COUNT(DISTINCT a.sha256)
+		FROM assets a CROSS JOIN ingest_files f ON f.sha256 = a.sha256
+		WHERE a.state = 'missing' AND f.outcome IN ('new','in_archive','in_staging','seen_before')
+		AND NOT EXISTS (SELECT 1 FROM archive_damage d WHERE d.sha256 = a.sha256 AND `+goneDamage+`)
+		AND f.ingest_id IN (?`+strings.Repeat(",?", len(ids)-1)+`) GROUP BY 1`, ids...)
+	if err != nil {
+		return fmt.Errorf("missing files of imports: %w", err)
+	}
+	for rows.Next() {
+		var (
+			id int64
+			n  int
+		)
+		if err := rows.Scan(&id, &n); err != nil {
+			return errors.Join(fmt.Errorf("missing files of imports: %w", err), rows.Close())
+		}
+		in := &ins[at[id]]
+		in.Gone, in.SafeToFormat = n, false
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("missing files of imports: %w", err)
+	}
+	return nil
+}
+
+// addDamaged sets Damaged on the imports with ids (ins[at[id]]) that hold the
+// original of a damaged archive file with no healthy copy in the archive. A
+// damaged file that went missing since counts too (DamagedMissing); an
+// accepted change doesn't.
+func (d *DB) addDamaged(ctx context.Context, ins []Ingest, at map[int64]int, ids []any) error {
 	rows, err := d.db.QueryContext(ctx, `SELECT DISTINCT f.ingest_id, d.rel_path, `+goneDamage+`
 		FROM archive_damage d JOIN ingest_files f ON f.sha256 = d.sha256
 		WHERE (`+liveDamage+` AND EXISTS (SELECT 1 FROM assets a WHERE a.sha256 = d.sha256 AND a.state = 'archived') OR `+goneDamage+`)

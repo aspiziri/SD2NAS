@@ -73,6 +73,11 @@ type ScanResult struct {
 	Skipped       string    `json:"skipped,omitempty"` // why nothing (more) was done
 	Stopped       bool      `json:"stopped,omitempty"` // interrupted: the next pass carries on
 
+	// Empty are the folders found empty although the index has files in them:
+	// those files were left as they are. A pass that didn't get to look keeps
+	// the ones from the pass before.
+	Empty []EmptyFolder `json:"empty,omitempty"`
+
 	log *slog.Logger
 }
 
@@ -165,6 +170,7 @@ type Service struct {
 	notify     func(Status)
 	lastPub    time.Time // real clock
 	userPaused bool      // the owner paused the running pass; reset when a pass ends
+	confirmed  string    // the empty folder ConfirmEmpty was called for, until a pass takes it
 
 	started    bool // Start has run
 	after      func(time.Duration) <-chan time.Time
@@ -210,6 +216,9 @@ func New(cfg Config) (*Service, error) {
 // prune relies on every row being finished), then loads the last pass and
 // the counts.
 func (s *Service) loadState(ctx context.Context) error {
+	if err := s.loadLast(ctx); err != nil { // the pass before an interrupted one, for its Empty
+		return err
+	}
 	open, err := s.db.UnfinishedArchiveScans(ctx)
 	if err != nil {
 		return err
@@ -217,7 +226,7 @@ func (s *Service) loadState(ctx context.Context) error {
 	now := s.now()
 	for _, o := range open {
 		r := ScanResult{Trigger: o.Kind, Full: o.Reread, StartedAt: o.StartedAt, FinishedAt: now,
-			Stopped: true, Errors: []string{msgInterrupted}}
+			Stopped: true, Errors: []string{msgInterrupted}, Empty: s.lastEmpty()}
 		b, err := json.Marshal(r)
 		if err != nil {
 			return fmt.Errorf("indexer: encode interrupted scan %d: %w", o.ID, err)
@@ -226,6 +235,22 @@ func (s *Service) loadState(ctx context.Context) error {
 			return err
 		}
 	}
+	if len(open) > 0 {
+		if err := s.loadLast(ctx); err != nil {
+			return err
+		}
+	}
+	if err := s.loadLastBackup(ctx); err != nil {
+		return err
+	}
+	if err := s.refreshPendingFull(ctx); err != nil {
+		return err
+	}
+	return s.refreshCounts(ctx)
+}
+
+// loadLast loads the last finished pass into the status.
+func (s *Service) loadLast(ctx context.Context) error {
 	last, err := s.db.LastArchiveScan(ctx)
 	switch {
 	case errors.Is(err, catalog.ErrNotFound):
@@ -242,13 +267,7 @@ func (s *Service) loadState(ctx context.Context) error {
 			s.status.Last = &r
 		}
 	}
-	if err := s.loadLastBackup(ctx); err != nil {
-		return err
-	}
-	if err := s.refreshPendingFull(ctx); err != nil {
-		return err
-	}
-	return s.refreshCounts(ctx)
+	return nil
 }
 
 // loadLastBackup loads the last recorded backup into the status.

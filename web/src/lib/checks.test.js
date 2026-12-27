@@ -228,6 +228,14 @@ test('HEIC/JPG helpers', () => {
   assert.deepEqual(noun([{ remove: ['a/x.jpg'] }, { remove: ['b/y.JPEG'] }]), ['JPG', 'JPGs']);
   assert.deepEqual(noun([{ remove: ['a/x.jpg'] }, { remove: ['b/y.HEIC'] }]), ['file', 'files']);
   assert.equal(CHECKS.heic_jpg.summary({ open: 3 }, [{ folder: 'a' }, { folder: 'a' }, { folder: 'b' }]), '3 pairs in 2 folders');
+  // The Dismissed and Fixed tabs show other findings (or none): only the count is known there.
+  const count = { heic_jpg: '3 pairs', duplicates: '3 groups', stray_photos: '3 files', bad_dates: '3 files' };
+  for (const [id, want] of Object.entries(count)) {
+    for (const state of ['dismissed', 'fixed']) assert.equal(CHECKS[id].summary({ open: 3 }, [{ state, folder: 'a', bytes: 5, members: [{}, {}] }]), want);
+    assert.equal(CHECKS[id].summary({ open: 3 }, []), want);
+  }
+  assert.equal(CHECKS.heic_jpg.summary({ open: 1 }, [{ state: 'open', folder: 'a' }]), '1 pair in 1 folder');
+  assert.equal(CHECKS.heic_jpg.summary({ open: 0 }, []), '0 pairs in 0 folders');
 });
 
 test('date check wording', () => {

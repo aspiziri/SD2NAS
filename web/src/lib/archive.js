@@ -62,9 +62,21 @@ export function scanSummary(r) {
   if (r.copies) parts.push(plural(r.copies, 'duplicate', 'duplicates'));
   let s = `${noun} complete: ${parts.length ? joinList(parts) : 'no changes'}.`;
   if (r.busy_folders) s += ` ${plural(r.busy_folders, 'folder was', 'folders were')} being promoted and will be scanned next time.`;
+  if (r.empty?.length) s += ` ${emptyLine(r.empty)}`;
   if (r.errors?.length) s += ` ${plural(r.errors.length, 'problem', 'problems')}: ${r.errors[0]}`;
   return s;
 }
+
+// emptyLine says that a scan left the files of empty folders alone; `empty`
+// is ScanResult.empty: [{ folder, files, since }].
+export function emptyLine(empty) {
+  const n = empty.reduce((sum, e) => sum + e.files, 0);
+  const what = empty.length === 1 ? `${empty[0].folder} is` : `${formatCount(empty.length)} folders are`;
+  return `${what} empty, so the ${plural(n, 'file', 'files')} indexed there ${n === 1 ? 'was' : 'were'} left alone.`;
+}
+
+// emptyHeading heads the card that lists them.
+export const emptyHeading = (n) => `${plural(n, 'folder', 'folders')} that held photos ${n === 1 ? 'is' : 'are'} empty`;
 
 // changedHeading heads the "changed since indexed" card.
 export const changedHeading = (n) =>

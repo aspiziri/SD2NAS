@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { plural, joinList, describeError, rescanSummary, promoteSummary, promoteToast, promoteStates, missingCopies, damagedCopies, waitingText, copyDetail, shiftSummary, monthSummary, lostTitles, toastLife } from './messages.js';
+import { plural, joinList, describeError, rescanSummary, promoteSummary, promoteToast, promoteStates, missingCopies, damagedCopies, goneCopies, waitingText, copyDetail, shiftSummary, monthSummary, lostTitles, toastLife } from './messages.js';
 import { ApiError } from './api.js';
 
 const scan = (o) => ({ adopted_folders: 0, added_files: 0, moved_files: 0, restored_files: 0, culled_files: 0, removed_folders: 0,
@@ -146,4 +146,9 @@ test('lostTitles names the titled folders Move to month empties', () => {
     "“2024-05-07 - Birthday” will be removed; its title isn't kept.");
   assert.equal(lostTitles([{ name: '2024-05-07 - A', title: 'A' }, { name: 'Scans', title: 'Scans' }]),
     "“2024-05-07 - A” and “Scans” will be removed; their titles aren't kept.");
+});
+
+test('goneCopies counts the files that went missing since the import', () => {
+  assert.equal(goneCopies(1), '1 file has gone missing from the archive since');
+  assert.equal(goneCopies(1200), '1,200 files have gone missing from the archive since');
 });

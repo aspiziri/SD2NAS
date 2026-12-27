@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aspiziri/SD2NAS/internal/archivefs"
 	"github.com/aspiziri/SD2NAS/internal/catalog"
 )
 
@@ -282,10 +283,7 @@ func quarantinePath(q string) bool {
 // moveInto moves file src to dst (below the photos root), making dst's
 // folder first, never over anything.
 func (e *Engine) moveInto(src, dst string) error {
-	if err := os.MkdirAll(filepath.Dir(e.abs(dst)), 0o777); err != nil {
-		return err
-	}
-	return MoveNoReplace(e.abs(src), e.abs(dst))
+	return e.fs.MoveInto(e.abs(src), e.abs(dst))
 }
 
 // applyRewrite runs one planned rewrite step (see the top of this file).
@@ -349,6 +347,9 @@ func (e *Engine) applyRewrite(ctx context.Context, id, fixes int64, st catalog.C
 		return skip(catalog.StepPending, reason)
 	}
 	stage("writing the shifted copy with exiftool")
+	if err := e.fs.CanWrite(e.abs(tmp)); err != nil {
+		return drop(moveReason(tmp, err))
+	}
 	sum, size, before, why, err := e.writeCopy(ctx, cs, a, st, tmp)
 	if err != nil {
 		return drop("Its new copy couldn't be written: " + err.Error())
@@ -382,9 +383,9 @@ func (e *Engine) applyRewrite(ctx context.Context, id, fixes int64, st catalog.C
 	if e.stop(pointQuarantined, st) {
 		return errCrashed
 	}
-	if err := MoveNoReplace(e.abs(tmp), e.abs(st.To)); err != nil {
+	if err := e.fs.Move(e.abs(tmp), e.abs(st.To)); err != nil {
 		e.log.Warn("archive change: a rewritten copy was not moved into place", "changeset", id, "to", st.To, "err", err)
-		if back := MoveNoReplace(e.abs(qpath), e.abs(st.From)); back != nil {
+		if back := e.fs.Move(e.abs(qpath), e.abs(st.From)); back != nil {
 			// Left pending: the next start puts the original back.
 			return fmt.Errorf("moving the copy to %s failed: %v; and moving the original back failed too: %w", bare(st.To), err, back)
 		}
@@ -421,10 +422,10 @@ func (e *Engine) applyRewrite(ctx context.Context, id, fixes int64, st catalog.C
 // copy at To moves back to tmp (dropped by the caller) and the original
 // comes back from quarantine.
 func (e *Engine) unswap(st catalog.ChangeStep, tmp string) error {
-	if err := MoveNoReplace(e.abs(st.To), e.abs(tmp)); err != nil {
+	if err := e.fs.Move(e.abs(st.To), e.abs(tmp)); err != nil {
 		return err
 	}
-	return MoveNoReplace(e.abs(st.QPath), e.abs(st.From))
+	return e.fs.Move(e.abs(st.QPath), e.abs(st.From))
 }
 
 // writeCopy runs exiftool to write step st's new copy at tmp, gives it the
@@ -666,6 +667,11 @@ func (e *Engine) revertRewrite(ctx context.Context, id, fixes int64, st catalog.
 	} else if sum != st.SHA256 {
 		return keep(catalog.StepDone, "Its original in quarantine changed, so it is left as it is.")
 	}
+	if why, err := e.indexedAgain(ctx, st.SHA256); err != nil {
+		return keep(catalog.StepDone, "It couldn't be checked: "+err.Error())
+	} else if why != "" {
+		return keep(catalog.StepDone, why)
+	}
 	label := ""
 	if cs, err := e.db.Changeset(ctx, id); err == nil {
 		if a, ok := e.actions[cs.Action]; ok && a.Rewrite != nil {
@@ -692,14 +698,17 @@ func (e *Engine) revertRewrite(ctx context.Context, id, fixes int64, st catalog.
 	}
 	if err := e.moveInto(st.To, back); err != nil {
 		e.log.Warn("archive change: an edited file was not moved to quarantine", "changeset", id, "from", st.To, "err", err)
+		if errors.Is(err, archivefs.ErrBothNames) {
+			return err // left undoing: settled from what is on disk
+		}
 		return keep(catalog.StepUndoing, moveReason(back, err))
 	}
 	if e.stop(pointAside, st) {
 		return errCrashed
 	}
-	if err := MoveNoReplace(e.abs(st.QPath), e.abs(st.From)); err != nil {
+	if err := e.fs.Move(e.abs(st.QPath), e.abs(st.From)); err != nil {
 		e.log.Warn("archive change: an original was not moved back", "changeset", id, "to", st.From, "err", err)
-		if b := MoveNoReplace(e.abs(back), e.abs(st.To)); b != nil {
+		if b := e.fs.Move(e.abs(back), e.abs(st.To)); b != nil {
 			return fmt.Errorf("moving the original back to %s failed: %v; and moving the edited file back failed too: %w", bare(st.From), err, b)
 		}
 		return keep(catalog.StepUndoing, moveReason(st.From, err))
@@ -709,7 +718,7 @@ func (e *Engine) revertRewrite(ctx context.Context, id, fixes int64, st catalog.
 	}
 	if err := e.recordUnrewrite(ctx, id, fixes, label, st, edited.ModTime().UnixNano()); err != nil {
 		e.log.Error("archive change: recording a revert of a rewrite failed; leaving it as it was", "changeset", id, "path", st.To, "err", err)
-		if b := errors.Join(MoveNoReplace(e.abs(st.From), e.abs(st.QPath)), MoveNoReplace(e.abs(back), e.abs(st.To))); b != nil {
+		if b := errors.Join(e.fs.Move(e.abs(st.From), e.abs(st.QPath)), e.fs.Move(e.abs(back), e.abs(st.To))); b != nil {
 			return fmt.Errorf("%w; and moving the files back failed: %v", err, b)
 		}
 		return keep(catalog.StepUndoing, "The archive index couldn't record it, so it was left as it is: "+err.Error())
@@ -721,6 +730,33 @@ func (e *Engine) revertRewrite(ctx context.Context, id, fixes int64, st catalog.
 		return errCrashed
 	}
 	return nil
+}
+
+// indexedAgain says why an original with content sha can't go back: the
+// catalog holds each content once, and since the change it listed this one
+// again as a file of its own (the owner copied the original somewhere).
+func (e *Engine) indexedAgain(ctx context.Context, sha string) (string, error) {
+	found, err := e.db.AssetsByHash(ctx, []string{sha})
+	if err != nil {
+		return "", err
+	}
+	a, ok := found[sha]
+	if !ok {
+		return "", nil
+	}
+	const (
+		before = "The photo as it was before the change is"
+		left   = "SD2NAS can't list it twice, so this file stays as it is and its original stays in quarantine."
+	)
+	switch {
+	case a.State == catalog.StateArchived:
+		return fmt.Sprintf("%s in the archive again, at %s. %s", before, bare(a.RelPath), left), nil
+	case a.State == catalog.StateStaged:
+		return fmt.Sprintf("%s in Staging again, at %s. %s", before, a.RelPath, left), nil
+	case a.RelPath != "":
+		return fmt.Sprintf("%s listed by itself since, last seen at %s. %s", before, bare(a.RelPath), left), nil
+	}
+	return fmt.Sprintf("%s listed by itself since. %s", before, left), nil
 }
 
 // recordUnrewrite records a reverted rewrite whose files are where the
@@ -773,7 +809,7 @@ func (e *Engine) settleRewriteApply(ctx context.Context, id int64, st catalog.Ch
 		case qerr != nil:
 			return qerr
 		case ferr == nil && os.SameFile(qi, fi):
-			// Stopped between MoveNoReplace's link and remove: the quarantine name goes.
+			// Stopped between Move's link and remove: the quarantine name goes.
 			if err := os.Remove(q); err != nil {
 				return err
 			}
@@ -802,7 +838,7 @@ func (e *Engine) settleRewriteApply(ctx context.Context, id int64, st catalog.Ch
 			} else if !errors.Is(terr, fs.ErrNotExist) {
 				return terr
 			}
-			if err := MoveNoReplace(q, from); err != nil {
+			if err := e.fs.Move(q, from); err != nil {
 				return err
 			}
 			e.log.Warn("archive change: put back an original a stop left in quarantine", "changeset", id, "path", st.From)
@@ -823,7 +859,14 @@ func (e *Engine) settleRewriteRevert(ctx context.Context, cs catalog.Changeset, 
 	}
 	b, from, to, q := e.abs(st.BackQPath), e.abs(st.From), e.abs(st.To), e.abs(st.QPath)
 	bi, berr := os.Lstat(b)
-	if errors.Is(berr, fs.ErrNotExist) { // nothing moved yet
+	if errors.Is(berr, fs.ErrNotExist) {
+		// Nothing moved yet, if the disk is there to tell: the edited file is
+		// in its place, or (someone removed it) its original is in quarantine.
+		_, terr := os.Lstat(to)
+		_, qerr := os.Lstat(q)
+		if terr != nil && qerr != nil {
+			return fmt.Errorf("neither the edited file nor its original can be seen; is the share mounted? (%v, %v)", terr, qerr)
+		}
 		return e.db.SetStepState(ctx, cs.ID, st.Seq, catalog.StepUndoing, catalog.StepDone, "")
 	}
 	if berr != nil {
@@ -846,7 +889,7 @@ func (e *Engine) settleRewriteRevert(ctx context.Context, cs catalog.Changeset, 
 	case ferr == nil && errors.Is(qerr, fs.ErrNotExist): // the original is back
 	case errors.Is(ferr, fs.ErrNotExist) && qerr == nil:
 		// The original is still in quarantine: the edited file goes back.
-		if err := MoveNoReplace(b, to); err != nil {
+		if err := e.fs.Move(b, to); err != nil {
 			return err
 		}
 		e.log.Warn("archive change: put an edited file back that a stop left in quarantine", "changeset", cs.ID, "path", st.To)

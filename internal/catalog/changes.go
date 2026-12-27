@@ -658,6 +658,23 @@ func (d *DB) ArchivePathsUnder(ctx context.Context, dir string) ([]ArchivePath, 
 	return out, nil
 }
 
+// ArchivedUnder counts the files the catalog expects on disk below folder
+// dir: archived assets and copies of them. The one at except doesn't count.
+func (d *DB) ArchivedUnder(ctx context.Context, dir, except string) (int, error) {
+	lo, hi, err := prefixRange(dir + "/")
+	if err != nil {
+		return 0, fmt.Errorf("archived files under %s: %w", dir, err)
+	}
+	var n int
+	err = d.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM assets WHERE rel_path >= ? AND rel_path < ? AND rel_path <> ? AND state = 'archived')
+		+ (SELECT COUNT(*) FROM archive_copies c JOIN assets a ON a.sha256 = c.sha256
+			WHERE c.rel_path >= ? AND c.rel_path < ? AND c.rel_path <> ? AND a.state = 'archived')`, lo, hi, except, lo, hi, except).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("archived files under %s: %w", dir, err)
+	}
+	return n, nil
+}
+
 // ArchivePathAt returns what the catalog lists at file rel: the asset whose
 // path it is, else the archive copy there; ErrNotFound when neither.
 func (d *DB) ArchivePathAt(ctx context.Context, rel string) (ArchivePath, error) {

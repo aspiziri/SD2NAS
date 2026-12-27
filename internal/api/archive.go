@@ -31,6 +31,7 @@ func (s *Server) MountArchive(idx *indexer.Service) {
 	s.mux.HandleFunc("GET /api/archive/changed", h.changed)
 	s.mux.HandleFunc("GET /api/archive/folders", h.folders)
 	s.mux.HandleFunc("POST /api/archive/changed/accept", h.accept)
+	s.mux.HandleFunc("POST /api/archive/empty/confirm", h.confirmEmpty)
 	s.mux.HandleFunc("POST /api/archive/missing/ignore", h.ignore)
 	s.mux.HandleFunc("POST /api/archive/missing/unignore", h.unignore)
 	// The snapshot runs outside the hub's lock, and the OnChange callback
@@ -155,6 +156,29 @@ func (h *archiveHandlers) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"accepted": n})
+}
+
+// confirmEmpty takes the owner's word that the files of an empty folder are
+// gone: {"folder": "Archive/2019"} in, 202 out, and a scan starts that marks
+// them missing if the folder is still empty.
+func (h *archiveHandlers) confirmEmpty(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Folder string `json:"folder"`
+	}
+	if err := decodeBody(w, r, &body, smallBody); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	switch err := h.idx.ConfirmEmpty(body.Folder); {
+	case err == nil:
+		writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
+	case errors.Is(err, indexer.ErrNotEmpty):
+		writeJSON(w, http.StatusConflict, opError{Error: "That folder is no longer listed as empty. Reload the page.", Code: "wrong_state"})
+	case errors.Is(err, indexer.ErrRunning):
+		writeJSON(w, http.StatusConflict, opError{Error: "A scan is running. Try again when it finishes.", Code: "scan_running"})
+	default:
+		h.fail(w, "confirm an empty archive folder", err)
+	}
 }
 
 func (h *archiveHandlers) ignore(w http.ResponseWriter, r *http.Request) {

@@ -10,8 +10,16 @@ export const SECTIONS = [
   { key: 'names', title: 'Duplicates and names', icon: 'list' },
 ];
 
-// inFolders is a summary for a check with one finding per file: "8 files in 2 folders".
-const inFolders = (sum, findings) => `${plural(sum.open, 'file', 'files')} in ${plural(new Set(findings.map((f) => f.folder)).size, 'folder', 'folders')}`;
+// areOpen reports whether findings, the ones the page shows, are the open
+// ones. On the Dismissed and Fixed tabs they aren't, so a summary, which is
+// about what is open, can't take its numbers from them.
+const areOpen = (sum, findings) => findings.every((f) => (f.state ?? 'open') === 'open') && (findings.length > 0 || !sum.open);
+
+// countIn counts a check's open findings, and their folders when they are the
+// ones shown: "3 pairs in 2 folders". inFolders is that for one finding per file.
+const countIn = (sum, findings, ...unit) =>
+  plural(sum.open, ...unit) + (areOpen(sum, findings) ? ` in ${plural(new Set(findings.map((f) => f.folder)).size, 'folder', 'folders')}` : '');
+const inFolders = (sum, findings) => countIn(sum, findings, 'file', 'files');
 
 // possibleOf ends a summary with how many of what is open is only possible.
 const possibleOf = (sum) => (!sum.possible ? '' : sum.possible < sum.open ? `, ${formatCount(sum.possible)} of them possible` : ', possible only');
@@ -177,7 +185,7 @@ export const CHECKS = {
     keepLine: 'The file you keep in each pair stays where it is.',
     options: [{ key: 'other_folders', type: 'bool', label: 'Also look for twins in other folders',
       help: 'Matched by capture time, camera and size; always left for you to look at. Your converter wrote each JPG next to its HEIC, so the default already finds those.' }],
-    summary: (sum, findings) => `${plural(sum.open, 'pair', 'pairs')} in ${plural(new Set(findings.map((f) => f.folder)).size, 'folder', 'folders')}`,
+    summary: (sum, findings) => countIn(sum, findings, 'pair', 'pairs'),
   },
   duplicates: {
     section: 'names',
@@ -189,6 +197,7 @@ export const CHECKS = {
     quarantine: true,
     keepLine: 'The copy you keep stays where it is.',
     summary: (sum, findings) => {
+      if (!areOpen(sum, findings)) return plural(sum.open, 'group', 'groups');
       const files = findings.reduce((n, f) => n + f.members.length, 0);
       const bytes = findings.reduce((n, f) => n + f.bytes, 0);
       return `${plural(sum.open, 'group', 'groups')} · ${plural(files, 'file', 'files')} · removing the extra copies frees ${formatBytes(bytes)} once you purge`;

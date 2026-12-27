@@ -271,6 +271,7 @@ func TestArchiveIgnoreMissing(t *testing.T) {
 	f := newFullServer(t)
 	putArchive(t, f, "S/a.jpg", "aaa")
 	putArchive(t, f, "S/b.jpg", "bbbb")
+	putArchive(t, f, "S/notes.txt", "not indexed, but the folder isn't empty without the two")
 	scanned(t, f)
 	for _, n := range []string{"a.jpg", "b.jpg"} {
 		if err := os.Remove(filepath.Join(f.photos, "Archive", "S", n)); err != nil {

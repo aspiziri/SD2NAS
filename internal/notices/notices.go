@@ -1,6 +1,6 @@
 // Package notices queues the notices SD2NAS raises on its own for the
 // Unraid host: a failed nightly catalog backup, files the archive scan
-// marked missing, and the daily stale-staging reminder. It polls the
+// marked missing or folders it found empty, and the daily stale-staging reminder. It polls the
 // indexer status and the staging listing from its own goroutine, so it
 // adds no callback to either service (the HANDOFF lock-order rules).
 package notices
@@ -223,7 +223,24 @@ func (s *Service) checkArchive(ctx context.Context) {
 		s.addOnce(ctx, "backup:"+b.At.UTC().Format(time.RFC3339Nano), b.At, catalog.NoticeAlert,
 			"Nightly catalog backup failed: "+strings.TrimRight(b.Error, ". ")+". Older backups were kept.")
 	}
+	if st.Last != nil {
+		s.checkEmpty(ctx, st.Last.Empty, now)
+	}
 	s.checkMissing(ctx, st, now)
+}
+
+// checkEmpty notices the archive folders a pass found empty although the
+// index has files in them, once per pass that found new ones.
+func (s *Service) checkEmpty(ctx context.Context, empty []indexer.EmptyFolder, now time.Time) {
+	bySince := map[time.Time][]indexer.EmptyFolder{}
+	for _, e := range empty {
+		if at := e.Since.UTC().Round(0); fresh(now, at) {
+			bySince[at] = append(bySince[at], e)
+		}
+	}
+	for at, es := range bySince {
+		s.addOnce(ctx, "empty:"+at.Format(time.RFC3339Nano), at, catalog.NoticeAlert, emptyText(es))
+	}
 }
 
 // checkMissing notices the files marked missing since the watermark: the
@@ -360,11 +377,28 @@ func (s *Service) retryStaging(now time.Time, err error) {
 }
 
 func missingText(n int) string {
-	files := "files"
-	if n == 1 {
-		files = "file"
+	return fmt.Sprintf("The archive scan marked %d %s missing from Archive/. See the Archive index page.", n, plural(n, "file", "files"))
+}
+
+// emptyText words the notice for empty archive folders (at least one).
+func emptyText(es []indexer.EmptyFolder) string {
+	files := 0
+	for _, e := range es {
+		files += e.Files
 	}
-	return fmt.Sprintf("The archive scan marked %d %s missing from Archive/. See the Archive index page.", n, files)
+	what, share := es[0].Folder+" is", "Is its share mounted?"
+	if len(es) > 1 {
+		what, share = fmt.Sprintf("%s and %d more archive %s are", es[0].Folder, len(es)-1, plural(len(es)-1, "folder", "folders")), "Are their shares mounted?"
+	}
+	return fmt.Sprintf("%s empty, but SD2NAS indexed %d %s there. %s Nothing was changed. See the Archive index page.",
+		what, files, plural(files, "file", "files"), share)
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // staleText words the stale-staging notice for folders (at least one),

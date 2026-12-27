@@ -701,7 +701,7 @@ func (s *Service) Move(ctx context.Context, req MoveRequest) (MoveResult, error)
 		}
 		defer s.changed()
 		// The directory first, then the row (filesystem first, pre-flight G7).
-		if err := os.MkdirAll(s.folderDir(name), 0o777); err != nil {
+		if err := s.fs.MkdirAll(s.folderDir(name)); err != nil {
 			return MoveResult{}, err
 		}
 		if dest, err = s.db.CreateStagingFolder(ctx, name, nil, oldestCreated(sources)); err != nil {

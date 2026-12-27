@@ -4,7 +4,7 @@
   import { live } from '../lib/live.svelte.js';
   import { formatBytes, formatCount, formatWhen } from '../lib/format.js';
   import { describeError, plural } from '../lib/messages.js';
-  import { scanPercent, scanLine, progressDetail, scanSummary, sizeChange, lastScanLabel, backupLine, changedHeading, damagedLine } from '../lib/archive.js';
+  import { scanPercent, scanLine, progressDetail, scanSummary, sizeChange, lastScanLabel, backupLine, changedHeading, damagedLine, emptyHeading } from '../lib/archive.js';
   import { toast } from '../lib/toast.svelte.js';
   import Dialog from '../components/Dialog.svelte';
   import ChecksCard from '../components/ChecksCard.svelte';
@@ -24,6 +24,7 @@
   let accepting = $state(false);
   let acceptError = $state('');
   let ignoring = $state(''); // sha256 of the file an ignore or un-ignore request is for
+  let confirming = $state(null); // the empty folder of the Mark as missing dialog
   let scanAsked = false; // this page started the pass that is running
   let scanSeen = null; // finished_at of the last pass already handled
 
@@ -77,7 +78,7 @@
       scanSeen = r.finished_at;
       if (!scanAsked) return;
       scanAsked = false;
-      toast(scanSummary(r), r.skipped || r.stopped || r.errors?.length || r.damaged ? 'warn' : 'ok', 6000);
+      toast(scanSummary(r), r.skipped || r.stopped || r.errors?.length || r.damaged || r.empty?.length ? 'warn' : 'ok', 6000);
     });
   });
 
@@ -89,6 +90,7 @@
   const percent = $derived(running ? scanPercent(running) : null);
   const userPaused = $derived(running?.paused_by === 'user');
   const problems = $derived(last?.errors ?? []);
+  const emptyFolders = $derived(last?.empty ?? []);
   const missingFiles = $derived(stats?.missing_files ?? []);
   const ignoredFiles = $derived(stats?.ignored_files ?? []);
   const changeList = $derived(changes?.changes ?? []);
@@ -118,6 +120,22 @@
     } catch (err) {
       if (full) dialogError = describeError(err);
       else toast(describeError(err), 'warn', 6000);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // confirmEmpty tells the server that an empty folder's files are gone; it scans to mark them.
+  async function confirmEmpty() {
+    busy = true;
+    dialogError = '';
+    scanAsked = true;
+    try {
+      await api('/api/archive/empty/confirm', { method: 'POST', body: { folder: confirming.folder } });
+      confirming = null;
+    } catch (err) {
+      scanAsked = false;
+      dialogError = err.status === 409 ? err.message : describeError(err);
     } finally {
       busy = false;
     }
@@ -228,10 +246,26 @@
 
   <ChecksCard />
 
+  {#if emptyFolders.length}
+    <div class="sec"><h2><Icon name="alert" />{emptyHeading(emptyFolders.length)}</h2><span class="pill warn" aria-hidden="true">⚠</span></div>
+    <div class="card flush warnc">
+      <div class="card-head"><p class="muted small lead">A share that isn't mounted looks like this, so SD2NAS left the files it had indexed here as they are. Mount the share, then press Rescan now. If you deleted the files yourself, mark them as missing.</p></div>
+      <ul class="plain">
+        {#each emptyFolders.slice(0, MAX_MISSING) as e (e.folder)}
+          <li class="file">
+            <span class="name"><span class="mono">{e.folder}</span> <span class="muted small size">{plural(e.files, 'file', 'files')}</span></span>
+            <button class="btn link" disabled={busy || !!running} onclick={() => { dialogError = ''; confirming = e; }}>Mark as missing…</button>
+          </li>
+        {/each}
+        {#if emptyFolders.length > MAX_MISSING}<li class="muted">…and {formatCount(emptyFolders.length - MAX_MISSING)} more</li>{/if}
+      </ul>
+    </div>
+  {/if}
+
   {#if stats.missing > 0}
     <div class="sec"><h2><Icon name="alert" />{plural(stats.missing, 'file is', 'files are')} missing from the archive</h2><span class="pill warn" aria-hidden="true">⚠</span></div>
     <div class="card flush warnc">
-      <div class="card-head"><p class="muted small lead">SD2NAS indexed these files, but they're no longer in the archive. Cards that still hold them won't be reported as safe to format. If you moved them, the next scan finds them. Ignore the ones you deleted on purpose.</p></div>
+      <div class="card-head"><p class="muted small lead">SD2NAS indexed these files, but they're no longer in the archive. Cards that hold them aren't safe to format, even ones you imported before. If you moved them, the next scan finds them. Ignore the ones you deleted on purpose.</p></div>
       <ul class="plain">
         {#each missingFiles as f (f.sha256)}
           <li class="file">
@@ -311,6 +345,16 @@
   {#snippet actions()}
     <button class="btn" onclick={() => (dialog = false)} disabled={busy}>Cancel</button>
     <button class="btn primary" onclick={() => rescan(true)} disabled={busy}>Re-index everything</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={!!confirming} title="Mark {plural(confirming?.files ?? 0, 'file', 'files')} as missing?" onclose={() => !busy && (confirming = null)} {busy}>
+  <p class="muted">Only do this if the files that were in <span class="mono">{confirming?.folder}</span> are really gone. If its share just isn't mounted, mount it instead.</p>
+  <p class="muted">SD2NAS scans the archive once more. If the folder is still empty, its files are listed as missing, and the cards they came from stop showing as safe to format until you ignore the files or put them back.</p>
+  {#if dialogError}<div class="note bad" role="alert">{dialogError}</div>{/if}
+  {#snippet actions()}
+    <button class="btn" onclick={() => (confirming = null)} disabled={busy}>Cancel</button>
+    <button class="btn primary" onclick={confirmEmpty} disabled={busy}>Mark as missing</button>
   {/snippet}
 </Dialog>
 

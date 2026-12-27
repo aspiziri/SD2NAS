@@ -129,7 +129,7 @@ func (s *Service) moveFile(ctx context.Context, src, dir, name, want string) (st
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(dir, 0o777); err != nil {
+	if err := s.fs.MkdirAll(dir); err != nil {
 		return "", err
 	}
 	for range 3 {

@@ -3,11 +3,13 @@ package indexer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -715,6 +717,7 @@ func TestSessionRenamedByHand(t *testing.T) {
 
 func TestMovedAndChangedIsNewPlusMissing(t *testing.T) {
 	s, db, photos := setup(t)
+	notEmpty(t, photos, "Archive/T/Capture")
 	put(t, photos, "Archive/T/Capture/b.ARW", "bravo", t0)
 	rescan(t, s)
 	remove(t, photos, "Archive/T/Capture/b.ARW")
@@ -801,6 +804,7 @@ func TestChangedToKnownContent(t *testing.T) {
 
 func TestDuplicateRecordedAsCopy(t *testing.T) {
 	s, db, photos := setup(t)
+	notEmpty(t, photos, "Archive/T")
 	put(t, photos, "Archive/T/a.JPG", "dup", t0)
 	put(t, photos, "Archive/T/b.JPG", "dup", t0)
 	r := rescan(t, s)
@@ -1044,6 +1048,7 @@ func TestGoneFileMarkedMissing(t *testing.T) {
 
 func TestMissingReappears(t *testing.T) {
 	s, db, photos := setup(t)
+	notEmpty(t, photos, "Archive/T")
 	put(t, photos, "Archive/T/a.JPG", "alpha", t0)
 	rescan(t, s)
 	remove(t, photos, "Archive/T/a.JPG")
@@ -1074,6 +1079,7 @@ func TestMissingReappears(t *testing.T) {
 
 func TestArchiveVanishesBeforeMissing(t *testing.T) {
 	s, db, photos := setup(t)
+	notEmpty(t, photos, "Archive/T")
 	put(t, photos, "Archive/T/a.JPG", "alpha", t0)
 	put(t, photos, "Archive/T/b.JPG", "bravo", t0)
 	rescan(t, s)
@@ -1132,9 +1138,7 @@ func TestStoppedPassMarksNothingMissing(t *testing.T) {
 
 func TestSkippedRowsNeverMissing(t *testing.T) {
 	s, db, photos := setup(t)
-	if err := os.MkdirAll(filepath.Join(photos, "Archive", "S"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	notEmpty(t, photos, "Archive/S")
 	kept := map[string]string{"Archive/S/Output/x.JPG": "x", "Archive/S/Capture/CaptureOne/y.JPG": "y", "Archive/S/@eaDir/z.JPG": "z"}
 	for rel, c := range kept {
 		archivedRow(t, db, rel, c)
@@ -1221,6 +1225,52 @@ func TestUnreadableFolderNotMissing(t *testing.T) {
 	}
 	wantAsset(t, db, "alpha", catalog.StateArchived, "Archive/A/a.JPG")
 	wantAsset(t, db, "charlie", catalog.StateMissing, "Archive/B/c.JPG")
+}
+
+// A folder nobody may open doesn't keep the files of another, deleted folder
+// from being marked missing, wherever it comes in the listing. With nothing
+// else in the archive it does: the share may not be mounted.
+func TestUnreadableFolderAndADeletedOne(t *testing.T) {
+	for _, bad := range []string{"#private", "zz private"} {
+		for _, other := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, another folder %v", bad, other), func(t *testing.T) {
+				s, db, photos := setup(t)
+				put(t, photos, "Archive/2019/a.JPG", "alpha", t0)
+				put(t, photos, "Archive/"+bad+"/p.JPG", "private", t0)
+				want := ScanResult{}
+				if other {
+					put(t, photos, "Archive/2020/b.JPG", "bravo", t0)
+					want = ScanResult{Listed: 1, Unchanged: 1, Missing: 1}
+				}
+				rescan(t, s)
+				if err := os.RemoveAll(filepath.Join(photos, "Archive", "2019")); err != nil {
+					t.Fatal(err)
+				}
+				realReadDir := s.readDir
+				s.readDir = func(p string) ([]os.DirEntry, error) {
+					if filepath.Base(p) == bad {
+						return nil, &fs.PathError{Op: "open", Path: p, Err: fs.ErrPermission}
+					}
+					return realReadDir(p)
+				}
+				r := rescan(t, s)
+				wantCounts(t, r, want)
+				wantEmpty(t, r, nil)
+				wantAsset(t, db, "private", catalog.StateArchived, "Archive/"+bad+"/p.JPG")
+				if other {
+					wantAsset(t, db, "alpha", catalog.StateMissing, "Archive/2019/a.JPG")
+					if len(r.Errors) != 1 {
+						t.Errorf("errors = %q; want only the folder", r.Errors)
+					}
+					return
+				}
+				wantAsset(t, db, "alpha", catalog.StateArchived, "Archive/2019/a.JPG")
+				if len(r.Errors) != 2 || !strings.Contains(r.Errors[1], "left as they are") {
+					t.Errorf("errors = %q; want the folder, and what was left alone", r.Errors)
+				}
+			})
+		}
+	}
 }
 
 func TestPromoteHeldFolderSkipped(t *testing.T) {
@@ -1387,6 +1437,7 @@ func holdAfterListing(s *Service, locks *fakeLocks, name string) (restore func()
 func TestHeldCopyKeepsRowAndPrimary(t *testing.T) {
 	t.Run("untouched copy, re-index", func(t *testing.T) {
 		s, db, photos := setup(t)
+		notEmpty(t, photos, "Archive/S1")
 		locks := newFakeLocks()
 		s.locks = locks
 		put(t, photos, "Archive/S1/a.JPG", "dup", t0)
@@ -1413,6 +1464,7 @@ func TestHeldCopyKeepsRowAndPrimary(t *testing.T) {
 	})
 	t.Run("touched copy", func(t *testing.T) {
 		s, db, photos := setup(t)
+		notEmpty(t, photos, "Archive/S1")
 		locks := newFakeLocks()
 		s.locks = locks
 		put(t, photos, "Archive/S1/a.JPG", "dup", t0)

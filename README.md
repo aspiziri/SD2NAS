@@ -178,6 +178,7 @@ Set the template's **Card poller** to `true` (`SD2NAS_POLL_CARDS`).
 - Docker → Check for Updates → Apply Update. This restarts the container, so wait for running imports, promotes and archive scans first.
 - Re-run the script `curl` above when the release notes say the script changed. `sd2nas.cfg` keeps your settings.
 - Existing installs: edit the container → Advanced View → Extra Parameters: `--restart=unless-stopped`.
+- Before an update that upgrades the catalog (the release notes say so), back it up: stop the container first, then copy `sd2nas.db` from appdata, and `sd2nas.db-wal` with it if it is there. While SD2NAS runs, recent changes can be in `sd2nas.db-wal`, so a copy of `sd2nas.db` alone may be incomplete.
 - Downgrading is not supported: an older SD2NAS refuses a newer catalog. To go back, stop the container and restore `catalog-YYYY-MM-DD.db` from `Management/SD2NAS` into appdata as `sd2nas.db`.
 
 ## Troubleshooting

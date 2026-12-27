@@ -52,6 +52,13 @@ func put(t *testing.T, photos, rel, content string, mtime time.Time) string {
 	return p
 }
 
+// notEmpty puts a file the index doesn't list into folder rel, so that a
+// file that goes from there is gone, not in a share that isn't mounted.
+func notEmpty(t *testing.T, photos, rel string) {
+	t.Helper()
+	put(t, photos, rel+"/notes.txt", "notes", t0)
+}
+
 func sum(content string) string {
 	h := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(h[:])

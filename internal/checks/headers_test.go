@@ -80,6 +80,12 @@ func bigTIFFOf(bo binary.ByteOrder, off uint64, size int) []byte {
 	return b
 }
 
+// rawM4V is the start of the raw MPEG-4 video that ffmpeg (-f m4v) writes.
+func rawM4V() []byte {
+	return append([]byte("\x00\x00\x01\xB0\x01\x00\x00\x01\xB5\x89\x13\x00\x00\x01\x00\x00\x00\x01\x20\x00\xC4\x8D\x88\x00\x55\x0A\x04\x1E\x14\x43"+
+		"\x00\x00\x01\xB3\x00\x10\x07\x00\x00\x01\xB6\x10\xC1\x63"), bytes.Repeat([]byte{0x33, 0x6F, 0xE3}, 100)...)
+}
+
 func png(end string) []byte {
 	b := append([]byte{}, pngSig...)
 	b = append(b, 0, 0, 0, 13)
@@ -139,6 +145,15 @@ func TestReadHeader(t *testing.T) {
 		{"mp4 ending in zeros", "a.mp4", append(append([]byte{}, mp4...), box("mdat", append(append([]byte{}, noisy[:200<<10]...), make([]byte, 70<<10)...))...), catalog.ProblemTruncated, 0, "The last 64 KB are all zeros"},
 		{"m4v", "a.M4V", mp4, "", 0, ""},
 		{"m4v cut", "a.m4v", append(append([]byte{}, mp4...), box("mdat", noisy[:4096])...)[:len(mp4)+100], catalog.ProblemTruncated, int64(len(mp4) + 8 + 4096), ""},
+		{"raw MPEG-4 m4v", "a.m4v", rawM4V(), "", 0, ""},
+		{"raw MPEG-4 m4v without its opening code", "a.M4V", rawM4V()[11:], "", 0, ""},
+		{"raw MPEG-4 m4v ending in zeros", "a.m4v", append(append(rawM4V(), noisy...), make([]byte, 70<<10)...), catalog.ProblemTruncated, 0, "The last 64 KB are all zeros"},
+		{"raw MPEG-4 cut before the video's description", "a.m4v", rawM4V()[:18], catalog.ProblemUnreadable, 0, ""},
+		{"raw MPEG-4 without the video's description", "a.m4v", rawM4V()[30:], catalog.ProblemUnreadable, 0, ""},
+		{"m4v whose first box looks like a start code", "a.m4v", append(box("free", append([]byte("\x00\x00\x01\x20"), make([]byte, 0x120-12)...)), box("mdat", noisy[:100])...), catalog.ProblemUnreadable, 0, "No video header"},
+		{"m4v that is something else", "a.m4v", []byte("hello world, not a video at all"), catalog.ProblemUnreadable, 0, ""},
+		{"m4v of three bytes", "a.m4v", []byte{0, 0, 1}, catalog.ProblemTruncated, 0, ""},
+		{"raw MPEG-4 named mp4", "a.mp4", rawM4V(), catalog.ProblemUnreadable, 0, ""},
 		{"mov without moov", "a.mov", append(box("ftyp", []byte("qt  ")), box("mdat", noisy[:100])...), catalog.ProblemUnreadable, 0, ""},
 		{"mov cut before moov", "a.mov", append(box("ftyp", []byte("qt  ")), box("mdat", noisy[:4096])...)[:300], catalog.ProblemTruncated, 12 + 8 + 4096, ""},
 		{"not a video", "a.mp4", []byte("hello world, not a video at all"), catalog.ProblemUnreadable, 0, ""},
