@@ -37,3 +37,9 @@ test('multi-touch gestures are ignored', () => {
     assert.equal(g({ ...o, multi: true }), null, JSON.stringify(o));
   }
 });
+
+test('zoomed, a drag never steps or closes and every tap toggles', () => {
+  for (const o of [{ dx: -120 }, { dx: 120 }, { dy: 150 }]) assert.equal(g({ ...o, zoomed: true }), null, JSON.stringify(o));
+  for (const x of [100, 450, 800]) assert.equal(g({ x, zoomed: true }), 'toggle', String(x));
+  assert.equal(g({ zoomed: true, multi: true }), null);
+});

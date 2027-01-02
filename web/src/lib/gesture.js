@@ -1,11 +1,13 @@
 // Decides what a finished pointer gesture on the preview means. dx and dy
 // are the movement from press to release, x the release position and width
 // the stage width. A gesture that involved more than one finger (a pinch)
-// means nothing. Without tapSteps (a playing video) every tap toggles.
-export function classifyGesture({ dx, dy, x, width, multi, tapSteps = true }) {
+// means nothing. Without tapSteps (a playing video) every tap toggles. On a
+// zoomed photo every tap toggles too, and a drag only pans.
+export function classifyGesture({ dx, dy, x, width, multi, tapSteps = true, zoomed = false }) {
   if (multi) return null;
   const ax = Math.abs(dx);
   const ay = Math.abs(dy);
+  if (zoomed) return ax < 10 && ay < 10 ? 'toggle' : null;
   if (ax > 50 && ax > ay) return dx < 0 ? 'next' : 'prev';
   if (dy > 80 && dy > ax) return 'close';
   if (ax < 10 && ay < 10) {
