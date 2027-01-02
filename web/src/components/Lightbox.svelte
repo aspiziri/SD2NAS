@@ -349,7 +349,7 @@
 
 <style>
   .lightbox:focus { outline: none; }
-  .lightbox { position: fixed; inset: 0; z-index: 50; background: #000; color: var(--text); }
+  .lightbox { position: fixed; inset: 0; z-index: 50; background: #000; color: var(--text); touch-action: none; }
   .stage { position: absolute; inset: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; overflow: hidden; touch-action: none; user-select: none; }
   .stage img, .stage video { max-width: 100%; max-height: 100%; object-fit: contain; -webkit-user-drag: none; }
   .stage.zoomed { cursor: grab; }
@@ -358,7 +358,7 @@
   @media (prefers-reduced-motion: reduce) { .stage img.eased { transition: none; } }
   .hidden { visibility: hidden; }
   .msg { position: absolute; color: var(--muted); }
-  .top { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 12px; padding: calc(8px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 8px calc(12px + env(safe-area-inset-left)); background: linear-gradient(rgba(0,0,0,.7) 60%, transparent); }
+  .top { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 12px; padding: calc(8px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 8px calc(12px + env(safe-area-inset-left)); background: linear-gradient(rgba(0,0,0,.7) calc(100% - 24px), transparent); }
   .bottom { position: absolute; left: 0; right: 0; bottom: 0; padding: 16px calc(16px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); background: linear-gradient(transparent, rgba(0,0,0,.7) 16px, rgba(0,0,0,.75)); font-size: 13px; }
   .fname { font-weight: 600; overflow-wrap: anywhere; }
   .meta { color: #c5d0d6; } /* lighter than --muted: a bright photo may be behind it */
