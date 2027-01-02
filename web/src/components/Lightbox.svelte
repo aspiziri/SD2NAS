@@ -207,7 +207,7 @@
 <style>
   .lightbox:focus { outline: none; }
   .lightbox { position: fixed; inset: 0; z-index: 50; background: #000; color: var(--text); }
-  .stage { position: absolute; inset: 0; display: grid; place-items: center; touch-action: none; user-select: none; }
+  .stage { position: absolute; inset: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; overflow: hidden; touch-action: none; user-select: none; }
   .stage img, .stage video { max-width: 100%; max-height: 100%; object-fit: contain; -webkit-user-drag: none; }
   .hidden { visibility: hidden; }
   .msg { position: absolute; color: var(--muted); }
