@@ -86,6 +86,7 @@ Labels in `{braces}` are computed. "→" means it navigates.
 | List: row tick (`.lpick`) and row body (opens the Lightbox) | list view | rows in a flush card |
 | Selection bar: Select all, Clear, Move to…, Move to month, Shift times…, Cull (danger) | files selected | selection bar |
 | Lightbox: ✕, ‹ ›, ▶ play, play/pause, scrubber | lightbox open | unchanged |
+| Lightbox: − (Zoom out), readout Fit / 2× (Reset zoom), + (Zoom in) | a photo's preview is shown; touch screens have only the readout, while zoomed | top bar, right end |
 | Dialogs: Move, Move to month, Shift, Cull (files); Rename, Move, Cull, Promote (folder) | as in Staging | dialogs |
 
 ## Archive index (`Archive.svelte`, `ChecksCard.svelte`)
