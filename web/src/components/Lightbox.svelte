@@ -56,6 +56,7 @@
     time = 0;
     duration = NaN;
     zoom = FIT;
+    eased = false; // the next photo opens at Fit, it doesn't shrink to it
     untrack(() => {
       for (const j of [index - 1, index + 1]) {
         if (j >= 0 && j < files.length) new Image().src = `/api/preview/${files[j].sha256}`;
