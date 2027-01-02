@@ -43,3 +43,7 @@ test('zoomed, a drag never steps or closes and every tap toggles', () => {
   for (const x of [100, 450, 800]) assert.equal(g({ x, zoomed: true }), 'toggle', String(x));
   assert.equal(g({ zoomed: true, multi: true }), null);
 });
+
+test('zoomed, a drag back to where it began is not a tap', () => {
+  assert.equal(g({ dx: 2, dy: -3, zoomed: true, moved: true }), null);
+});

@@ -1,7 +1,7 @@
 <script>
   import { untrack } from 'svelte';
   import { formatBytes, formatCapture, formatClock, extLabel } from '../lib/format.js';
-  import { classifyGesture } from '../lib/gesture.js';
+  import { classifyGesture, TAP_SLOP } from '../lib/gesture.js';
   import { FIT, MAX_ZOOM, clampPan, zoomAt, panBy, pinch, settle, nextLevel, wheelFactor, zoomLabel } from '../lib/zoom.js';
 
   // where(file): the folder it is in, when files span several. undated: what
@@ -199,7 +199,7 @@
   // never steps, closes or toggles, even when that finger is the last one
   // lifted; the finger left over still pans.
   const DOUBLE_TAP_MS = 250;
-  let start = null; // { x, y, zoomed }: where the first finger went down, and whether the photo was ever zoomed since
+  let start = null; // { x, y, zoomed, moved }: where the first finger went down, and whether since then the photo was ever zoomed, and a pan ever went past a tap
   let multi = false;
   const pointers = new Map(); // pointerId → where it is, from the stage's centre
   let tapTimer = 0; // a middle tap waiting to be a double-tap, before it toggles the bars
@@ -215,13 +215,18 @@
       multi = true;
       return;
     }
-    start = { x: e.clientX, y: e.clientY, zoomed };
+    start = { x: e.clientX, y: e.clientY, zoomed, moved: false };
     dragging = true;
     if (tapTimer) {
       clearTimeout(tapTimer);
       tapTimer = 0;
       second = true;
     }
+  }
+  // On the whole dialog, after the stage's own: a finger on a bar or a button
+  // isn't the stage's, but with one on the photo it makes two.
+  function onanypointerdown(e) {
+    if (!e.isPrimary && pointers.size > 0) multi = true;
   }
   function onpointermove(e) {
     if (!pointers.has(e.pointerId)) return;
@@ -236,6 +241,7 @@
     if (now.length > 1) setView(pinch(view, before, now, box));
     else if (zoomed) {
       start.zoomed = true;
+      if (Math.abs(e.clientX - start.x) >= TAP_SLOP || Math.abs(e.clientY - start.y) >= TAP_SLOP) start.moved = true;
       setView(panBy(view, now[0].x - before[0].x, now[0].y - before[0].y, box));
     }
   }
@@ -249,6 +255,7 @@
       multi,
       tapSteps: !playing,
       zoomed: zoomed || start.zoomed,
+      moved: start.moved,
     });
     const double = second && action === 'toggle' && canZoom;
     endGesture(double);
@@ -278,7 +285,7 @@
 <svelte:window {onkeydown} />
 
 <div class="lightbox" role="dialog" aria-modal="true" aria-label={file.name} tabindex="-1" bind:this={dialog} use:portal
-  {onwheel} {ongesturestart} {ongesturechange}>
+  onpointerdown={onanypointerdown} {onwheel} {ongesturestart} {ongesturechange}>
   <div class="stage" class:zoomed class:dragging role="presentation" bind:this={stage} bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}
     {onpointerdown} {onpointermove} {onpointerup} {onpointercancel}>
     {#key sha}
